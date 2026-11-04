@@ -119,10 +119,10 @@ fn parse_asset(raw: &str) -> Result<String, ParseError> {
 }
 
 fn parse_revision(raw: &str) -> Result<String, ParseError> {
-    if (7..=40).contains(&raw.len()) && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if (7..=64).contains(&raw.len()) && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
         Ok(raw.to_ascii_lowercase())
     } else {
-        Err(ParseError::invalid("revision must be 7..40 hexadecimal digits"))
+        Err(ParseError::invalid("revision must be 7..64 hexadecimal digits"))
     }
 }
 
