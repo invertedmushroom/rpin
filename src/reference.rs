@@ -69,6 +69,10 @@ impl std::error::Error for ParseError {}
 
 /// Parse a standalone opaque URI. The parser never guesses another URI scheme
 /// or opens an unrelated asset when input is malformed.
+///
+/// # Errors
+///
+/// Returns a typed error for invalid or unsupported URI syntax.
 pub fn parse(raw: &str) -> Result<Reference, ParseError> {
     let body = raw.strip_prefix("kref:").ok_or(ParseError::invalid("expected kref: scheme"))?;
     if body.is_empty() || body.len() > 4096 {
@@ -142,11 +146,11 @@ fn decode_member(raw: &str) -> Result<String, ParseError> {
             b'%' => {
                 let hex = input.get(index + 1..index + 3)
                     .ok_or(ParseError::invalid("incomplete percent encoding"))?;
-                let high = (hex[0] as char).to_digit(16)
-                    .ok_or(ParseError::invalid("invalid percent encoding"))?;
-                let low = (hex[1] as char).to_digit(16)
-                    .ok_or(ParseError::invalid("invalid percent encoding"))?;
-                bytes.push(((high << 4) | low) as u8);
+                let encoded = std::str::from_utf8(hex)
+                    .map_err(|_| ParseError::invalid("invalid percent encoding"))?;
+                let decoded = u8::from_str_radix(encoded, 16)
+                    .map_err(|_| ParseError::invalid("invalid percent encoding"))?;
+                bytes.push(decoded);
                 index += 3;
             }
             value if is_raw_member_byte(value) => {
@@ -209,7 +213,12 @@ fn milliseconds(raw: &str) -> Result<u64, ParseError> {
         None => 0,
         Some(value) if (1..=3).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit()) => {
             let parsed: u64 = value.parse().map_err(|_| ParseError::invalid("invalid timestamp"))?;
-            parsed * 10_u64.pow((3 - value.len()) as u32)
+            let scale = match value.len() {
+                1 => 100,
+                2 => 10,
+                _ => 1,
+            };
+            parsed * scale
         }
         Some(_) => return Err(ParseError::invalid("timestamp supports at most three decimal places")),
     };
