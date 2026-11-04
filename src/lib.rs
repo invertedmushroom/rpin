@@ -16,8 +16,9 @@ pub mod reference;
 pub mod registry;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use audit::prompt_pdf_page;
+use audit::{CaptureOutcome, copy_to_clipboard};
 use opener::{LaunchPlan, execute_launch, plan_launch};
 use reference::Fragment;
 use registry::{
@@ -29,6 +30,18 @@ pub struct CaptureOutputFlags {
     pub markdown: bool,
     pub json: bool,
     pub copy: bool,
+}
+
+/// Configure a background child [`Command`] so it never creates or flashes a
+/// console window on Windows (`CREATE_NO_WINDOW`).
+pub fn hide_console_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 /// Parse, resolve, and open (or dry-run plan) an `rpin:` reference using the
@@ -60,6 +73,32 @@ pub fn open_with_db(
 pub fn open_reference(raw_reference: &str, dry_run: bool) -> Result<LaunchPlan, RpinError> {
     let db_path = Registry::default_db_path()?;
     open_with_db(&db_path, raw_reference, dry_run)
+}
+
+/// Execute `capture` against `db_path`, copying the resulting canonical URI or
+/// Markdown link to the clipboard when `--copy` is set.
+///
+/// # Errors
+///
+/// Returns a typed [`RpinError`] if option parsing, asset capture, or clipboard
+/// writing fails.
+pub fn capture_with_db(
+    db_path: &Path,
+    target_path: &Path,
+    flags: &[String],
+) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
+    let (options, out_flags) = parse_capture_options(flags)?;
+    let mut registry = Registry::open(db_path)?;
+    let outcome = registry.capture_outcome(target_path, &options)?;
+    let copy_text = if out_flags.markdown {
+        &outcome.markdown_link
+    } else {
+        &outcome.canonical_reference
+    };
+    if out_flags.copy {
+        copy_to_clipboard(copy_text)?;
+    }
+    Ok((outcome, out_flags))
 }
 
 fn next_flag_value<'a>(
@@ -165,11 +204,6 @@ pub fn parse_capture_options(
                 let value = next_flag_value(flags, index, flag)?;
                 set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
                 index += 2;
-            }
-            "--prompt-page" => {
-                let value = prompt_pdf_page()?;
-                set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
-                index += 1;
             }
             "--lines" => {
                 let selector = normalize_lines_arg(next_flag_value(flags, index, flag)?);

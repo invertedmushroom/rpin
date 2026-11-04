@@ -3,13 +3,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use rpin::audit::{copy_to_clipboard, format_audit_text};
+use rpin::audit::format_audit_text;
 use rpin::registry::{Registry, RpinError};
 use rpin::{
-    extract_db_flag, open_with_db, parse_add_options, parse_capture_options, protocol, reference,
+    capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --prompt-page | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -138,21 +138,13 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
 }
 
 fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), RpinError> {
-    let (options, out_flags) = parse_capture_options(rest)?;
-    let mut registry = Registry::open(db_path)?;
-    let outcome = registry.capture_outcome(target_path, &options)?;
-    let copy_text = if out_flags.markdown {
-        &outcome.markdown_link
-    } else {
-        &outcome.canonical_reference
-    };
-    if out_flags.copy {
-        copy_to_clipboard(copy_text)?;
-    }
+    let (outcome, out_flags) = capture_with_db(db_path, target_path, rest)?;
     if out_flags.json {
         print_json(&outcome)?;
+    } else if out_flags.markdown {
+        println!("{}", outcome.markdown_link);
     } else {
-        println!("{copy_text}");
+        println!("{}", outcome.canonical_reference);
     }
     Ok(())
 }

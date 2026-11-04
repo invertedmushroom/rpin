@@ -937,14 +937,15 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
         let system_root = std::env::var_os("SystemRoot")
             .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
         let clip_exe = PathBuf::from(system_root).join("System32").join("clip.exe");
-        let mut child = Command::new(clip_exe)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
-            })?;
+        let mut cmd = Command::new(clip_exe);
+        crate::hide_console_window(
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        let mut child = cmd.spawn().map_err(|e| {
+            RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
+        })?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(text.as_bytes()).map_err(|e| {
                 RpinError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
@@ -964,55 +965,4 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
     Err(RpinError::handler_unavailable(
         "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
     ))
-}
-
-/// Prompt for a 1-based PDF page number (reading `RPIN_PROMPT_PAGE` when set
-/// for deterministic testing, or showing an interactive input dialog on Windows).
-///
-/// # Errors
-///
-/// Returns `InvalidReference` (10) if the prompt is cancelled or empty, or
-/// `HandlerUnavailable` (30) if the prompt helper cannot be invoked.
-pub fn prompt_pdf_page() -> Result<String, RpinError> {
-    if let Ok(raw) = std::env::var("RPIN_PROMPT_PAGE") {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
-        }
-        return Ok(trimmed.to_owned());
-    }
-
-    if cfg!(windows) {
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Sta",
-                "-Command",
-                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('Enter 1-based PDF page number:', 'Rootpin (rpin) PDF Page Capture', '1')",
-            ])
-            .output()
-            .map_err(|e| {
-                RpinError::handler_unavailable(format!("failed to launch page prompt dialog: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(RpinError::handler_unavailable(
-                "PDF page prompt dialog exited with non-zero status",
-            ));
-        }
-        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if trimmed.is_empty() {
-            return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
-        }
-        return Ok(trimmed);
-    }
-
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to read page prompt: {e}")))?;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
-    }
-    Ok(trimmed.to_owned())
 }

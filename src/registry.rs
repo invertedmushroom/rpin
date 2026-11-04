@@ -1580,6 +1580,13 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
     Ok(())
 }
 
+fn run_git_command(dir: &Path, args: &[&str]) -> Result<std::process::Output, RpinError> {
+    let mut cmd = Command::new("git");
+    crate::hide_console_window(cmd.arg("-C").arg(dir).args(args))
+        .output()
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))
+}
+
 fn locate_enclosing_git_repo(
     canonical_root: &Path,
     target_file: &Path,
@@ -1587,12 +1594,7 @@ fn locate_enclosing_git_repo(
     let parent_dir = target_file
         .parent()
         .ok_or_else(|| RpinError::missing_file("target file has no parent directory"))?;
-    let toplevel_out = Command::new("git")
-        .arg("-C")
-        .arg(parent_dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+    let toplevel_out = run_git_command(parent_dir, &["rev-parse", "--show-toplevel"])?;
     if !toplevel_out.status.success() {
         return Err(RpinError::missing_file(format!(
             "file '{}' is not inside a git repository",
@@ -1625,12 +1627,7 @@ pub(crate) fn resolve_git_head(
     target_file: &Path,
 ) -> Result<String, RpinError> {
     let (canonical_repo, _) = locate_enclosing_git_repo(canonical_root, target_file)?;
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&canonical_repo)
-        .args(["rev-parse", "--verify", "HEAD^{commit}"])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+    let output = run_git_command(&canonical_repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     if !output.status.success() {
         return Err(RpinError::missing_file("git repository has no HEAD commit"));
     }
@@ -1658,12 +1655,7 @@ pub(crate) fn verify_git_revision(
 
     // Expand the hex prefix strictly against object IDs (never branches or tags).
     let disambig_arg = format!("--disambiguate={normalized_prefix}");
-    let disambig_out = Command::new("git")
-        .arg("-C")
-        .arg(&canonical_repo)
-        .args(["rev-parse", &disambig_arg])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+    let disambig_out = run_git_command(&canonical_repo, &["rev-parse", &disambig_arg])?;
     if !disambig_out.status.success() {
         return Err(RpinError::missing_file(format!(
             "git revision '{normalized_prefix}' could not be queried"
@@ -1682,12 +1674,7 @@ pub(crate) fn verify_git_revision(
         if !oid.starts_with(&normalized_prefix) {
             continue;
         }
-        let type_out = Command::new("git")
-            .arg("-C")
-            .arg(&canonical_repo)
-            .args(["cat-file", "-t", &oid])
-            .output()
-            .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        let type_out = run_git_command(&canonical_repo, &["cat-file", "-t", &oid])?;
         if type_out.status.success() && String::from_utf8_lossy(&type_out.stdout).trim() == "commit"
         {
             matching_commits.push(oid);
@@ -1710,24 +1697,14 @@ pub(crate) fn verify_git_revision(
     };
 
     let object_spec = format!("{full_commit}:{repo_rel_path}");
-    let type_out = Command::new("git")
-        .arg("-C")
-        .arg(&canonical_repo)
-        .args(["cat-file", "-t", &object_spec])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+    let type_out = run_git_command(&canonical_repo, &["cat-file", "-t", &object_spec])?;
     if !type_out.status.success() || String::from_utf8_lossy(&type_out.stdout).trim() != "blob" {
         return Err(RpinError::missing_file(format!(
             "'{repo_rel_path}' does not exist as a file in git commit {full_commit}"
         )));
     }
 
-    let blob_out = Command::new("git")
-        .arg("-C")
-        .arg(&canonical_repo)
-        .args(["cat-file", "blob", &object_spec])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+    let blob_out = run_git_command(&canonical_repo, &["cat-file", "blob", &object_spec])?;
     if !blob_out.status.success() {
         return Err(RpinError::missing_file(format!(
             "failed to read git blob '{object_spec}'"

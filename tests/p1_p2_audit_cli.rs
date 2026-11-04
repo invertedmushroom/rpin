@@ -100,7 +100,7 @@ impl TestEnv {
 }
 
 #[test]
-fn capture_json_clipboard_copy_and_prompt_page_report_creation_and_preserve_clipboard() {
+fn capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end() {
     let env = TestEnv::new();
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
@@ -146,27 +146,41 @@ fn capture_json_clipboard_copy_and_prompt_page_report_creation_and_preserve_clip
     let clip_contents_2 = fs::read_to_string(&env.clipboard_file).unwrap();
     assert_eq!(clip_contents_2, "rpin:spindle-svc#page=100");
 
-    // Explorer PDF page prompt flow (`--prompt-page`) reads `RPIN_PROMPT_PAGE`.
-    let prompted = Command::new(env!("CARGO_BIN_EXE_rpin"))
+    // Windowless `rpin-open capture` (used by Explorer context menu and SumatraPDF ExternalViewers)
+    // copies to the clipboard silently without stdout noise.
+    let windowless = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
         .args([
             "capture",
             pdf.to_str().unwrap(),
-            "--prompt-page",
+            "--page",
+            "142",
             "--markdown",
             "--copy",
         ])
         .env("RPIN_DB", &env.db_path)
         .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
-        .env("RPIN_PROMPT_PAGE", "142")
+        .env("RPIN_NO_GUI_DIALOG", "1")
         .output()
         .unwrap();
-    assert_eq!(prompted.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&prompted.stdout).trim(),
-        "[spindle.pdf](rpin:spindle-svc#page=142)"
-    );
+    assert_eq!(windowless.status.code(), Some(0));
     let clip_contents_3 = fs::read_to_string(&env.clipboard_file).unwrap();
     assert_eq!(clip_contents_3, "[spindle.pdf](rpin:spindle-svc#page=142)");
+
+    // When `rpin-open capture` fails (e.g. file outside any registered root), it exits with 21
+    // and appends the error to `rpin-open.log`.
+    let outside_file = env.root().join("unmapped.pdf");
+    fs::write(&outside_file, b"%PDF-1.7 outside").unwrap();
+    let failed_gui = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .args(["capture", outside_file.to_str().unwrap(), "--copy"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .output()
+        .unwrap();
+    assert_eq!(failed_gui.status.code(), Some(21));
+    let log_path = env.db_path.parent().unwrap().join("rpin-open.log");
+    let log_text = fs::read_to_string(&log_path).unwrap();
+    assert!(log_text.contains("unmapped_root:"), "log: {log_text}");
 }
 
 #[test]
@@ -385,6 +399,24 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
     let env = TestEnv::new();
     let pid = std::process::id();
     let classes_root = format!(r"HKCU\Software\Classes\rpin-ctx-test-{pid}");
+    let obsolete_pdf_cmd =
+        format!(r"{classes_root}\SystemFileAssociations\.pdf\shell\rpin.copy.page\command");
+
+    // Seed the obsolete PDF page verb owned by rpin to verify `install-context-menu` cleans it up.
+    let seed_obsolete = Command::new("reg.exe")
+        .args([
+            "add",
+            &obsolete_pdf_cmd,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            r#""C:\Users\user\.cargo\bin\rpin.exe" capture "%1" --prompt-page --markdown --copy"#,
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed_obsolete.status.success());
 
     let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
         .args(["install-context-menu"])
@@ -400,6 +432,28 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
     );
     let installed_keys: Value = serde_json::from_slice(&install_out.stdout).unwrap();
     assert_eq!(installed_keys.as_array().unwrap().len(), 4);
+
+    // Verify the installed command points to the windowless `rpin-open.exe` and that the obsolete PDF verb is removed.
+    let copy_cmd_key = format!(r"{classes_root}\*\shell\rpin.copy\command");
+    let query_copy = Command::new("reg.exe")
+        .args(["query", &copy_cmd_key, "/ve"])
+        .output()
+        .unwrap();
+    assert!(query_copy.status.success());
+    let copy_stdout = String::from_utf8_lossy(&query_copy.stdout).to_ascii_lowercase();
+    assert!(
+        copy_stdout.contains("rpin-open.exe"),
+        "context menu must invoke windowless rpin-open.exe: {copy_stdout}"
+    );
+
+    let query_obsolete = Command::new("reg.exe")
+        .args([
+            "query",
+            &format!(r"{classes_root}\SystemFileAssociations\.pdf\shell\rpin.copy.page"),
+        ])
+        .output()
+        .unwrap();
+    assert!(!query_obsolete.status.success());
 
     let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
         .args(["uninstall-context-menu"])
