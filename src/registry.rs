@@ -317,7 +317,7 @@ pub struct Resolution {
 }
 
 pub struct Registry {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Registry {
@@ -656,77 +656,8 @@ impl Registry {
         path: &Path,
         options: &CaptureOptions,
     ) -> Result<Reference, KrefError> {
-        let metadata = fs::metadata(path).map_err(|_| {
-            KrefError::missing_file(format!("capture path does not exist: {}", path.display()))
-        })?;
-        let canonical_target = canonicalize_clean(path).map_err(|e| {
-            KrefError::missing_file(format!("failed to canonicalize capture path: {e}"))
-        })?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
-        let canonical_root = self.resolve_root_dir(&root_name)?;
-
-        // Check whether this exact path is already registered or whether an enclosing
-        // directory asset can address it as a member.
-        let exact_existing = self.find_asset_by_location(&root_name, &relative_path)?;
-        let (asset_id, members) = if exact_existing.is_none()
-            && options.add.alias.is_none()
-            && !options.add.has_explicit_policy()
-            && let Some((dir_id, member_parts)) =
-                self.find_enclosing_directory_asset(&root_name, &relative_path)?
-        {
-            (dir_id, member_parts)
-        } else {
-            let record = self.add_asset(path, &options.add)?;
-            (record.asset_id, Vec::new())
-        };
-
-        let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
-            parse_alias(explicit_alias)?
-        } else {
-            let (active_aliases, _) = self.list_aliases_split(&asset_id)?;
-            active_aliases.into_iter().next().unwrap_or(asset_id)
-        };
-
-        let revision = match &options.revision {
-            None => None,
-            Some(CaptureRevision::Head) => {
-                if !metadata.is_file() {
-                    return Err(KrefError::invalid(
-                        "git revision pinning requires a regular file target",
-                    ));
-                }
-                let head_oid = resolve_git_head(&canonical_root, &canonical_target)?;
-                let (full_commit, _, _) =
-                    verify_git_revision(&canonical_root, &canonical_target, &head_oid, true)?;
-                Some(full_commit)
-            }
-            Some(CaptureRevision::Commit(rev)) => {
-                if !metadata.is_file() {
-                    return Err(KrefError::invalid(
-                        "git revision pinning requires a regular file target",
-                    ));
-                }
-                let (full_commit, _, _) =
-                    verify_git_revision(&canonical_root, &canonical_target, rev, true)?;
-                Some(full_commit)
-            }
-        };
-
-        if let Some(Fragment::Lines { start, end }) = &options.fragment {
-            if !metadata.is_file() {
-                return Err(KrefError::invalid(
-                    "line range fragment requires a regular file target",
-                ));
-            }
-            validate_line_fragment(&canonical_target, *start, *end)?;
-        }
-
-        Ok(Reference {
-            asset: asset_ident,
-            revision,
-            members,
-            fragment: options.fragment.clone(),
-        })
+        let outcome = self.capture_outcome(path, options)?;
+        crate::reference::parse(&outcome.canonical_reference).map_err(KrefError::from)
     }
 
     /// Issue a human-readable alias for an existing asset.
@@ -1251,7 +1182,7 @@ impl Registry {
             )
     }
 
-    fn find_asset_by_location(
+    pub(crate) fn find_asset_by_location(
         &self,
         root_name: &str,
         relative_path: &str,
@@ -1266,7 +1197,7 @@ impl Registry {
             .map_err(|e| KrefError::invalid(format!("failed to query existing asset: {e}")))
     }
 
-    fn find_enclosing_directory_asset(
+    pub(crate) fn find_enclosing_directory_asset(
         &self,
         root_name: &str,
         relative_path: &str,
@@ -1302,7 +1233,10 @@ impl Registry {
         Ok(None)
     }
 
-    fn list_aliases_split(&self, asset_id: &str) -> Result<(Vec<String>, Vec<String>), KrefError> {
+    pub(crate) fn list_aliases_split(
+        &self,
+        asset_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), KrefError> {
         let mut stmt = self
             .conn
             .prepare("SELECT alias, retired FROM aliases WHERE asset_id = ?1 ORDER BY alias")
@@ -1326,7 +1260,7 @@ impl Registry {
         Ok((active, retired))
     }
 
-    fn resolve_root_dir(&self, root_name: &str) -> Result<PathBuf, KrefError> {
+    pub(crate) fn resolve_root_dir(&self, root_name: &str) -> Result<PathBuf, KrefError> {
         let local_path: String = self
             .conn
             .query_row(
@@ -1358,7 +1292,10 @@ impl Registry {
         })
     }
 
-    fn map_path_to_root(&self, canonical_target: &Path) -> Result<(String, String), KrefError> {
+    pub(crate) fn map_path_to_root(
+        &self,
+        canonical_target: &Path,
+    ) -> Result<(String, String), KrefError> {
         let mut stmt = self
             .conn
             .prepare("SELECT name, local_path FROM roots ORDER BY name")
@@ -1461,7 +1398,7 @@ fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
     }
 }
 
-fn relative_components_within(target: &Path, root: &Path) -> Option<Vec<String>> {
+pub(crate) fn relative_components_within(target: &Path, root: &Path) -> Option<Vec<String>> {
     let mut target_iter = target.components();
     for root_comp in root.components() {
         let target_comp = target_iter.next()?;
@@ -1479,7 +1416,7 @@ fn relative_components_within(target: &Path, root: &Path) -> Option<Vec<String>>
     Some(relative)
 }
 
-fn join_relative(root: &Path, relative_path: &str) -> PathBuf {
+pub(crate) fn join_relative(root: &Path, relative_path: &str) -> PathBuf {
     let mut full = root.to_path_buf();
     for segment in relative_path.split('/') {
         if !segment.is_empty() {
@@ -1542,7 +1479,7 @@ fn compute_bytes_sha256(bytes: &[u8]) -> String {
     hex
 }
 
-fn compute_file_sha256(path: &Path) -> Result<(String, u64), KrefError> {
+pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), KrefError> {
     let mut file = File::open(path).map_err(|_| {
         KrefError::missing_file(format!("unable to open file '{}'", path.display()))
     })?;
@@ -1597,7 +1534,7 @@ fn resolve_member_chain(
     Ok((current_path, resolved_members))
 }
 
-fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), KrefError> {
+pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), KrefError> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
@@ -1683,7 +1620,10 @@ fn locate_enclosing_git_repo(
     Ok((canonical_repo, repo_rel_parts.join("/")))
 }
 
-fn resolve_git_head(canonical_root: &Path, target_file: &Path) -> Result<String, KrefError> {
+pub(crate) fn resolve_git_head(
+    canonical_root: &Path,
+    target_file: &Path,
+) -> Result<String, KrefError> {
     let (canonical_repo, _) = locate_enclosing_git_repo(canonical_root, target_file)?;
     let output = Command::new("git")
         .arg("-C")
@@ -1699,7 +1639,7 @@ fn resolve_git_head(canonical_root: &Path, target_file: &Path) -> Result<String,
         .to_ascii_lowercase())
 }
 
-fn verify_git_revision(
+pub(crate) fn verify_git_revision(
     canonical_root: &Path,
     target_file: &Path,
     rev_prefix: &str,
@@ -1807,13 +1747,13 @@ fn verify_git_revision(
     Ok((full_commit, blob_sha, blob_size))
 }
 
-fn extract_mtime_ns(metadata: &fs::Metadata) -> Option<i64> {
+pub(crate) fn extract_mtime_ns(metadata: &fs::Metadata) -> Option<i64> {
     let modified = metadata.modified().ok()?;
     let duration = modified.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(duration.as_nanos()).ok()
 }
 
-fn scan_directory_for_hash(
+pub(crate) fn scan_directory_for_hash(
     canonical_root: &Path,
     current_dir: &Path,
     expected_size: u64,

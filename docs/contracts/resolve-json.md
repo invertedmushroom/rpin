@@ -1,8 +1,8 @@
-# `kref resolve`, `kref open --dry-run`, `kref root list`, and `kref list` JSON contract v1
+# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `root list`, `list`)
 
-- **Status:** Implemented in `src/registry.rs` and `src/opener.rs`.
-- **Scope:** Local CLI output for `kref resolve <ref>`, `kref open --dry-run <ref>`, `kref root list`, and `kref list`.
-- **Security boundary:** `location.resolved_path`, `local_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
+- **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, and `src/opener.rs`.
+- **Scope:** Local CLI output for `kref resolve <ref>`, `kref open --dry-run <ref>`, `kref capture --json ...`, `kref of <path>`, `kref audit --json`, `kref repair [--dry-run] [<asset>]`, `kref root list`, and `kref list`.
+- **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
 ## `kref resolve <ref>` response (`schema_version: 1`)
 
@@ -107,3 +107,112 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
 
 - `kref root list` outputs a JSON array of `RootSummary` objects (`root`, `local_path`, `exists`).
 - `kref list` outputs a JSON array of `AssetSummary` objects (`asset_id`, `canonical_reference`, `aliases`, optional `retired_aliases`, `entry_kind`, `root`, `relative_path`, `sha256`, `size_bytes`, `policy`).
+
+## `kref capture --json` response (`schema_version: 1`)
+
+When `--json` is passed to `kref capture`, stdout receives a `CaptureOutcome` object (`schema_version: 1`). If `--copy` is also passed, the requested text (`canonical_reference` or `markdown_link` when `--markdown` is set) is copied to the system clipboard before printing the JSON:
+
+```json
+{
+  "schema_version": 1,
+  "canonical_reference": "kref:okuma-svc#page=142",
+  "markdown_link": "[osp-p300.pdf (p. 142)](kref:okuma-svc#page=142)",
+  "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+  "entry_kind": "file",
+  "root": "manuals",
+  "relative_path": "okuma/osp-p300.pdf",
+  "revision": null,
+  "fragment": {
+    "type": "pdf_page",
+    "page": 142
+  },
+  "created": true
+}
+```
+
+- `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
+- `members` *(omitted when empty)*: relative member segments when `capture` resolved the target path inside an enclosing registered directory asset.
+
+## `kref of <path>` reverse-lookup response (`schema_version: 1`)
+
+Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
+
+```json
+{
+  "schema_version": 1,
+  "match_kind": "exact_asset",
+  "canonical_reference": "kref:okuma-svc",
+  "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+  "aliases": ["okuma-svc"],
+  "entry_kind": "file",
+  "root": "manuals",
+  "relative_path": "okuma/osp-p300.pdf",
+  "resolved_path": "F:\\manuals\\okuma\\osp-p300.pdf",
+  "verification": {
+    "status": "verified",
+    "recorded_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "current_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size_bytes": 1048
+  },
+  "policy": {
+    "sensitivity": "internal",
+    "license": "unrestricted",
+    "quarantine": false
+  }
+}
+```
+
+## `kref audit --json` response (`schema_version: 1`)
+
+Read-only diagnostic across all roots and registered assets. Never modifies the SQLite registry or files on disk, and distinguishes an unmounted/missing storage root (`status: "offline_root"`) from a deleted/moved file (`status: "missing_file"`) or an in-place edited file (`status: "hash_mismatch"`):
+
+```json
+{
+  "schema_version": 1,
+  "healthy": false,
+  "summary": {
+    "total_roots": 2,
+    "online_roots": 1,
+    "offline_roots": 1,
+    "total_assets": 3,
+    "ok_assets": 1,
+    "offline_root_assets": 1,
+    "missing_file_assets": 1,
+    "hash_mismatch_assets": 0,
+    "permission_denied_assets": 0
+  },
+  "roots": [
+    {
+      "root": "archive",
+      "local_path": "Z:\\archive",
+      "status": "offline_root"
+    },
+    {
+      "root": "manuals",
+      "local_path": "F:\\manuals",
+      "status": "ok"
+    }
+  ],
+  "assets": [
+    {
+      "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+      "canonical_reference": "kref:okuma-svc",
+      "aliases": ["okuma-svc"],
+      "entry_kind": "file",
+      "root": "manuals",
+      "relative_path": "okuma/osp-p300.pdf",
+      "status": "missing_file",
+      "expected_path": "F:\\manuals\\okuma\\osp-p300.pdf",
+      "recorded_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "detail": "registered file does not exist at expected path"
+    }
+  ]
+}
+```
+
+## `kref repair [--dry-run] [<asset>]` response (`schema_version: 1`)
+
+Scans online roots for relocation candidates matching each missing file's recorded `(size_bytes, sha256)`:
+
+- With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
+- Without `--dry-run`, applies unique SHA-256 matches (`outcome: "repaired"`, `repaired_to: "<new/relative/path>"`) and fails closed with exit code `23` (`ambiguous_relocation`) if any target has multiple identical SHA-256 candidates.

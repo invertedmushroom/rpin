@@ -3,12 +3,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use kref::audit::{copy_to_clipboard, format_audit_text};
 use kref::registry::{KrefError, Registry};
 use kref::{
     extract_db_flag, open_with_db, parse_add_options, parse_capture_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: kref [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol)";
+const USAGE: &str = "usage: kref [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,50 +58,47 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             println!("kref {}", env!("CARGO_PKG_VERSION"));
         }
         [cmd, raw] if cmd == "parse" => {
-            let reference = reference::parse(raw).map_err(KrefError::from)?;
-            println!("{reference}");
+            println!("{}", reference::parse(raw).map_err(KrefError::from)?);
         }
         [cmd, sub, name, path] if cmd == "root" && sub == "add" => {
-            let mut registry = Registry::open(&db_path)?;
-            let canonical = registry.set_root(name, Path::new(path))?;
+            let canonical = Registry::open(&db_path)?.set_root(name, Path::new(path))?;
             println!("{name} -> {}", canonical.display());
         }
         [cmd, sub] if cmd == "root" && sub == "list" => {
-            let registry = Registry::open(&db_path)?;
-            print_json(&registry.list_roots()?)?;
+            print_json(&Registry::open(&db_path)?.list_roots()?)?;
         }
         [cmd] if cmd == "list" => {
-            let registry = Registry::open(&db_path)?;
-            print_json(&registry.list_assets()?)?;
+            print_json(&Registry::open(&db_path)?.list_assets()?)?;
+        }
+        [cmd, path] if cmd == "of" => {
+            print_json(&Registry::open(&db_path)?.reverse_lookup(Path::new(path))?)?;
+        }
+        [cmd, rest @ ..] if cmd == "audit" => {
+            run_audit(&db_path, rest)?;
+        }
+        [cmd, rest @ ..] if cmd == "repair" => {
+            run_repair(&db_path, rest)?;
+        }
+        [cmd, asset] if cmd == "revalidate" => {
+            let record = Registry::open(&db_path)?.revalidate(asset)?;
+            println!("kref:{}", record.asset_id);
         }
         [cmd, path, rest @ ..] if cmd == "add" => {
             let options = parse_add_options(rest)?;
-            let mut registry = Registry::open(&db_path)?;
-            let record = registry.add_asset(Path::new(path), &options)?;
+            let record = Registry::open(&db_path)?.add_asset(Path::new(path), &options)?;
             println!("kref:{}", record.asset_id);
         }
         [cmd, path, rest @ ..] if cmd == "capture" => {
-            let (options, markdown) = parse_capture_options(rest)?;
-            let mut registry = Registry::open(&db_path)?;
-            let target_path = Path::new(path);
-            let captured = registry.capture_reference(target_path, &options)?;
-            if markdown {
-                let label = target_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&captured.asset);
-                println!("[{label}]({captured})");
-            } else {
-                println!("{captured}");
-            }
+            run_capture(&db_path, Path::new(path), rest)?;
         }
         [cmd, sub, alias] if cmd == "alias" && (sub == "retire" || sub == "--retire") => {
-            let mut registry = Registry::open(&db_path)?;
-            println!("kref:{}", registry.retire_alias(alias)?);
+            println!("kref:{}", Registry::open(&db_path)?.retire_alias(alias)?);
         }
         [cmd, asset, alias] if cmd == "alias" => {
-            let mut registry = Registry::open(&db_path)?;
-            println!("kref:{}", registry.add_alias(asset, alias)?);
+            println!(
+                "kref:{}",
+                Registry::open(&db_path)?.add_alias(asset, alias)?
+            );
         }
         [cmd, asset, target] if cmd == "relink" => {
             let mut registry = Registry::open(&db_path)?;
@@ -113,8 +111,7 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         }
         [cmd, raw] if cmd == "resolve" => {
             let parsed = reference::parse(raw).map_err(KrefError::from)?;
-            let mut registry = Registry::open(&db_path)?;
-            print_json(&registry.resolve(&parsed)?)?;
+            print_json(&Registry::open(&db_path)?.resolve(&parsed)?)?;
         }
         [cmd, raw] if cmd == "open" => {
             open_with_db(&db_path, raw, false)?;
@@ -131,5 +128,54 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         }
         _ => return Err(CliFailure::Usage),
     }
+    Ok(())
+}
+
+fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), KrefError> {
+    let (options, out_flags) = parse_capture_options(rest)?;
+    let mut registry = Registry::open(db_path)?;
+    let outcome = registry.capture_outcome(target_path, &options)?;
+    let copy_text = if out_flags.markdown {
+        &outcome.markdown_link
+    } else {
+        &outcome.canonical_reference
+    };
+    if out_flags.copy {
+        copy_to_clipboard(copy_text)?;
+    }
+    if out_flags.json {
+        print_json(&outcome)?;
+    } else {
+        println!("{copy_text}");
+    }
+    Ok(())
+}
+
+fn run_audit(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let json = match rest {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(CliFailure::Usage),
+    };
+    let report = Registry::open(db_path)?.audit()?;
+    if json {
+        print_json(&report)?;
+    } else {
+        print!("{}", format_audit_text(&report));
+    }
+    Ok(())
+}
+
+fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let (dry_run, target) = match rest {
+        [] => (false, None),
+        [flag] if flag == "--dry-run" => (true, None),
+        [asset] => (false, Some(asset.as_str())),
+        [flag, asset] if flag == "--dry-run" => (true, Some(asset.as_str())),
+        [asset, flag] if flag == "--dry-run" => (true, Some(asset.as_str())),
+        _ => return Err(CliFailure::Usage),
+    };
+    let report = Registry::open(db_path)?.repair(target, dry_run)?;
+    print_json(&report)?;
     Ok(())
 }

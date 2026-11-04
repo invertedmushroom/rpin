@@ -38,10 +38,11 @@ kref://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 | `t=s` | Start timestamp in seconds | Non-negative decimal, at most 3 fractional digits |
 | `t=s,e` | Bounded time range | End greater than start |
 | `xywh=x,y,w,h` | Image region in pixels | Non-negative `x` and `y`, positive `w` and `h`, all `u32` |
+| `annot=<id>` *(reserved)* | PDF or registry annotation identifier | 1–128 ASCII characters in `[A-Za-z0-9._-]`; valid syntax returns `unsupported_fragment` (`11`) until annotation resolution is implemented |
 
 No whitespace, signs, exponent notation, `NaN`, or `Infinity` is allowed in numeric fragments. Timestamp canonicalization trims leading zeros and trailing fractional zeros. Overflow is rejected.
 
-The reserved `page=label:...` selector and other unknown selectors return `unsupported_fragment` rather than silently falling back to page 1. Selector syntax beginning with a known prefix but containing invalid values returns `invalid_reference`.
+The reserved `annot=<id>` and `page=label:...` selectors and other unknown selectors return `unsupported_fragment` rather than silently falling back to page 1. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference`.
 
 ## Portable member filenames
 
@@ -59,18 +60,18 @@ Names that cannot be represented this way should be registered as standalone ass
 
 `kref parse <ref>` prints a single canonical opaque URI (`kref:...`) to stdout and exits 0. It normalizes `kref://` authority forms, ID/revision case, percent-hex case, numeric zeros, and timestamps.
 
-On failure across `parse`, `resolve`, `relink`, and `open`, `kref` prints `<kind>: <detail>` to stderr and returns a stable exit code:
+On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `relink`, `open`, and protocol registration commands, `kref` prints `<kind>: <detail>` to stderr and returns a stable exit code:
 
 | Kind | Exit code | Stage | Meaning |
 | --- | --- | --- | --- |
 | `invalid_reference` | 10 | parse / cli | Malformed scheme, identity, path, revision, selector, or command constraint |
-| `unsupported_fragment` | 11 | parse / open | Unknown, reserved, or media-mismatched fragment selector |
-| `unknown_asset` | 20 | resolve | Asset alias or ID does not exist in the registry |
+| `unsupported_fragment` | 11 | parse / open | Unknown, reserved (`annot=<id>`, `page=label:...`), or media-mismatched fragment selector |
+| `unknown_asset` | 20 | resolve | Asset alias, ID, or reverse-lookup path does not exist in the registry |
 | `unmapped_root` | 21 | resolve | Storage root is unmapped or its mapped directory is missing |
 | `missing_file` | 22 | resolve | Registered file/member is missing, escapes root, or fails SHA-256 verification |
-| `ambiguous_relocation` | 23 | relink | Multiple files in the storage root match the asset's SHA-256 |
+| `ambiguous_relocation` | 23 | relink / repair | Multiple files in the storage root match the asset's SHA-256 |
 | `handler_unavailable` | 30 | open | Required viewer or protocol handler binary is unavailable |
-| `policy_denied` | 31 | open | Operation denied by asset policy |
+| `policy_denied` | 31 | open / protocol | Operation denied by asset policy or foreign protocol handler ownership guard |
 
 ## Examples
 

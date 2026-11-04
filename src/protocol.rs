@@ -2,7 +2,8 @@
 //!
 //! Registers the windowless `kref-open` executable so clicking a `kref:` link in
 //! Logseq, Obsidian, VS Code, or a browser opens the target without flashing a
-//! console window.
+//! console window. Refuses to overwrite or remove a protocol key registered to
+//! a different application.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,8 @@ const DEFAULT_REG_KEY: &str = r"HKCU\Software\Classes\kref";
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) if `kref-open` cannot be located or the
-/// Windows registry update fails.
+/// Windows registry update fails, or `PolicyDenied` (31) if the protocol key is
+/// already owned by another application.
 pub fn install_protocol() -> Result<String, KrefError> {
     let kref_open = locate_kref_open()?;
     install_protocol_for_binary(&kref_open)
@@ -28,7 +30,8 @@ pub fn install_protocol() -> Result<String, KrefError> {
 ///
 /// # Errors
 ///
-/// Returns `HandlerUnavailable` (30) or `InvalidReference` (10) on failure.
+/// Returns `HandlerUnavailable` (30), `PolicyDenied` (31), or
+/// `InvalidReference` (10) on failure.
 pub fn install_protocol_for_binary(kref_open: &Path) -> Result<String, KrefError> {
     if !kref_open.is_file() {
         return Err(KrefError::handler_unavailable(format!(
@@ -45,6 +48,8 @@ pub fn install_protocol_for_binary(kref_open: &Path) -> Result<String, KrefError
     }
 
     let base_key = target_registry_key()?;
+    verify_protocol_ownership(&base_key)?;
+
     let command_key = format!(r"{base_key}\shell\open\command");
     let command_value = format!("\"{exe_str}\" \"%1\"");
 
@@ -83,11 +88,13 @@ pub fn install_protocol_for_binary(kref_open: &Path) -> Result<String, KrefError
     Ok(command_value)
 }
 
-/// Remove the per-user `kref:` protocol handler registration.
+/// Remove the per-user `kref:` protocol handler registration if it is owned by
+/// `kref-open`.
 ///
 /// # Errors
 ///
-/// Returns `HandlerUnavailable` (30) if registry deletion fails.
+/// Returns `PolicyDenied` (31) if the protocol key is owned by another
+/// application, or `HandlerUnavailable` (30) if registry deletion fails.
 pub fn uninstall_protocol() -> Result<(), KrefError> {
     let base_key = target_registry_key()?;
     let reg = reg_exe_path();
@@ -100,7 +107,30 @@ pub fn uninstall_protocol() -> Result<(), KrefError> {
         return Ok(());
     }
 
+    verify_protocol_ownership(&base_key)?;
     run_reg(&["delete", &base_key, "/f"])
+}
+
+fn verify_protocol_ownership(base_key: &str) -> Result<(), KrefError> {
+    let command_key = format!(r"{base_key}\shell\open\command");
+    let reg = reg_exe_path();
+    let output = Command::new(&reg)
+        .args(["query", &command_key, "/ve"])
+        .output()
+        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
+
+    if !output.status.success() {
+        return Ok(());
+    }
+
+    let stdout_lower = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    if stdout_lower.contains("kref-open") {
+        Ok(())
+    } else {
+        Err(KrefError::policy_denied(format!(
+            "protocol key '{base_key}' is registered to another application; refusing to overwrite or remove it"
+        )))
+    }
 }
 
 fn target_registry_key() -> Result<String, KrefError> {

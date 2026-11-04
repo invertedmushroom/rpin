@@ -405,6 +405,17 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
             page: positive(label)?,
         });
     }
+    if let Some(annot) = raw.strip_prefix("annot=") {
+        if annot.is_empty()
+            || annot.len() > 128
+            || !annot
+                .bytes()
+                .all(|c| matches!(c, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+        {
+            return Err(ParseError::invalid("invalid PDF annotation identifier"));
+        }
+        return Err(ParseError::unsupported());
+    }
     if let Some(lines) = raw.strip_prefix('L') {
         let (start, end) = lines.split_once('-').map_or((lines, lines), |(a, b)| {
             (a, b.strip_prefix('L').unwrap_or(""))
@@ -715,6 +726,8 @@ mod tests {
             "kref:x#t=2,2",
             "kref:x#xywh=1,2,0,4",
             "kref:x#xywh=1,2,3",
+            "kref:x#annot=",
+            "kref:x#annot=bad/id",
             "kref:x#",
             "kref:x#page=1#L2",
         ] {
@@ -729,6 +742,7 @@ mod tests {
             "kref:x#unknown=1",
             "kref:x#line=0,4",
             "kref:x#page=label:5-12",
+            "kref:x#annot=abc123",
         ] {
             assert_eq!(
                 parse(input).unwrap_err().kind,

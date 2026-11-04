@@ -3,9 +3,12 @@
 //! Modules:
 //! - [`reference`]: dependency-free syntax parsing and canonical formatting.
 //! - [`registry`]: machine-local SQLite asset registry and reference resolver.
+//! - [`audit`]: capture outcomes, reverse lookup (`of`), read-only `audit`,
+//!   relocation `repair`, and explicit `revalidate`.
 //! - [`opener`]: safe viewer planning and process launch.
 //! - [`protocol`]: per-user Windows `kref:` protocol installation.
 
+pub mod audit;
 pub mod opener;
 pub mod protocol;
 pub mod reference;
@@ -18,6 +21,13 @@ use reference::Fragment;
 use registry::{
     AddOptions, CaptureOptions, CaptureRevision, KrefError, License, Registry, Sensitivity,
 };
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureOutputFlags {
+    pub markdown: bool,
+    pub json: bool,
+    pub copy: bool,
+}
 
 /// Parse, resolve, and open (or dry-run plan) a `kref:` reference using the
 /// registry at `db_path`.
@@ -97,15 +107,15 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
 
 /// Parse command flags following `kref capture <path>`.
 ///
-/// Returns `(CaptureOptions, markdown_flag)`.
-///
 /// # Errors
 ///
 /// Returns `InvalidReference` or `UnsupportedFragment` on unknown, conflicting,
 /// or malformed options.
-pub fn parse_capture_options(flags: &[String]) -> Result<(CaptureOptions, bool), KrefError> {
+pub fn parse_capture_options(
+    flags: &[String],
+) -> Result<(CaptureOptions, CaptureOutputFlags), KrefError> {
     let mut options = CaptureOptions::default();
-    let mut markdown = false;
+    let mut out_flags = CaptureOutputFlags::default();
     let mut index = 0;
     while index < flags.len() {
         match flags[index].as_str() {
@@ -181,7 +191,15 @@ pub fn parse_capture_options(flags: &[String]) -> Result<(CaptureOptions, bool),
                 index += 2;
             }
             "--markdown" => {
-                markdown = true;
+                out_flags.markdown = true;
+                index += 1;
+            }
+            "--json" => {
+                out_flags.json = true;
+                index += 1;
+            }
+            "--copy" => {
+                out_flags.copy = true;
                 index += 1;
             }
             other => {
@@ -191,7 +209,7 @@ pub fn parse_capture_options(flags: &[String]) -> Result<(CaptureOptions, bool),
             }
         }
     }
-    Ok((options, markdown))
+    Ok((options, out_flags))
 }
 
 fn normalize_lines_arg(raw: &str) -> String {

@@ -11,10 +11,10 @@
   - **Invariant (`!INVARIANT`):** Member segments cannot encode a separator, traversal component, reserved Windows device name, or other prohibited portable filename character.
   - **Enforcement Location:** `reference::decode_member()` and `reference::validate_member()`.
   - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `reference::tests`.
-- **Scope (`@MODULE`):** `src/registry.rs`
-  - **Invariant (`!INVARIANT`):** `kref` never moves, renames, or writes asset files; asset files are accessed strictly read-only.
-  - **Enforcement Location:** `registry::Registry` (`fs::metadata`, `fs::read_dir`, `File::open` in `compute_file_sha256` and `validate_line_fragment`).
-  - **Canonical Source:** [`docs/adr/0001-os-level-reference-service.md`](adr/0001-os-level-reference-service.md); `tests/milestone1_cli.rs`; `tests/milestone2_cli.rs`.
+- **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`, `src/opener.rs`
+  - **Invariant (`!INVARIANT`):** `SOURCE_ASSET_PROTECTION` — The reference core (identity, locations, verification, selectors, resolution, opening, and audit) never modifies, moves, or deletes source assets on disk; registry metadata mutations (`add`, `capture`, `alias`, `relink`, `repair`, `revalidate`) touch only the SQLite metadata database.
+  - **Enforcement Location:** `registry::Registry` and `audit` (`fs::metadata`, `fs::read_dir`, `File::open` in `compute_file_sha256` and `validate_line_fragment`).
+  - **Canonical Source:** [`docs/adr/0001-os-level-reference-service.md`](adr/0001-os-level-reference-service.md); [`docs/plan/annot.md`](plan/annot.md); `tests/milestone1_cli.rs`; `tests/milestone2_cli.rs`; `tests/p1_p2_audit_cli.rs`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** An issued alias never points to a different asset; retiring an alias (`kref alias retire`) marks it `retired = 1`, resolves it with `deprecated_alias: true`, and permanently blocks reassignment.
   - **Enforcement Location:** `registry::Registry::add_alias()`, `registry::Registry::retire_alias()`, `bind_alias_tx()`, and `aliases.alias PRIMARY KEY` in SQLite schema.
@@ -43,6 +43,14 @@
   - **Invariant (`!INVARIANT`):** A reference that fails to parse or resolve, has an out-of-bounds `#L` line range, or carries an unsupported fragment for its handler never launches a viewer or falls back to opening the whole file.
   - **Enforcement Location:** `kref::open_with_db()` (`reference::parse` -> `Registry::resolve` -> `opener::plan_launch` -> `opener::execute_launch`).
   - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/milestone1_cli.rs`; `tests/milestone2_cli.rs`.
+- **Scope (`@MODULE`):** `src/audit.rs`
+  - **Invariant (`!INVARIANT`):** `kref audit` is strictly read-only and never misreports an offline/unmounted storage root as a deleted or missing file (`status: "offline_root"` vs `"missing_file"`).
+  - **Enforcement Location:** `audit::Registry::audit()` and `audit::Registry::audit_single_asset()`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::reverse_lookup_and_audit_distinguish_offline_roots_missing_files_and_hash_mismatches`.
+- **Scope (`@MODULE`):** `src/protocol.rs`
+  - **Invariant (`!INVARIANT`):** `install-protocol` and `uninstall-protocol` never overwrite or remove a Windows protocol registry key whose existing `shell\open\command` belongs to another application (not `kref-open`).
+  - **Enforcement Location:** `protocol::verify_protocol_ownership()`.
+  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::protocol_install_and_uninstall_refuse_to_overwrite_or_delete_foreign_handler`.
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

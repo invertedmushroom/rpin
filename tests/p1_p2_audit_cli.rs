@@ -1,0 +1,361 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct TestEnv {
+    temp: TempDir,
+    db_path: PathBuf,
+    clipboard_file: PathBuf,
+}
+
+impl TestEnv {
+    fn new() -> Self {
+        let temp = TempDir::new().expect("create temp dir");
+        let db_path = temp.path().join("registry").join("kref.sqlite3");
+        let clipboard_file = temp.path().join("clipboard.txt");
+        Self {
+            temp,
+            db_path,
+            clipboard_file,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.temp.path()
+    }
+
+    fn run<I, S>(&self, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        Command::new(env!("CARGO_BIN_EXE_kref"))
+            .args(args)
+            .env("KREF_DB", &self.db_path)
+            .env("KREF_CLIPBOARD_FILE", &self.clipboard_file)
+            .output()
+            .expect("run kref")
+    }
+
+    fn run_text<I, S>(&self, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "expected exit 0, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr, got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("stdout must be UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    fn run_json<I, S>(&self, args: I) -> Value
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let text = self.run_text(args);
+        serde_json::from_str(&text).expect("stdout must be valid JSON")
+    }
+
+    fn run_err<I, S>(&self, args: I, expected_code: i32, expected_kind: &str) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "expected exit {expected_code}, stdout: {}, stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "expected empty stdout on error, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        assert!(
+            stderr.starts_with(&format!("{expected_kind}: ")),
+            "expected stderr prefix '{expected_kind}: ', got: {stderr}"
+        );
+        stderr
+    }
+}
+
+#[test]
+fn capture_json_and_clipboard_copy_report_creation_and_preserve_clipboard() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let pdf = manuals_dir.join("spindle.pdf");
+    fs::write(&pdf, b"%PDF-1.7 spindle manual").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+
+    // First capture creates the asset (`created: true`) and copies the Markdown link to the clipboard.
+    let first = env.run_json([
+        "capture",
+        pdf.to_str().unwrap(),
+        "--alias",
+        "spindle-svc",
+        "--page",
+        "42",
+        "--markdown",
+        "--json",
+        "--copy",
+    ]);
+    assert_eq!(first["schema_version"], 1);
+    assert_eq!(first["created"], true);
+    assert_eq!(first["canonical_reference"], "kref:spindle-svc#page=42");
+    assert_eq!(
+        first["markdown_link"],
+        "[spindle.pdf](kref:spindle-svc#page=42)"
+    );
+    let clip_contents = fs::read_to_string(&env.clipboard_file).unwrap();
+    assert_eq!(clip_contents, "[spindle.pdf](kref:spindle-svc#page=42)");
+
+    // Second capture reuses the existing asset (`created: false`) and copies the plain URI.
+    let second = env.run_json([
+        "capture",
+        pdf.to_str().unwrap(),
+        "--page",
+        "100",
+        "--json",
+        "--copy",
+    ]);
+    assert_eq!(second["created"], false);
+    assert_eq!(second["asset_id"], first["asset_id"]);
+    assert_eq!(second["canonical_reference"], "kref:spindle-svc#page=100");
+    let clip_contents_2 = fs::read_to_string(&env.clipboard_file).unwrap();
+    assert_eq!(clip_contents_2, "kref:spindle-svc#page=100");
+}
+
+#[test]
+fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    let archive_dir = env.root().join("archive");
+    let photos_dir = manuals_dir.join("photos");
+    fs::create_dir_all(&photos_dir).unwrap();
+    fs::create_dir_all(&archive_dir).unwrap();
+
+    let okuma_pdf = manuals_dir.join("okuma.pdf");
+    let archive_pdf = archive_dir.join("old-machine.pdf");
+    let photo_file = photos_dir.join("038.jpg");
+    fs::write(&okuma_pdf, b"%PDF-1.7 okuma original bytes").unwrap();
+    fs::write(&archive_pdf, b"%PDF-1.7 archive manual bytes").unwrap();
+    fs::write(&photo_file, b"jpeg photo bytes").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    env.run_text(["root", "add", "archive", archive_dir.to_str().unwrap()]);
+
+    env.run_text(["add", okuma_pdf.to_str().unwrap(), "--alias", "okuma-svc"]);
+    env.run_text([
+        "add",
+        archive_pdf.to_str().unwrap(),
+        "--alias",
+        "old-machine",
+    ]);
+    env.run_text([
+        "add",
+        photos_dir.to_str().unwrap(),
+        "--alias",
+        "repair-photos",
+    ]);
+
+    // 1. Reverse lookup (`kref of <path>`) before and after first resolve.
+    let of_unhashed = env.run_json(["of", okuma_pdf.to_str().unwrap()]);
+    assert_eq!(of_unhashed["match_kind"], "exact_asset");
+    assert_eq!(of_unhashed["canonical_reference"], "kref:okuma-svc");
+    assert_eq!(of_unhashed["verification"]["status"], "unhashed");
+
+    // Resolve once to record lazy SHA-256.
+    env.run_json(["resolve", "kref:okuma-svc"]);
+
+    let of_verified = env.run_json(["of", okuma_pdf.to_str().unwrap()]);
+    assert_eq!(of_verified["verification"]["status"], "verified");
+
+    // Reverse lookup on a file inside a registered folder asset.
+    let of_member = env.run_json(["of", photo_file.to_str().unwrap()]);
+    assert_eq!(of_member["match_kind"], "folder_member");
+    assert_eq!(
+        of_member["canonical_reference"],
+        "kref:repair-photos/038.jpg"
+    );
+    assert_eq!(of_member["members"], serde_json::json!(["038.jpg"]));
+
+    // Reverse lookup on an unregistered file inside a root -> `unknown_asset` (20).
+    let unregistered = manuals_dir.join("untracked.pdf");
+    fs::write(&unregistered, b"untracked").unwrap();
+    env.run_err(["of", unregistered.to_str().unwrap()], 20, "unknown_asset");
+    fs::remove_file(&unregistered).unwrap();
+
+    // 2. Healthy audit check (both text and JSON).
+    let audit_text = env.run_text(["audit"]);
+    assert!(audit_text.starts_with("audit: HEALTHY"), "{audit_text}");
+    let audit_ok = env.run_json(["audit", "--json"]);
+    assert_eq!(audit_ok["healthy"], true);
+    assert_eq!(audit_ok["summary"]["ok_assets"], 3);
+
+    // 3. Simulate an offline volume by renaming `archive_dir`.
+    let archive_offline = env.root().join("archive_unmounted");
+    fs::rename(&archive_dir, &archive_offline).unwrap();
+
+    let audit_offline = env.run_json(["audit", "--json"]);
+    assert_eq!(audit_offline["healthy"], false);
+    assert_eq!(audit_offline["summary"]["offline_roots"], 1);
+    assert_eq!(
+        audit_offline["summary"]["offline_root_assets"], 1,
+        "offline root must be reported as offline_root, never missing_file"
+    );
+    assert_eq!(audit_offline["summary"]["missing_file_assets"], 0);
+
+    // Restore the archive volume.
+    fs::rename(&archive_offline, &archive_dir).unwrap();
+}
+
+#[test]
+fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let okuma_pdf = manuals_dir.join("okuma.pdf");
+    fs::write(&okuma_pdf, b"%PDF-1.7 okuma original bytes").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    env.run_text(["add", okuma_pdf.to_str().unwrap(), "--alias", "okuma-svc"]);
+    env.run_json(["resolve", "kref:okuma-svc"]);
+
+    // 1. Move `okuma.pdf` within `manuals` and test `repair --dry-run` + ambiguity refusal + repair.
+    let moved_dir = manuals_dir.join("relocated");
+    fs::create_dir_all(&moved_dir).unwrap();
+    let moved_pdf = moved_dir.join("okuma-moved.pdf");
+    fs::rename(&okuma_pdf, &moved_pdf).unwrap();
+
+    let audit_missing = env.run_json(["audit", "--json"]);
+    assert_eq!(audit_missing["summary"]["missing_file_assets"], 1);
+
+    let dry_unique = env.run_json(["repair", "--dry-run", "okuma-svc"]);
+    assert_eq!(dry_unique["dry_run"], true);
+    assert_eq!(
+        dry_unique["entries"][0]["outcome"],
+        "unique_candidate_found"
+    );
+    assert_eq!(
+        dry_unique["entries"][0]["candidates"],
+        serde_json::json!(["relocated/okuma-moved.pdf"])
+    );
+
+    // Create a duplicate copy so repair encounters ambiguity.
+    let dup_pdf = manuals_dir.join("dup-okuma.pdf");
+    fs::write(&dup_pdf, b"%PDF-1.7 okuma original bytes").unwrap();
+
+    let dry_ambig = env.run_json(["repair", "--dry-run", "okuma-svc"]);
+    assert_eq!(dry_ambig["entries"][0]["outcome"], "ambiguous_candidates");
+    assert_eq!(
+        dry_ambig["entries"][0]["candidates"],
+        serde_json::json!(["dup-okuma.pdf", "relocated/okuma-moved.pdf"])
+    );
+
+    // Non-dry-run `repair` must fail closed with `ambiguous_relocation` (23).
+    env.run_err(["repair", "okuma-svc"], 23, "ambiguous_relocation");
+
+    // Remove the duplicate and run `kref repair okuma-svc`.
+    fs::remove_file(&dup_pdf).unwrap();
+    let repaired = env.run_json(["repair", "okuma-svc"]);
+    assert_eq!(repaired["entries"][0]["outcome"], "repaired");
+    assert_eq!(
+        repaired["entries"][0]["repaired_relative_path"],
+        "relocated/okuma-moved.pdf"
+    );
+
+    // 5. Simulate an in-place PDF annotation save (`hash_mismatch`) and explicit `kref revalidate`.
+    fs::write(
+        &moved_pdf,
+        b"%PDF-1.7 okuma original bytes + embedded highlight annotation",
+    )
+    .unwrap();
+
+    // `resolve` must refuse to silently open modified content (`missing_file` 22).
+    env.run_err(["resolve", "kref:okuma-svc"], 22, "missing_file");
+
+    // `audit --json` and `of <path>` both identify `hash_mismatch`.
+    let audit_mismatch = env.run_json(["audit", "--json"]);
+    assert_eq!(audit_mismatch["summary"]["hash_mismatch_assets"], 1);
+    let of_mismatch = env.run_json(["of", moved_pdf.to_str().unwrap()]);
+    assert_eq!(of_mismatch["verification"]["status"], "hash_mismatch");
+
+    // Explicit `kref revalidate okuma-svc` accepts the updated document revision while preserving identity.
+    env.run_text(["revalidate", "okuma-svc"]);
+    let resolved_after = env.run_json(["resolve", "kref:okuma-svc#page=1"]);
+    assert_eq!(resolved_after["verification"]["state"], "verified");
+    let audit_clean = env.run_json(["audit", "--json"]);
+    assert_eq!(audit_clean["healthy"], true);
+}
+
+#[cfg(windows)]
+#[test]
+fn protocol_installer_and_uninstaller_refuse_to_touch_foreign_handler() {
+    let env = TestEnv::new();
+    let foreign_key = format!(
+        r"HKCU\Software\Classes\kref-test-foreign-{}",
+        std::process::id()
+    );
+    let foreign_cmd_key = format!(r"{foreign_key}\shell\open\command");
+
+    // Seed a foreign protocol handler that does not belong to `kref-open`.
+    let seed = Command::new("reg.exe")
+        .args([
+            "add",
+            &foreign_cmd_key,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            r#""C:\OtherVendor\foreign.exe" "%1""#,
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed.status.success());
+
+    // Both `install-protocol` and `uninstall-protocol` must refuse with `policy_denied` (31).
+    for subcmd in ["install-protocol", "uninstall-protocol"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kref"))
+            .args([subcmd])
+            .env("KREF_DB", &env.db_path)
+            .env("KREF_PROTOCOL_REG_KEY", &foreign_key)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(31), "{subcmd}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).starts_with("policy_denied: "),
+            "{subcmd}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Clean up our test key directly.
+    let cleanup = Command::new("reg.exe")
+        .args(["delete", &foreign_key, "/f"])
+        .output()
+        .unwrap();
+    assert!(cleanup.status.success());
+}
