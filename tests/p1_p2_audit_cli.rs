@@ -236,6 +236,7 @@ fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edi
         "rpin:repair-photos/038.jpg"
     );
     assert_eq!(of_member["members"], serde_json::json!(["038.jpg"]));
+    assert_eq!(of_member["verification"]["status"], "folder_member");
 
     // Reverse lookup on an unregistered file inside a root -> `unknown_asset` (20).
     let unregistered = manuals_dir.join("untracked.pdf");
@@ -338,8 +339,30 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     let of_mismatch = env.run_json(["of", moved_pdf.to_str().unwrap()]);
     assert_eq!(of_mismatch["verification"]["status"], "hash_mismatch");
 
-    // Explicit `rpin revalidate okuma-svc` accepts the updated document revision while preserving identity.
-    env.run_text(["revalidate", "okuma-svc"]);
+    // Preview `rpin revalidate --dry-run okuma-svc`: compares old vs. new SHA-256 and size without mutating SQLite.
+    let reval_preview = env.run_json(["revalidate", "--dry-run", "okuma-svc"]);
+    assert_eq!(reval_preview["schema_version"], 1);
+    assert_eq!(reval_preview["dry_run"], true);
+    assert_eq!(reval_preview["changed"], true);
+    assert_eq!(reval_preview["canonical_reference"], "rpin:okuma-svc");
+    assert_ne!(
+        reval_preview["previous_sha256"],
+        reval_preview["new_sha256"]
+    );
+    assert_ne!(
+        reval_preview["previous_size_bytes"],
+        reval_preview["new_size_bytes"]
+    );
+
+    // Because `--dry-run` did not mutate the database, `resolve` still refuses the unaccepted edit.
+    env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
+
+    // Explicit `rpin revalidate --json okuma-svc` accepts the updated document revision while preserving identity.
+    let reval_applied = env.run_json(["revalidate", "--json", "okuma-svc"]);
+    assert_eq!(reval_applied["dry_run"], false);
+    assert_eq!(reval_applied["changed"], true);
+    assert_eq!(reval_applied["new_sha256"], reval_preview["new_sha256"]);
+
     let resolved_after = env.run_json(["resolve", "rpin:okuma-svc#page=1"]);
     assert_eq!(resolved_after["verification"]["state"], "verified");
     let audit_clean = env.run_json(["audit", "--json"]);

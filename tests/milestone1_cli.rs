@@ -286,7 +286,7 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
         resolved["location"]["relative_path"],
         "repair-2026-10/photos/žica A.jpg"
     );
-    assert_eq!(resolved["verification"]["state"], "verified");
+    assert_eq!(resolved["verification"]["state"], "folder_member");
 
     // Opening the `.jpg` member without a fragment reveals it in the file manager.
     let open_plan = env.run_json([

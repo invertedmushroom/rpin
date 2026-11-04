@@ -47,6 +47,7 @@ pub enum ReverseMatchKind {
 #[serde(rename_all = "snake_case")]
 pub enum LiveVerificationStatus {
     Verified,
+    FolderMember,
     Unhashed,
     HashMismatch,
     Directory,
@@ -177,6 +178,21 @@ pub struct RepairReport {
     pub entries: Vec<RepairEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RevalidateOutcome {
+    pub schema_version: u32,
+    pub dry_run: bool,
+    pub changed: bool,
+    pub canonical_reference: String,
+    pub asset_id: String,
+    pub root: String,
+    pub relative_path: String,
+    pub previous_sha256: Option<String>,
+    pub new_sha256: String,
+    pub previous_size_bytes: Option<u64>,
+    pub new_size_bytes: u64,
+}
+
 impl Registry {
     /// Capture a structured [`CaptureOutcome`] for `path`, validating any
     /// requested Git revision or fragment selector before writing to the
@@ -211,29 +227,21 @@ impl Registry {
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
         let canonical_root = self.resolve_root_dir(&root_name)?;
 
-        let revision = match &options.revision {
-            None => None,
-            Some(CaptureRevision::Head) => {
-                if entry_kind != EntryKind::File {
-                    return Err(RpinError::invalid(
-                        "git revision pinning requires a regular file target",
-                    ));
-                }
-                let head_oid = resolve_git_head(&canonical_root, &canonical_target)?;
-                let (full_commit, _, _) =
-                    verify_git_revision(&canonical_root, &canonical_target, &head_oid, true)?;
-                Some(full_commit)
+        let revision = if let Some(ref rev_opt) = options.revision {
+            if entry_kind != EntryKind::File {
+                return Err(RpinError::invalid(
+                    "git revision pinning requires a regular file target",
+                ));
             }
-            Some(CaptureRevision::Commit(rev)) => {
-                if entry_kind != EntryKind::File {
-                    return Err(RpinError::invalid(
-                        "git revision pinning requires a regular file target",
-                    ));
-                }
-                let (full_commit, _, _) =
-                    verify_git_revision(&canonical_root, &canonical_target, rev, true)?;
-                Some(full_commit)
-            }
+            let raw_rev = match rev_opt {
+                CaptureRevision::Head => resolve_git_head(&canonical_root, &canonical_target)?,
+                CaptureRevision::Commit(rev) => rev.clone(),
+            };
+            let (full_commit, _, _) =
+                verify_git_revision(&canonical_root, &canonical_target, &raw_rev, true)?;
+            Some(full_commit)
+        } else {
+            None
         };
 
         if let Some(Fragment::Lines { start, end }) = &options.fragment {
@@ -246,13 +254,21 @@ impl Registry {
         }
 
         let exact_existing = self.find_asset_by_location(&root_name, &relative_path)?;
-        let (asset_id, members, created) = if exact_existing.is_none()
-            && options.add.alias.is_none()
-            && !options.add.has_explicit_policy()
-            && let Some((dir_id, member_parts)) =
+        let (asset_id, members, created) = if options.folder_member {
+            if options.add.alias.is_some() || options.add.has_explicit_policy() {
+                return Err(RpinError::invalid(
+                    "--folder-member cannot be combined with --alias or file policy flags",
+                ));
+            }
+            if let Some((dir_id, member_parts)) =
                 self.find_enclosing_directory_asset(&root_name, &relative_path)?
-        {
-            (dir_id, member_parts, false)
+            {
+                (dir_id, member_parts, false)
+            } else {
+                return Err(RpinError::invalid(
+                    "--folder-member requires an enclosing registered directory asset",
+                ));
+            }
         } else {
             let was_new = exact_existing.is_none();
             let record = self.add_asset(path, &options.add)?;
@@ -374,7 +390,7 @@ impl Registry {
                     }
                     (ReverseMatchKind::ExactAsset, Some(_)) => LiveVerificationStatus::HashMismatch,
                     (ReverseMatchKind::ExactAsset, None) => LiveVerificationStatus::Unhashed,
-                    (ReverseMatchKind::FolderMember, _) => LiveVerificationStatus::Verified,
+                    (ReverseMatchKind::FolderMember, _) => LiveVerificationStatus::FolderMember,
                 };
                 LiveVerification {
                     status,
@@ -731,20 +747,26 @@ impl Registry {
         }
     }
 
-    /// Explicitly accept and record the updated SHA-256, size, and modification
-    /// time of an in-place modified file asset (`rpin revalidate <asset>`).
+    /// Explicitly accept (or preview with `dry_run = true`) the updated SHA-256,
+    /// size, and modification time of an in-place modified file asset
+    /// (`rpin revalidate [--dry-run] [--json] <asset>`).
     ///
     /// # Errors
     ///
     /// Returns `UnknownAsset` (20), `UnmappedRoot` (21), `MissingFile` (22), or
     /// `InvalidReference` (10) if the asset is a directory or missing on disk.
-    pub fn revalidate(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
+    pub fn revalidate_outcome(
+        &mut self,
+        asset: &str,
+        dry_run: bool,
+    ) -> Result<RevalidateOutcome, RpinError> {
         let record = self.load_asset(asset)?;
         if record.entry_kind != EntryKind::File {
             return Err(RpinError::invalid(
                 "revalidate is only supported for file assets",
             ));
         }
+        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
         let canonical_root = self.resolve_root_dir(&record.root_name)?;
         let asset_path = join_relative(&canonical_root, &record.relative_path);
         let metadata = fs::metadata(&asset_path).map_err(|_| {
@@ -764,19 +786,47 @@ impl Registry {
             return Err(RpinError::missing_file("asset escapes its storage root"));
         }
 
-        let (sha256, size_bytes) = compute_file_sha256(&canonical_file)?;
-        let size_db = i64::try_from(size_bytes)
-            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-        let mtime_ns = extract_mtime_ns(&metadata);
+        let (new_sha256, new_size_bytes) = compute_file_sha256(&canonical_file)?;
+        let changed = record.sha256.as_deref() != Some(new_sha256.as_str())
+            || record.size_bytes != Some(new_size_bytes);
 
-        self.conn
-            .execute(
-                "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3 WHERE asset_id = ?4",
-                params![sha256, size_db, mtime_ns, record.asset_id],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to revalidate asset: {e}")))?;
+        if !dry_run {
+            let size_db = i64::try_from(new_size_bytes)
+                .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+            let mtime_ns = extract_mtime_ns(&metadata);
+            self.conn
+                .execute(
+                    "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3 WHERE asset_id = ?4",
+                    params![new_sha256, size_db, mtime_ns, record.asset_id],
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to revalidate asset: {e}")))?;
+        }
 
-        self.load_asset(&record.asset_id)
+        Ok(RevalidateOutcome {
+            schema_version: 1,
+            dry_run,
+            changed,
+            canonical_reference,
+            asset_id: record.asset_id,
+            root: record.root_name,
+            relative_path: record.relative_path,
+            previous_sha256: record.sha256,
+            new_sha256,
+            previous_size_bytes: record.size_bytes,
+            new_size_bytes,
+        })
+    }
+
+    /// Explicitly accept and record the updated SHA-256, size, and modification
+    /// time of an in-place modified file asset (`rpin revalidate <asset>`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `UnknownAsset` (20), `UnmappedRoot` (21), `MissingFile` (22), or
+    /// `InvalidReference` (10) if the asset is a directory or missing on disk.
+    pub fn revalidate(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
+        let outcome = self.revalidate_outcome(asset, false)?;
+        self.load_asset(&outcome.asset_id)
     }
 }
 

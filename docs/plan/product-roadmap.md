@@ -18,11 +18,11 @@ Optimize for **capture → paste → reopen → diagnose**, not for completing e
 ### Current implementation baseline (Milestones P0, P1, & P2 Implemented)
 
 - Pure reference parser and canonicalization (`rpin:`) with PDF page, line range, video time, and image-region fragment syntax, plus reserved `#annot=<id>` selector syntax. Syntax support does **not** imply all fragment openers exist.
-- Local SQLite registry (`%LOCALAPPDATA%\rpin\registry.sqlite3`) with roots, assets, aliases (active and retired), immutable asset IDs, root-relative paths, idempotent capture (`rpin capture [--json] [--copy] [--markdown]`), reverse lookup (`rpin of <path>`), read-only registry auditing (`rpin audit [--json]`), guided relocation repair (`rpin repair [--dry-run] [<asset>]`), explicit in-place hash revalidation (`rpin revalidate <asset>`), explicit/hash-assisted relink, lazy SHA-256 verification, Git commit pinning, and sensitivity/license/quarantine metadata.
-- Verified launch planning for `SumatraPDF` pages and `VS Code` line targets; safe Explorer reveal for unfragmented/quarantined assets; guarded Windows `rpin:` protocol handler (`rpin-open`) with foreign-handler ownership verification; per-user Windows Explorer context-menu installer (`rpin install-context-menu` / `rpin uninstall-context-menu` invoking the windowless `rpin-open` binary); the [`editors/vscode-rpin/`](../../editors/vscode-rpin/README.md) VS Code selection-capture extension; and the [`editors/sumatrapdf/`](../../editors/sumatrapdf/README.md) `SumatraPDF` `ExternalViewers` current-page capture integration. The legacy `kref-open` handler cleanup was removed after verification confirmed no `kref` registration exists on the development machine.
+- Local SQLite registry (`%LOCALAPPDATA%\rpin\registry.sqlite3`) with roots, assets, aliases (active and retired), immutable asset IDs, root-relative paths, idempotent capture (`rpin capture [--folder-member] [--json] [--copy] [--markdown]` registering standalone file identities by default), reverse lookup (`rpin of <path>`), read-only registry auditing (`rpin audit [--json]`), guided relocation repair (`rpin repair [--dry-run] [<asset>]`), explicit in-place hash revalidation (`rpin revalidate [--dry-run] [--json] <asset>` with old-vs-new fingerprint preview), explicit/hash-assisted relink, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), Git commit pinning, and sensitivity/license/quarantine metadata.
+- Verified launch planning for `SumatraPDF` pages and `VS Code` line targets; safe Explorer reveal for unfragmented/quarantined assets; guarded Windows `rpin:` protocol handler (`rpin-open`) with foreign-handler ownership verification; per-user Windows Explorer context-menu installer (`rpin install-context-menu` / `rpin uninstall-context-menu` invoking the windowless `rpin-open` binary); the [`editors/vscode-rpin/`](../../editors/vscode-rpin/README.md) VS Code selection-capture extension (guarding both unpinned and Git-pinned capture against dirty buffers); and the [`editors/sumatrapdf/`](../../editors/sumatrapdf/README.md) `SumatraPDF` `ExternalViewers` current-page capture integration. The legacy `kref-open` handler cleanup was removed after verification confirmed no `kref` registration exists on the development machine.
 - Existing CLI/integration tests and JSON contracts (`resolve-json.md`).
 
-**Not yet implemented in this baseline:** video/image/annotation opening (`P3`), registry manifest import/export (`P4`), evidence sets, MCP server (`P5`), semantic anchors, or a general UI.
+**Not yet implemented in this baseline:** PDF/annotation preview and snapshot-on-copy rendering (`P2.5`), video/image/annotation opening (`P3`), registry manifest import/export (`P4`), evidence sets, MCP server (`P5`), semantic anchors, or a general UI.
 
 ## 2. Immediate milestones
 
@@ -30,8 +30,8 @@ Optimize for **capture → paste → reopen → diagnose**, not for completing e
 
 **Goal:** Adopt a distinct project identity without supporting temporary development-era installations.
 
-- Choose the product name after checking GitHub, Rust crate/package names, executable name, URI scheme, general product usage, and relevant trademarks. `Rootpin` remains only a candidate.
-- Rename Cargo package/library/binaries, user-facing commands, URI scheme, per-user data/config locations, environment variables, protocol installer/uninstaller, examples, docs, and tests.
+- Adopted `Rootpin` (`rpin` crate/CLI, `rpin-open` protocol handler, and `rpin:` URI scheme) as the canonical product identity.
+- Renamed Cargo package/library/binaries, user-facing commands, URI scheme, per-user data/config locations (`%LOCALAPPDATA%\rpin\registry.sqlite3`), environment variables (`RPIN_*`), protocol installer/uninstaller, examples, docs, and tests.
 - **Breaking reset, by design:** remove the existing *development-only* registry/config and regenerate them under the new name. Do not implement old-registry migration, legacy `kref:` parsing, compatibility aliases, or deprecated JSON contracts for this rename.
 - Unregister the old Windows `kref:` handler **only if it is demonstrably ours**. Do not overwrite or remove another application's handler.
 - Preserve correctness checks (path containment, immutable identities, quarantine, verification) even though compatibility is intentionally dropped.
@@ -64,6 +64,40 @@ Optimize for **capture → paste → reopen → diagnose**, not for completing e
 **Exit gate:** A moved root is fixed by remapping; an individually moved file can be relinked explicitly; identical candidate files produce a refusal instead of an arbitrary choice; an offline volume is not reported as deleted. `audit --json` returns stable categories.
 
 ## 3. Subsequent milestones (direction, not fully specified commitments)
+
+### P2.5 — Cross-application compatibility & shared PDF/annotation preview rendering (`PLANNED`)
+
+**1. Three-level application integration strategy:**
+
+| Level | Capability | Requirement |
+| :--- | :--- | :--- |
+| **1. Universal links** | Click a standard `[label](rpin:...)` reference and open its verified target | OS protocol handler (`rpin-open`) |
+| **2. Lightweight adapter** | Capture links, handle protocol-restricted clicks (e.g., Logseq external protocol allowlist), show status | Small application plugin or companion |
+| **3. Rich integration** | Embedded live preview, annotation navigation, evidence picker | Dedicated plugin backed by the shared Rootpin Rust rendering service |
+
+Support Level 1 wherever the host application dispatches custom URI schemes to the OS; add Level 2 only where an application blocks custom protocols or needs in-app capture; keep Level 3 optional and backed by the shared Rust core.
+
+**2. Application compatibility matrix (Windows):**
+
+| Surface / Application | Capture | Open (`rpin:` -> `rpin-open`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Windows `Win+R` / Shell (`ShellExecute`) | N/A | Verified | **Verified** | Opens `SumatraPDF` on `#page=N`, `VS Code` on `#Lx`, and Explorer on folder/file targets |
+| `SumatraPDF` (`ExternalViewers`) | Verified (`--page %p`) | Verified (`-page N`) | **Verified** | Windowless `Ctrl+Shift+C` / `Ctrl+Shift+M` copies current page reference |
+| `Visual Studio Code` (`vscode-rpin`) | Verified (`#Lx-Ly`, `@commit`) | Verified (`--goto file:line:1`) | **Verified** | Guards against dirty buffers; navigates to start line on reopen |
+| Windows Explorer context menu | Verified (file & folder) | Verified (`/select,<path>`) | **Verified** | Windowless `rpin-open capture`; native warning dialog on unmapped roots |
+| `Obsidian` — Reading View | External paste | Needs live test | Not tested | Test direct `[label](rpin:...)` click and error dialog on verification failure |
+| `Obsidian` — Live Preview | External paste | Needs live test | Not tested | Check percent-encoding and custom URI dispatch in Live Preview |
+| `Obsidian` — Source Mode | External paste | Needs live test | Not tested | Check `Ctrl+Click` dispatch to `rpin-open` |
+| `Logseq` desktop | External paste | Needs live test | Not tested | Desktop builds may enforce an external URI scheme allowlist (`http`, `https`, `mailto`, `zotero`, `file`); if blocked, add a thin Level 2 Logseq adapter |
+| `Joplin` | External paste | Needs live test | Not tested | Test Markdown hyperlink protocol dispatch |
+| `Microsoft OneNote` desktop | External paste | Needs live test | Not tested | Test inserted `rpin:` hyperlink dispatch |
+| Browser (`Chrome` / `Edge`) | N/A | Needs live test | Not tested | Test address-bar / local HTML link dispatch to `rpin-open` |
+
+**3. Shared PDF / annotation preview & snapshot-on-copy rendering service:**
+
+- **Mode A — Snapshot on copy (first priority, cross-application):** Render a referenced PDF page, selected region, or contextual crop around an annotation into a PNG image (copied to the clipboard or exported as a note attachment) alongside the durable `rpin:` link (e.g., `![Highlighted tolerance](assets/rpin-tolerance.png)` + `[Open original](rpin:machine-manual#page=142)`). Preserves `SOURCE_ASSET_PROTECTION` because the source PDF is read-only.
+- **Mode B — Live preview (second priority, plugin-backed):** Expose one shared Rust rendering pipeline (`Resolve -> verify -> policy -> render`) so Obsidian (`rpin-preview` code block) or Logseq plugins can request cached, hash-keyed renderings that automatically flag stale or modified source documents.
+- **Policy gate:** Rendering is content disclosure—quarantined assets must never be rendered, and confidential/restricted assets require explicit authorization before exporting snapshots into a synced vault.
 
 ### P3 — Engineering media (`PLANNED`)
 
@@ -125,11 +159,10 @@ For a milestone to be marked **DONE**:
 
 ## 7. Open decisions
 
-- **Final name / scheme:** `Rootpin` is not approved or availability-cleared; decide name, CLI, URI, and data-directory naming together.
-- **PDF capture UX:** Simple page input first, or an existing viewer adapter if a reliable low-effort integration is available.
-- **Git pin UX:** Whether the user explicitly chooses the current commit at capture time or the selection tool offers a safe default with clear disclosure.
-- **Document revision policy:** Distinguish exact-revision references from references to evolving documents, with explicit revalidation requirements (`kref revalidate <asset>` currently provides explicit whole-file hash revalidation).
-- **P3/P4/P5 ordering:** Reorder based on validated use, not on the numbering alone.
+- **Application protocol compatibility (`Obsidian` & `Logseq`):** Run the Application Compatibility Matrix tests in Obsidian (Reading View, Live Preview, Source Mode) and Logseq desktop to determine whether Level 1 `rpin:` links work directly or whether Logseq requires a thin Level 2 plugin adapter due to its protocol allowlist.
+- **Revalidation & tracked-document revisions:** `rpin revalidate [--dry-run] [--json] <asset>` now exposes old-vs-new SHA-256 and byte-size previews before accepting in-place edits; future work should add fragment-specific checks (such as page-count/anchor drift warnings and annotation validation) when a document is revised.
+- **Shared PDF rendering engine:** Select the Rust-callable PDF rendering backend for `P2.5` snapshot-on-copy and contextual annotation crops while preserving zero source-file writes (`SOURCE_ASSET_PROTECTION`) and quarantine/confidentiality gates.
+- **P2.5/P3/P4/P5 ordering:** Reorder based on validated use, not on the numbering alone.
 
 ## 8. Documentation ownership
 

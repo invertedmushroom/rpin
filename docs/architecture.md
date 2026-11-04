@@ -6,8 +6,8 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 
 `rpin` (Rootpin) implements:
 - **P0 (Clean Rename & Reset):** `rpin` crate/CLI, `rpin-open` windowless protocol handler, `rpin:` URI scheme, `%LOCALAPPDATA%\rpin\registry.sqlite3` default storage, foreign protocol handler ownership verification, and safe removal.
-- **P1 (Capture & Reopen Without Friction):** `rpin capture` with `--json`, `--copy` (clipboard), `--markdown`, `--page`, `--lines`, `--pin-git`, optional aliases, per-user Windows Explorer context-menu registration (`install-context-menu` / `uninstall-context-menu` invoking the windowless `rpin-open` binary), the [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection-capture extension, and the [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture integration.
-- **P2 (Inspect, Audit, Repair, and Revalidate):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, and explicit in-place `rpin revalidate <asset>`.
+- **P1 (Capture & Reopen Without Friction):** `rpin capture` with `--json`, `--copy` (clipboard), `--markdown`, `--folder-member` (explicit folder-member addressing; standalone file identity by default), `--page`, `--lines`, `--pin-git`, optional aliases, per-user Windows Explorer context-menu registration (`install-context-menu` / `uninstall-context-menu` invoking the windowless `rpin-open` binary), the [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection-capture extension, and the [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture integration.
+- **P2 (Inspect, Audit, Repair, and Revalidate):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` (with old-vs-new SHA-256 and byte-size preview).
 
 ### Core Subsystems
 

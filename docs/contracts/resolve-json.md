@@ -1,7 +1,7 @@
-# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `root list`, `list`)
+# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `revalidate`, `root list`, `list`)
 
 - **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, and `src/opener.rs`.
-- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin root list`, and `rpin list`.
+- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
 ## `rpin resolve <ref>` response (`schema_version: 1`)
@@ -57,7 +57,10 @@ When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a 
   - `relative_path`: slash-separated path relative to `root` (including any resolved member segments).
   - `resolved_path`: canonical machine-local path on disk without Windows `\\?\` extended-length prefixes.
 - `verification`:
-  - `state`: `"verified"` for files or `"directory"` for directories.
+  - `state`:
+    - `"verified"` when a standalone file asset is verified against its recorded SHA-256 fingerprint or when a file (including a folder member) is verified against a pinned `@<revision>` Git commit blob.
+    - `"folder_member"` when an unpinned file member is resolved inside a registered directory asset (`rpin:<folder>/member...`); its current `sha256` and `size_bytes` are computed on disk, but the member does not have its own individual recorded asset fingerprint in `assets`.
+    - `"directory"` when the resolved target is a directory.
   - `sha256`: 64-character lowercase hex SHA-256 digest (`null` when `entry_kind` is `"directory"`).
   - `size_bytes`: file size in bytes (`null` when `entry_kind` is `"directory"`).
   - `revision` *(omitted when `null`)*: expanded full Git commit hash verified against the enclosing Git repository and working-tree file.
@@ -131,11 +134,11 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 ```
 
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
-- `members` *(omitted when empty)*: relative member segments when `capture` resolved the target path inside an enclosing registered directory asset.
+- `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 
 ## `rpin of <path>` reverse-lookup response (`schema_version: 1`)
 
-Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
+Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
 
 ```json
 {
@@ -215,4 +218,27 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
 Scans online roots for relocation candidates matching each missing file's recorded `(size_bytes, sha256)`:
 
 - With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
-- Without `--dry-run`, applies unique SHA-256 matches (`outcome: "repaired"`, `repaired_to: "<new/relative/path>"`) and fails closed with exit code `23` (`ambiguous_relocation`) if any target has multiple identical SHA-256 candidates.
+- Without `--dry-run`, applies unique SHA-256 matches (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`) and fails closed with exit code `23` (`ambiguous_relocation`) if any target has multiple identical SHA-256 candidates.
+
+## `rpin revalidate [--dry-run] [--json] <asset>` response (`schema_version: 1`)
+
+Previews (`--dry-run`) or explicitly accepts (`--json`) an updated on-disk SHA-256 fingerprint and byte size for an in-place modified file asset while preserving its `asset_id` and aliases:
+
+```json
+{
+  "schema_version": 1,
+  "dry_run": true,
+  "changed": true,
+  "canonical_reference": "rpin:okuma-svc",
+  "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+  "root": "manuals",
+  "relative_path": "okuma/osp-p300.pdf",
+  "previous_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "new_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "previous_size_bytes": 1048,
+  "new_size_bytes": 1112
+}
+```
+
+- When `--dry-run` is set, no SQLite rows are modified.
+- When neither `--dry-run` nor `--json` is passed, `rpin revalidate <asset>` updates the recorded fingerprint and prints `rpin:<asset_id>`.

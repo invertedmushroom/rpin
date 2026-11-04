@@ -31,10 +31,11 @@ async function captureActiveSelection(pinGit) {
     vscode.window.showWarningMessage("Rootpin: Open a saved file on disk to capture a reference.");
     return;
   }
-  if (editor.document.isDirty && pinGit) {
-    vscode.window.showErrorMessage(
-      "Rootpin: Save and commit changes before capturing a Git-pinned reference."
-    );
+  if (editor.document.isDirty) {
+    const message = pinGit
+      ? "Rootpin: Save and commit changes before capturing a Git-pinned reference."
+      : "Rootpin: Save changes before capturing a line selection reference so on-disk lines match the editor.";
+    vscode.window.showErrorMessage(message);
     return;
   }
 

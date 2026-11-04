@@ -9,7 +9,7 @@ use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -79,9 +79,8 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd, rest @ ..] if cmd == "repair" => {
             run_repair(&db_path, rest)?;
         }
-        [cmd, asset] if cmd == "revalidate" => {
-            let record = Registry::open(&db_path)?.revalidate(asset)?;
-            println!("rpin:{}", record.asset_id);
+        [cmd, rest @ ..] if cmd == "revalidate" => {
+            run_revalidate(&db_path, rest)?;
         }
         [cmd, path, rest @ ..] if cmd == "add" => {
             let options = parse_add_options(rest)?;
@@ -175,5 +174,29 @@ fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     };
     let report = Registry::open(db_path)?.repair(target, dry_run)?;
     print_json(&report)?;
+    Ok(())
+}
+
+fn run_revalidate(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut dry_run = false;
+    let mut json = false;
+    let mut target: Option<&str> = None;
+    for arg in rest {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    let Some(asset) = target else {
+        return Err(CliFailure::Usage);
+    };
+    let outcome = Registry::open(db_path)?.revalidate_outcome(asset, dry_run)?;
+    if dry_run || json {
+        print_json(&outcome)?;
+    } else {
+        println!("rpin:{}", outcome.asset_id);
+    }
     Ok(())
 }

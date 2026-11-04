@@ -185,6 +185,10 @@ pub fn parse_capture_options(
                 options.add.quarantine = Some(true);
                 index += 1;
             }
+            "--folder-member" => {
+                options.folder_member = true;
+                index += 1;
+            }
             "--pin-git" => {
                 if options.revision.is_some() {
                     return Err(RpinError::invalid("cannot combine --pin-git and --rev"));

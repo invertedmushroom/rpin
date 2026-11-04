@@ -19,10 +19,10 @@
   - **Invariant (`!INVARIANT`):** An issued alias never points to a different asset; retiring an alias (`rpin alias retire`) marks it `retired = 1`, resolves it with `deprecated_alias: true`, and permanently blocks reassignment.
   - **Enforcement Location:** `registry::Registry::add_alias()`, `registry::Registry::retire_alias()`, `bind_alias_tx()`, and `aliases.alias PRIMARY KEY` in SQLite schema.
   - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/milestone1_cli.rs::aliases_are_immutable_and_idempotent_for_same_asset`; `tests/milestone2_cli.rs::root_list_asset_list_and_alias_retirement_work_end_to_end`.
-- **Scope (`@MODULE`):** `src/registry.rs`
-  - **Invariant (`!INVARIANT`):** Re-adding or capturing an already-registered asset without explicit policy flags preserves its existing `quarantine`, `sensitivity`, and `license` attributes and never silently un-quarantines an asset.
-  - **Enforcement Location:** `registry::Registry::add_asset()` (`options.has_explicit_policy()`).
-  - **Canonical Source:** `tests/milestone2_cli.rs::capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets`.
+- **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`
+  - **Invariant (`!INVARIANT`):** Re-adding or capturing an already-registered asset without explicit policy flags preserves its existing `quarantine`, `sensitivity`, and `license` attributes and never silently un-quarantines an asset. Capturing a file by default registers or reuses a standalone file asset (`EntryKind::File`) with its own recorded SHA-256 fingerprint even when an enclosing directory asset exists (unless `--folder-member` is explicitly requested), and resolving or reverse-looking-up an unpinned folder member reports `"folder_member"` verification status rather than `"verified"`.
+  - **Enforcement Location:** `registry::Registry::add_asset()`, `registry::Registry::resolve_directory_asset()`, `audit::Registry::capture_outcome()`, and `audit::Registry::reverse_lookup()`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/milestone1_cli.rs::folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback`; `tests/milestone2_cli.rs::capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** An asset location in `assets` is stored only as a logical root name plus a root-relative path (`relative_path`), never as an absolute path or parent traversal.
   - **Enforcement Location:** `registry::Registry::map_path_to_root()`, `relative_components_within()`, and SQLite `CHECK` constraints on `assets.relative_path`.

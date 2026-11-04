@@ -81,12 +81,21 @@ Our advantage must be **trusted and convenient deep links**, not merely a novel 
 
 These ideas remain intentionally outside the immediate release. Promote one to the roadmap only with a concrete user workflow and a testable exit condition.
 
-### Engineering media
+### Engineering media & shared preview rendering
 
 - Video time points and intervals opened with a predictable, approved player.
 - Image crops with explicit coordinate conventions and orientation handling.
-- Better PDF capture from the page or text selected in a supported viewer.
 - **PDF annotation references:** Discover and resolve annotations embedded in PDFs or exposed by supported external annotation systems. Prefer stable annotation identifiers and validate them against document revisions. Navigate to the precise annotation where supported; never silently substitute another annotation or merely open the page while reporting exact success. Annotation authoring and modification are separate optional capabilities.
+- **Shared PDF/annotation preview & snapshot-on-copy rendering (`Resolve -> verify -> policy -> render`):**
+  - **Mode A (Snapshot on copy):** Render a referenced PDF page, selected region, or contextual crop around an annotation into a PNG image (to the clipboard or a note attachment) alongside the durable `rpin:` reference (`![Highlighted tolerance](assets/rpin-tolerance.png)` + `[Open original](rpin:machine-manual#page=142)`). The image provides immediate visual context across any application without plugins while the `rpin:` URI remains the authoritative link to the read-only source PDF.
+  - **Mode B (Live preview):** A note-taking plugin (such as an Obsidian `rpin-preview` code-block processor or Logseq plugin) requests the latest verified rendering from the shared Rust rendering service, automatically invalidating cached renders and showing an explicit stale/unavailable state if the source document hash changes.
+  - **Policy enforcement:** Rendering is content disclosure; quarantined assets must never be rendered, and confidential or restricted assets require explicit authorization before exporting snapshots into a synced vault.
+
+### Three-level application integration strategy
+
+- **Level 1 — Universal links:** Standard `[label](rpin:...)` links handled directly by the OS protocol handler (`rpin-open`) with zero application plugins wherever custom URI schemes are dispatched to the OS (e.g., `Win+R`, `Obsidian`, `VS Code`).
+- **Level 2 — Lightweight adapter:** Small application plugin or companion used only where an application restricts custom URI schemes via an allowlist (e.g., `Logseq` desktop protocol allowlist) or needs in-app selection capture.
+- **Level 3 — Rich integration:** Optional application plugin for live embedded previews (`rpin-preview`), annotation navigation, and evidence pickers, delegating all identity, verification, and rendering to the shared Rust core.
 
 ### Evidence sets and relationships
 
@@ -143,6 +152,8 @@ These links are research pointers, not feature equivalence claims or inherited i
 | [Hookmark](https://hookproductivity.com/) | One-action, cross-application capture of persistent links | Avoid making the product a macOS-only productivity workflow |
 | [DEVONthink](https://www.devontechnologies.com/apps/devonthink) | Stable item URLs and fragment-specific navigation | Avoid ownership by an application library |
 | [Obsidian Reference Linker](https://github.com/max-fluff/obsidian-reference-linker) | Link external documents and recognize target changes | Keep core independent of a specific notes app |
+| [Obsidian External Namespaces](https://community.obsidian.md/plugins/external-namespaces) / [Better File Link](https://github.com/marcjulianschwarz/obsidian-file-link) | Logical prefix mapping, `obsidian://` fallback routing, and external file pickers | Keep identity, verification, and relocation authority in Rootpin |
+| [logseq-plugin-linker](https://github.com/sethyuan/logseq-plugin-linker) | External file linking inside Logseq blocks | Use only as an adapter precedent; retain Rootpin's cryptographic and identity guarantees |
 | [Zotero](https://www.zotero.org/) | PDF-page references and portable attachment path mapping | Do not become a citation library |
 | [fileregister](https://github.com/rhsev/fileregister) / [fileanchor](https://github.com/rhsev/fileanchor) | Reverse lookup, portable identity, relocation diagnostics | Review licensing before reusing any code; don't assume code reuse is allowed |
 | [trevor-vaughan/kref](https://github.com/trevor-vaughan/kref) | Scoped agent access, provenance, explicit sharing semantics | Its Git-resident knowledge store solves a different problem |
@@ -173,9 +184,9 @@ Measure usability and correctness with real manuals/projects first. More ambitio
 
 ## 12. Decision notes
 
-- **2026-11-04:** The project is early enough for a **clean breaking rename**: delete development-only registry/config data; **no legacy URI support or data migration** is required. This is a development policy, not a promise for future public releases.
-- **2026-11-04:** Keep the final product name undecided. `Rootpin` is one candidate, not an approved or cleared name.
-- **2026-11-04:** Prioritize small, complete Windows-first workflows before MCP, cloud, knowledge-base features, or a broad UI.
+- **2026-11-04:** The project completed a **clean breaking rename** from prototype `kref` to **`Rootpin` (`rpin`)**: deleted development-only registry/config data with no legacy URI support or data migration. This was a development-phase reset, not a policy for future public releases.
+- **2026-11-04:** Distinguish **standalone file references** (`verification.state: "verified"`, checked against a recorded file SHA-256 or pinned Git commit) from **unpinned folder-member references** (`verification.state: "folder_member"`, resolved inside a registered directory asset without an individual recorded file fingerprint). Individually captured files receive standalone file identities by default.
+- **2026-11-04:** Prioritize small, complete Windows-first workflows and universal `rpin:` links (Level 1) before application-specific plugins (Level 2/3), MCP, cloud, or a broad UI.
 - **Future decision:** When genuine users begin storing long-lived references, explicitly define compatibility and migration guarantees before changing the public identity format.
 
 For the sequencing and release gates, see [`product-roadmap.md`](product-roadmap.md). For implemented technical facts and current APIs, use the repository's `docs/architecture.md`, `docs/contracts/`, and source code rather than this vision document.

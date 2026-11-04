@@ -239,6 +239,7 @@ pub struct CaptureOptions {
     pub add: AddOptions,
     pub revision: Option<CaptureRevision>,
     pub fragment: Option<Fragment>,
+    pub folder_member: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -276,9 +277,10 @@ pub struct AssetRecord {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum VerificationState {
     Verified,
+    FolderMember,
     Directory,
 }
 
@@ -1022,21 +1024,26 @@ impl Registry {
         let target_meta = fs::metadata(&current_path)
             .map_err(|_| RpinError::missing_file("resolved member target does not exist"))?;
         let (entry_kind, verification, resolved_revision) = if target_meta.is_file() {
-            let (sha256, size_bytes, rev) = if let Some(ref rev_prefix) = reference.revision {
-                let (full_commit, blob_sha, blob_size) =
-                    verify_git_revision(canonical_root, &current_path, rev_prefix, true)?;
-                (blob_sha, blob_size, Some(full_commit))
-            } else {
-                let (sha, size) = compute_file_sha256(&current_path)?;
-                (sha, size, None)
-            };
+            let (state, (sha256, size_bytes), rev) =
+                if let Some(ref rev_prefix) = reference.revision {
+                    let (full_commit, blob_sha, blob_size) =
+                        verify_git_revision(canonical_root, &current_path, rev_prefix, true)?;
+                    (
+                        VerificationState::Verified,
+                        (blob_sha, blob_size),
+                        Some(full_commit),
+                    )
+                } else {
+                    let sha_size = compute_file_sha256(&current_path)?;
+                    (VerificationState::FolderMember, sha_size, None)
+                };
             if let Some(Fragment::Lines { start, end }) = &reference.fragment {
                 validate_line_fragment(&current_path, *start, *end)?;
             }
             (
                 EntryKind::File,
                 VerificationResolution {
-                    state: VerificationState::Verified,
+                    state,
                     sha256: Some(sha256),
                     size_bytes: Some(size_bytes),
                     revision: rev.clone(),

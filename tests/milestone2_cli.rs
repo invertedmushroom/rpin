@@ -231,7 +231,11 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
         "re-capturing an asset must never silently clear quarantine"
     );
 
-    // 2. Register `repair-2026-10/photos` as a folder asset, then capture a file inside it.
+    // 2. Register `repair-2026-10/photos` as a folder asset, then capture a file inside it:
+    //    - With `--folder-member`, capture addresses the file through the enclosing folder asset
+    //      without registering a standalone file asset (`verification.state: "folder_member"`).
+    //    - By default (without `--folder-member`), capture gives the individually captured file
+    //      its own standalone file asset identity and recorded SHA-256 fingerprint (`verification.state: "verified"`).
     env.run_text([
         "add",
         photos_dir.to_str().unwrap(),
@@ -239,21 +243,43 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
         "repair-2026-10-photos",
     ]);
 
-    let cap_photo = env.run_text([
+    let cap_photo_member = env.run_text([
         "capture",
         photo.to_str().unwrap(),
+        "--folder-member",
         "--xywh",
         "10,20,300,200",
         "--markdown",
     ]);
     assert_eq!(
-        cap_photo,
+        cap_photo_member,
         "[žica 038.jpg](rpin:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
     );
 
-    // Verify `rpin list` still has only 2 registered assets (the PDF and the folder, not a duplicate photo asset).
-    let list = env.run_json(["list"]);
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    // Verify `rpin list` still has only 2 registered assets after `--folder-member` capture.
+    let list_before_standalone = env.run_json(["list"]);
+    assert_eq!(list_before_standalone.as_array().unwrap().len(), 2);
+
+    // Default `rpin capture <file>` inside a registered folder creates a standalone file asset.
+    let cap_photo_standalone = env.run_json([
+        "capture",
+        photo.to_str().unwrap(),
+        "--alias",
+        "wire-038-photo",
+        "--xywh",
+        "10,20,300,200",
+        "--json",
+    ]);
+    assert_eq!(cap_photo_standalone["created"], true);
+    assert_eq!(
+        cap_photo_standalone["canonical_reference"],
+        "rpin:wire-038-photo#xywh=10,20,300,200"
+    );
+    let resolved_standalone = env.run_json(["resolve", "rpin:wire-038-photo"]);
+    assert_eq!(resolved_standalone["verification"]["state"], "verified");
+
+    let list_after_standalone = env.run_json(["list"]);
+    assert_eq!(list_after_standalone.as_array().unwrap().len(), 3);
 }
 
 #[test]
