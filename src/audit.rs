@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
-    AssetRecord, CaptureOptions, CaptureRevision, EntryKind, KrefError, Policy, Registry,
+    AssetRecord, CaptureOptions, CaptureRevision, EntryKind, Policy, Registry, RpinError,
     canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
     relative_components_within, resolve_git_head, scan_directory_for_hash, validate_line_fragment,
     verify_git_revision,
@@ -184,29 +184,29 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns a typed [`KrefError`] if `path` is missing, outside configured
+    /// Returns a typed [`RpinError`] if `path` is missing, outside configured
     /// roots, fails Git revision verification, or has an out-of-bounds line
     /// range.
     pub fn capture_outcome(
         &mut self,
         path: &Path,
         options: &CaptureOptions,
-    ) -> Result<CaptureOutcome, KrefError> {
+    ) -> Result<CaptureOutcome, RpinError> {
         let metadata = fs::metadata(path).map_err(|_| {
-            KrefError::missing_file(format!("capture path does not exist: {}", path.display()))
+            RpinError::missing_file(format!("capture path does not exist: {}", path.display()))
         })?;
         let entry_kind = if metadata.is_file() {
             EntryKind::File
         } else if metadata.is_dir() {
             EntryKind::Directory
         } else {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "capture path must be a regular file or directory",
             ));
         };
 
         let canonical_target = canonicalize_clean(path).map_err(|e| {
-            KrefError::missing_file(format!("failed to canonicalize capture path: {e}"))
+            RpinError::missing_file(format!("failed to canonicalize capture path: {e}"))
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
         let canonical_root = self.resolve_root_dir(&root_name)?;
@@ -215,7 +215,7 @@ impl Registry {
             None => None,
             Some(CaptureRevision::Head) => {
                 if entry_kind != EntryKind::File {
-                    return Err(KrefError::invalid(
+                    return Err(RpinError::invalid(
                         "git revision pinning requires a regular file target",
                     ));
                 }
@@ -226,7 +226,7 @@ impl Registry {
             }
             Some(CaptureRevision::Commit(rev)) => {
                 if entry_kind != EntryKind::File {
-                    return Err(KrefError::invalid(
+                    return Err(RpinError::invalid(
                         "git revision pinning requires a regular file target",
                     ));
                 }
@@ -238,7 +238,7 @@ impl Registry {
 
         if let Some(Fragment::Lines { start, end }) = &options.fragment {
             if entry_kind != EntryKind::File {
-                return Err(KrefError::invalid(
+                return Err(RpinError::invalid(
                     "line range fragment requires a regular file target",
                 ));
             }
@@ -297,7 +297,7 @@ impl Registry {
         })
     }
 
-    /// Perform a read-only reverse lookup for `path` (`kref of <path>`),
+    /// Perform a read-only reverse lookup for `path` (`rpin of <path>`),
     /// returning the registered asset (or enclosing folder asset + member path)
     /// and its live verification state without modifying the registry.
     ///
@@ -306,22 +306,22 @@ impl Registry {
     /// Returns `MissingFile` (22) if `path` does not exist, `UnmappedRoot` (21)
     /// if `path` is outside all configured storage roots, or `UnknownAsset`
     /// (20) if `path` is not registered.
-    pub fn reverse_lookup(&self, path: &Path) -> Result<ReverseLookup, KrefError> {
+    pub fn reverse_lookup(&self, path: &Path) -> Result<ReverseLookup, RpinError> {
         let metadata = fs::metadata(path).map_err(|_| {
-            KrefError::missing_file(format!("path does not exist: {}", path.display()))
+            RpinError::missing_file(format!("path does not exist: {}", path.display()))
         })?;
         let target_kind = if metadata.is_file() {
             EntryKind::File
         } else if metadata.is_dir() {
             EntryKind::Directory
         } else {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "path must be a regular file or directory",
             ));
         };
 
         let canonical_target = canonicalize_clean(path)
-            .map_err(|e| KrefError::missing_file(format!("failed to canonicalize path: {e}")))?;
+            .map_err(|e| RpinError::missing_file(format!("failed to canonicalize path: {e}")))?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
 
         let (match_kind, record, members) =
@@ -340,7 +340,7 @@ impl Registry {
                     member_parts,
                 )
             } else {
-                return Err(KrefError::unknown_asset(format!(
+                return Err(RpinError::unknown_asset(format!(
                     "path '{relative_path}' in root '{root_name}' is not registered"
                 )));
             };
@@ -411,7 +411,7 @@ impl Registry {
     /// # Errors
     ///
     /// Returns an error only if the SQLite registry cannot be queried.
-    pub fn audit(&self) -> Result<AuditReport, KrefError> {
+    pub fn audit(&self) -> Result<AuditReport, RpinError> {
         let root_summaries = self.list_roots()?;
         let mut offline_roots = 0usize;
         let mut roots = Vec::with_capacity(root_summaries.len());
@@ -432,12 +432,12 @@ impl Registry {
         let mut stmt = self
             .conn
             .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path")
-            .map_err(|e| KrefError::invalid(format!("failed to prepare audit query: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to prepare audit query: {e}")))?;
         let ids: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| KrefError::invalid(format!("failed to query asset IDs: {e}")))?
+            .map_err(|e| RpinError::invalid(format!("failed to query asset IDs: {e}")))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| KrefError::invalid(format!("audit row error: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("audit row error: {e}")))?;
 
         let mut ok_assets = 0usize;
         let mut offline_root_assets = 0usize;
@@ -482,16 +482,16 @@ impl Registry {
         })
     }
 
-    fn preferred_canonical_reference(&self, asset_id: &str) -> Result<String, KrefError> {
+    fn preferred_canonical_reference(&self, asset_id: &str) -> Result<String, RpinError> {
         let (aliases, retired_aliases) = self.list_aliases_split(asset_id)?;
         let preferred = aliases
             .first()
             .or_else(|| retired_aliases.first())
             .map_or(asset_id, String::as_str);
-        Ok(format!("kref:{preferred}"))
+        Ok(format!("rpin:{preferred}"))
     }
 
-    fn audit_single_asset(&self, asset_id: &str) -> Result<AssetAuditEntry, KrefError> {
+    fn audit_single_asset(&self, asset_id: &str) -> Result<AssetAuditEntry, RpinError> {
         let record = self.load_asset(asset_id)?;
         let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
 
@@ -576,7 +576,7 @@ impl Registry {
     }
 
     /// Inspect or repair relocated file assets by scanning their storage root
-    /// for unique full SHA-256 matches (`kref repair [--dry-run] [<asset>]`).
+    /// for unique full SHA-256 matches (`rpin repair [--dry-run] [<asset>]`).
     ///
     /// When `dry_run` is `true`, no database rows are modified and all
     /// candidate relative paths are returned. When `dry_run` is `false`, any
@@ -592,7 +592,7 @@ impl Registry {
         &mut self,
         target_asset: Option<&str>,
         dry_run: bool,
-    ) -> Result<RepairReport, KrefError> {
+    ) -> Result<RepairReport, RpinError> {
         let ids: Vec<String> = if let Some(ident) = target_asset {
             let record = self.load_asset(ident)?;
             vec![record.asset_id]
@@ -602,11 +602,11 @@ impl Registry {
                 .prepare(
                     "SELECT asset_id FROM assets WHERE entry_kind = 'file' ORDER BY root_name, relative_path",
                 )
-                .map_err(|e| KrefError::invalid(format!("failed to prepare repair query: {e}")))?;
+                .map_err(|e| RpinError::invalid(format!("failed to prepare repair query: {e}")))?;
             stmt.query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| KrefError::invalid(format!("failed to query file assets: {e}")))?
+                .map_err(|e| RpinError::invalid(format!("failed to query file assets: {e}")))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| KrefError::invalid(format!("repair row error: {e}")))?
+                .map_err(|e| RpinError::invalid(format!("repair row error: {e}")))?
         };
 
         let mut entries = Vec::with_capacity(ids.len());
@@ -626,10 +626,10 @@ impl Registry {
         &mut self,
         asset_id: &str,
         dry_run: bool,
-    ) -> Result<RepairEntry, KrefError> {
+    ) -> Result<RepairEntry, RpinError> {
         let record = self.load_asset(asset_id)?;
         if record.entry_kind != EntryKind::File {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "repair is only supported for file assets",
             ));
         }
@@ -704,7 +704,7 @@ impl Registry {
                         params![new_rel, mtime_ns, record.asset_id],
                     )
                     .map_err(|e| {
-                        KrefError::invalid(format!("failed to update repaired path: {e}"))
+                        RpinError::invalid(format!("failed to update repaired path: {e}"))
                     })?;
                 Ok(make_repair_entry(
                     record,
@@ -721,7 +721,7 @@ impl Registry {
                 RepairOutcome::AmbiguousCandidates,
                 candidates,
             )),
-            _ => Err(KrefError::ambiguous_relocation(format!(
+            _ => Err(RpinError::ambiguous_relocation(format!(
                 "found {} identical candidates for '{}' in root '{}': {}",
                 candidates.len(),
                 canonical_reference,
@@ -732,41 +732,41 @@ impl Registry {
     }
 
     /// Explicitly accept and record the updated SHA-256, size, and modification
-    /// time of an in-place modified file asset (`kref revalidate <asset>`).
+    /// time of an in-place modified file asset (`rpin revalidate <asset>`).
     ///
     /// # Errors
     ///
     /// Returns `UnknownAsset` (20), `UnmappedRoot` (21), `MissingFile` (22), or
     /// `InvalidReference` (10) if the asset is a directory or missing on disk.
-    pub fn revalidate(&mut self, asset: &str) -> Result<AssetRecord, KrefError> {
+    pub fn revalidate(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
         let record = self.load_asset(asset)?;
         if record.entry_kind != EntryKind::File {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "revalidate is only supported for file assets",
             ));
         }
         let canonical_root = self.resolve_root_dir(&record.root_name)?;
         let asset_path = join_relative(&canonical_root, &record.relative_path);
         let metadata = fs::metadata(&asset_path).map_err(|_| {
-            KrefError::missing_file(format!(
+            RpinError::missing_file(format!(
                 "asset file is missing at {}/{}",
                 record.root_name, record.relative_path
             ))
         })?;
         if !metadata.is_file() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "expected regular file at asset path",
             ));
         }
         let canonical_file = canonicalize_clean(&asset_path)
-            .map_err(|_| KrefError::missing_file("failed to canonicalize file path"))?;
+            .map_err(|_| RpinError::missing_file("failed to canonicalize file path"))?;
         if relative_components_within(&canonical_file, &canonical_root).is_none() {
-            return Err(KrefError::missing_file("asset escapes its storage root"));
+            return Err(RpinError::missing_file("asset escapes its storage root"));
         }
 
         let (sha256, size_bytes) = compute_file_sha256(&canonical_file)?;
         let size_db = i64::try_from(size_bytes)
-            .map_err(|_| KrefError::invalid("file size exceeds SQLite integer range"))?;
+            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
         let mtime_ns = extract_mtime_ns(&metadata);
 
         self.conn
@@ -774,7 +774,7 @@ impl Registry {
                 "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3 WHERE asset_id = ?4",
                 params![sha256, size_db, mtime_ns, record.asset_id],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to revalidate asset: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to revalidate asset: {e}")))?;
 
         self.load_asset(&record.asset_id)
     }
@@ -784,7 +784,7 @@ fn audit_target_content(
     record: &AssetRecord,
     canonical_target: &Path,
     metadata: &fs::Metadata,
-) -> Result<(AuditStatus, &'static str, Option<String>), KrefError> {
+) -> Result<(AuditStatus, &'static str, Option<String>), RpinError> {
     if record.entry_kind == EntryKind::Directory {
         return Ok((AuditStatus::Ok, "directory present", None));
     }
@@ -817,7 +817,7 @@ fn audit_target_content(
 fn check_existing_file_outcome(
     record: &AssetRecord,
     current_path: &Path,
-) -> Result<RepairOutcome, KrefError> {
+) -> Result<RepairOutcome, RpinError> {
     if let Some(ref expected_sha) = record.sha256 {
         let (actual_sha, _) = compute_file_sha256(current_path)?;
         if actual_sha == *expected_sha {
@@ -908,15 +908,15 @@ pub fn format_audit_text(report: &AuditReport) -> String {
     out
 }
 
-/// Copy `text` to the system clipboard (or write to `KREF_CLIPBOARD_FILE` when
+/// Copy `text` to the system clipboard (or write to `RPIN_CLIPBOARD_FILE` when
 /// set in the environment for isolated testing).
 ///
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) if the clipboard utility or target file
 /// cannot be written.
-pub fn copy_to_clipboard(text: &str) -> Result<(), KrefError> {
-    if let Some(test_file) = std::env::var_os("KREF_CLIPBOARD_FILE")
+pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
+    if let Some(test_file) = std::env::var_os("RPIN_CLIPBOARD_FILE")
         && !test_file.is_empty()
     {
         let path = PathBuf::from(test_file);
@@ -924,11 +924,11 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), KrefError> {
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|e| {
-                KrefError::handler_unavailable(format!("failed to create clipboard test dir: {e}"))
+                RpinError::handler_unavailable(format!("failed to create clipboard test dir: {e}"))
             })?;
         }
         fs::write(&path, text).map_err(|e| {
-            KrefError::handler_unavailable(format!("failed to write KREF_CLIPBOARD_FILE: {e}"))
+            RpinError::handler_unavailable(format!("failed to write RPIN_CLIPBOARD_FILE: {e}"))
         })?;
         return Ok(());
     }
@@ -943,25 +943,76 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), KrefError> {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
-                KrefError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
+                RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
             })?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(text.as_bytes()).map_err(|e| {
-                KrefError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
+                RpinError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
             })?;
         }
         let status = child
             .wait()
-            .map_err(|e| KrefError::handler_unavailable(format!("clip.exe wait failed: {e}")))?;
+            .map_err(|e| RpinError::handler_unavailable(format!("clip.exe wait failed: {e}")))?;
         if status.success() {
             return Ok(());
         }
-        return Err(KrefError::handler_unavailable(
+        return Err(RpinError::handler_unavailable(
             "clip.exe exited with non-zero status",
         ));
     }
 
-    Err(KrefError::handler_unavailable(
-        "clipboard copy is not configured on this platform; set KREF_CLIPBOARD_FILE",
+    Err(RpinError::handler_unavailable(
+        "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
     ))
+}
+
+/// Prompt for a 1-based PDF page number (reading `RPIN_PROMPT_PAGE` when set
+/// for deterministic testing, or showing an interactive input dialog on Windows).
+///
+/// # Errors
+///
+/// Returns `InvalidReference` (10) if the prompt is cancelled or empty, or
+/// `HandlerUnavailable` (30) if the prompt helper cannot be invoked.
+pub fn prompt_pdf_page() -> Result<String, RpinError> {
+    if let Ok(raw) = std::env::var("RPIN_PROMPT_PAGE") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if cfg!(windows) {
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Sta",
+                "-Command",
+                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::InputBox('Enter 1-based PDF page number:', 'Rootpin (rpin) PDF Page Capture', '1')",
+            ])
+            .output()
+            .map_err(|e| {
+                RpinError::handler_unavailable(format!("failed to launch page prompt dialog: {e}"))
+            })?;
+        if !output.status.success() {
+            return Err(RpinError::handler_unavailable(
+                "PDF page prompt dialog exited with non-zero status",
+            ));
+        }
+        let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
+        }
+        return Ok(trimmed);
+    }
+
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to read page prompt: {e}")))?;
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err(RpinError::invalid("PDF page prompt cancelled or empty"));
+    }
+    Ok(trimmed.to_owned())
 }

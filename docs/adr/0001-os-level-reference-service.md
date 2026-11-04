@@ -9,19 +9,19 @@ Technical material is spread across manuals, source code, PLC programs, photogra
 
 ## Decision
 
-1. `kref` is a standalone registry and resolver. `kref` is the authority over asset identity, current location, metadata, and policy attributes. Note applications, editors, and agents are consumers.
-2. References are plain-text `kref:` URIs. A consumer integrates through the OS protocol handler (a clickable link), the `kref` CLI, or later a local HTTP or MCP interface. Any per-application plugin stays a thin adapter over these interfaces.
-3. `kref` is written in Rust. The resolver runs on every link click, so `kref` ships as a single native binary with fast startup and no runtime installation on Windows or Arch Linux.
-4. The name `kref` is also the URI scheme and the CLI command.
+1. `rpin` (Rootpin) is a standalone registry and resolver. `rpin` is the authority over asset identity, current location, metadata, and policy attributes. Note applications, editors, and agents are consumers.
+2. References are plain-text `rpin:` URIs. A consumer integrates through the OS protocol handler (a clickable link), the `rpin` CLI, or later a local HTTP or MCP interface. Any per-application plugin stays a thin adapter over these interfaces.
+3. `rpin` is written in Rust. The resolver runs on every link click, so `rpin` ships as a single native binary with fast startup and no runtime installation on Windows or Arch Linux.
+4. The name `rpin` (originally prototyped as `kref`) is both the URI scheme and the CLI command.
 
 ## Rejected Alternatives
 
 1. **Extend Logseq or Obsidian through plugins:** Existing plugins (Import Code, External File Embed and Link) already show external references work. Plugin-owned references depend on the host application's plugin API and data format, so the next note application would become another silo.
-2. **Python, reusing the `yandex` maintenance catalogue code:** Faster to iterate and the catalogue already uses SQLite FTS5. Every link click would pay interpreter startup, and Windows protocol handlers would need a Python environment. The catalogue remains a data source for `kref`, not its implementation.
-3. **Nextcloud or another platform as the authority:** Nextcloud provides sharing and collaborative editing, not fragment-level references. Nextcloud also states that its Context Chat AI integration is not constrained by all File Access Control rules. Collaboration remains a separate layer that `kref` can reference.
+2. **Python, reusing the `yandex` maintenance catalogue code:** Faster to iterate and the catalogue already uses SQLite FTS5. Every link click would pay interpreter startup, and Windows protocol handlers would need a Python environment. The catalogue remains a data source for `rpin`, not its implementation.
+3. **Nextcloud or another platform as the authority:** Nextcloud provides sharing and collaborative editing, not fragment-level references. Nextcloud also states that its Context Chat AI integration is not constrained by all File Access Control rules. Collaboration remains a separate layer that `rpin` can reference.
 
 ## Consequences
 
 - **Positive:** References survive changes of note application and file moves. One resolver serves notes, READMEs, issues, reports, and agents.
-- **Negative / Trade-offs:** `kref` must build its own capture integrations (Explorer, VS Code, PDF viewers) instead of inheriting them from a note application. Inline previews need a local HTTP endpoint or per-application adapters. Rust iteration is slower than Python for early experiments.
-- **Invariants Established:** None yet. Candidates are listed in [`docs/plan/mvp.md`](../plan/mvp.md#candidate-invariants).
+- **Negative / Trade-offs:** `rpin` must build its own capture integrations (Explorer, VS Code, PDF viewers) instead of inheriting them from a note application. Inline previews need a local HTTP endpoint or per-application adapters. Rust iteration is slower than Python for early experiments.
+- **Invariants Established:** Enforced invariants are tracked in [`docs/invariants.md`](../invariants.md).

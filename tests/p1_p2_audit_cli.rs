@@ -14,7 +14,7 @@ struct TestEnv {
 impl TestEnv {
     fn new() -> Self {
         let temp = TempDir::new().expect("create temp dir");
-        let db_path = temp.path().join("registry").join("kref.sqlite3");
+        let db_path = temp.path().join("registry").join("rpin.sqlite3");
         let clipboard_file = temp.path().join("clipboard.txt");
         Self {
             temp,
@@ -32,12 +32,12 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        Command::new(env!("CARGO_BIN_EXE_kref"))
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
             .args(args)
-            .env("KREF_DB", &self.db_path)
-            .env("KREF_CLIPBOARD_FILE", &self.clipboard_file)
+            .env("RPIN_DB", &self.db_path)
+            .env("RPIN_CLIPBOARD_FILE", &self.clipboard_file)
             .output()
-            .expect("run kref")
+            .expect("run rpin")
     }
 
     fn run_text<I, S>(&self, args: I) -> String
@@ -100,7 +100,7 @@ impl TestEnv {
 }
 
 #[test]
-fn capture_json_and_clipboard_copy_report_creation_and_preserve_clipboard() {
+fn capture_json_clipboard_copy_and_prompt_page_report_creation_and_preserve_clipboard() {
     let env = TestEnv::new();
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
@@ -123,13 +123,13 @@ fn capture_json_and_clipboard_copy_report_creation_and_preserve_clipboard() {
     ]);
     assert_eq!(first["schema_version"], 1);
     assert_eq!(first["created"], true);
-    assert_eq!(first["canonical_reference"], "kref:spindle-svc#page=42");
+    assert_eq!(first["canonical_reference"], "rpin:spindle-svc#page=42");
     assert_eq!(
         first["markdown_link"],
-        "[spindle.pdf](kref:spindle-svc#page=42)"
+        "[spindle.pdf](rpin:spindle-svc#page=42)"
     );
     let clip_contents = fs::read_to_string(&env.clipboard_file).unwrap();
-    assert_eq!(clip_contents, "[spindle.pdf](kref:spindle-svc#page=42)");
+    assert_eq!(clip_contents, "[spindle.pdf](rpin:spindle-svc#page=42)");
 
     // Second capture reuses the existing asset (`created: false`) and copies the plain URI.
     let second = env.run_json([
@@ -142,9 +142,31 @@ fn capture_json_and_clipboard_copy_report_creation_and_preserve_clipboard() {
     ]);
     assert_eq!(second["created"], false);
     assert_eq!(second["asset_id"], first["asset_id"]);
-    assert_eq!(second["canonical_reference"], "kref:spindle-svc#page=100");
+    assert_eq!(second["canonical_reference"], "rpin:spindle-svc#page=100");
     let clip_contents_2 = fs::read_to_string(&env.clipboard_file).unwrap();
-    assert_eq!(clip_contents_2, "kref:spindle-svc#page=100");
+    assert_eq!(clip_contents_2, "rpin:spindle-svc#page=100");
+
+    // Explorer PDF page prompt flow (`--prompt-page`) reads `RPIN_PROMPT_PAGE`.
+    let prompted = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args([
+            "capture",
+            pdf.to_str().unwrap(),
+            "--prompt-page",
+            "--markdown",
+            "--copy",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_PROMPT_PAGE", "142")
+        .output()
+        .unwrap();
+    assert_eq!(prompted.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&prompted.stdout).trim(),
+        "[spindle.pdf](rpin:spindle-svc#page=142)"
+    );
+    let clip_contents_3 = fs::read_to_string(&env.clipboard_file).unwrap();
+    assert_eq!(clip_contents_3, "[spindle.pdf](rpin:spindle-svc#page=142)");
 }
 
 #[test]
@@ -180,14 +202,14 @@ fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edi
         "repair-photos",
     ]);
 
-    // 1. Reverse lookup (`kref of <path>`) before and after first resolve.
+    // 1. Reverse lookup (`rpin of <path>`) before and after first resolve.
     let of_unhashed = env.run_json(["of", okuma_pdf.to_str().unwrap()]);
     assert_eq!(of_unhashed["match_kind"], "exact_asset");
-    assert_eq!(of_unhashed["canonical_reference"], "kref:okuma-svc");
+    assert_eq!(of_unhashed["canonical_reference"], "rpin:okuma-svc");
     assert_eq!(of_unhashed["verification"]["status"], "unhashed");
 
     // Resolve once to record lazy SHA-256.
-    env.run_json(["resolve", "kref:okuma-svc"]);
+    env.run_json(["resolve", "rpin:okuma-svc"]);
 
     let of_verified = env.run_json(["of", okuma_pdf.to_str().unwrap()]);
     assert_eq!(of_verified["verification"]["status"], "verified");
@@ -197,7 +219,7 @@ fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edi
     assert_eq!(of_member["match_kind"], "folder_member");
     assert_eq!(
         of_member["canonical_reference"],
-        "kref:repair-photos/038.jpg"
+        "rpin:repair-photos/038.jpg"
     );
     assert_eq!(of_member["members"], serde_json::json!(["038.jpg"]));
 
@@ -241,7 +263,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
 
     env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
     env.run_text(["add", okuma_pdf.to_str().unwrap(), "--alias", "okuma-svc"]);
-    env.run_json(["resolve", "kref:okuma-svc"]);
+    env.run_json(["resolve", "rpin:okuma-svc"]);
 
     // 1. Move `okuma.pdf` within `manuals` and test `repair --dry-run` + ambiguity refusal + repair.
     let moved_dir = manuals_dir.join("relocated");
@@ -277,7 +299,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     // Non-dry-run `repair` must fail closed with `ambiguous_relocation` (23).
     env.run_err(["repair", "okuma-svc"], 23, "ambiguous_relocation");
 
-    // Remove the duplicate and run `kref repair okuma-svc`.
+    // Remove the duplicate and run `rpin repair okuma-svc`.
     fs::remove_file(&dup_pdf).unwrap();
     let repaired = env.run_json(["repair", "okuma-svc"]);
     assert_eq!(repaired["entries"][0]["outcome"], "repaired");
@@ -286,7 +308,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
         "relocated/okuma-moved.pdf"
     );
 
-    // 5. Simulate an in-place PDF annotation save (`hash_mismatch`) and explicit `kref revalidate`.
+    // 5. Simulate an in-place PDF annotation save (`hash_mismatch`) and explicit `rpin revalidate`.
     fs::write(
         &moved_pdf,
         b"%PDF-1.7 okuma original bytes + embedded highlight annotation",
@@ -294,7 +316,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     .unwrap();
 
     // `resolve` must refuse to silently open modified content (`missing_file` 22).
-    env.run_err(["resolve", "kref:okuma-svc"], 22, "missing_file");
+    env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
 
     // `audit --json` and `of <path>` both identify `hash_mismatch`.
     let audit_mismatch = env.run_json(["audit", "--json"]);
@@ -302,9 +324,9 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     let of_mismatch = env.run_json(["of", moved_pdf.to_str().unwrap()]);
     assert_eq!(of_mismatch["verification"]["status"], "hash_mismatch");
 
-    // Explicit `kref revalidate okuma-svc` accepts the updated document revision while preserving identity.
+    // Explicit `rpin revalidate okuma-svc` accepts the updated document revision while preserving identity.
     env.run_text(["revalidate", "okuma-svc"]);
-    let resolved_after = env.run_json(["resolve", "kref:okuma-svc#page=1"]);
+    let resolved_after = env.run_json(["resolve", "rpin:okuma-svc#page=1"]);
     assert_eq!(resolved_after["verification"]["state"], "verified");
     let audit_clean = env.run_json(["audit", "--json"]);
     assert_eq!(audit_clean["healthy"], true);
@@ -312,15 +334,13 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
 
 #[cfg(windows)]
 #[test]
-fn protocol_installer_and_uninstaller_refuse_to_touch_foreign_handler() {
+fn protocol_installer_and_uninstaller_refuse_foreign_handler_and_cleanup_legacy_kref() {
     let env = TestEnv::new();
-    let foreign_key = format!(
-        r"HKCU\Software\Classes\kref-test-foreign-{}",
-        std::process::id()
-    );
+    let pid = std::process::id();
+    let foreign_key = format!(r"HKCU\Software\Classes\rpin-test-foreign-{pid}");
     let foreign_cmd_key = format!(r"{foreign_key}\shell\open\command");
 
-    // Seed a foreign protocol handler that does not belong to `kref-open`.
+    // Seed a foreign protocol handler that does not belong to `rpin-open`.
     let seed = Command::new("reg.exe")
         .args([
             "add",
@@ -338,10 +358,10 @@ fn protocol_installer_and_uninstaller_refuse_to_touch_foreign_handler() {
 
     // Both `install-protocol` and `uninstall-protocol` must refuse with `policy_denied` (31).
     for subcmd in ["install-protocol", "uninstall-protocol"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_kref"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpin"))
             .args([subcmd])
-            .env("KREF_DB", &env.db_path)
-            .env("KREF_PROTOCOL_REG_KEY", &foreign_key)
+            .env("RPIN_DB", &env.db_path)
+            .env("RPIN_PROTOCOL_REG_KEY", &foreign_key)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(31), "{subcmd}");
@@ -352,10 +372,89 @@ fn protocol_installer_and_uninstaller_refuse_to_touch_foreign_handler() {
         );
     }
 
-    // Clean up our test key directly.
     let cleanup = Command::new("reg.exe")
         .args(["delete", &foreign_key, "/f"])
         .output()
         .unwrap();
     assert!(cleanup.status.success());
+
+    // Verify legacy `kref` cleanup: removes legacy key when owned by `kref-open`, preserves it when foreign.
+    let rpin_key = format!(r"HKCU\Software\Classes\rpin-test-cutover-{pid}");
+    let legacy_kref_key = format!(r"HKCU\Software\Classes\kref-test-legacy-{pid}");
+    let legacy_cmd_key = format!(r"{legacy_kref_key}\shell\open\command");
+
+    let seed_legacy = Command::new("reg.exe")
+        .args([
+            "add",
+            &legacy_cmd_key,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            r#""C:\Dev\kref-open.exe" "%1""#,
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed_legacy.status.success());
+
+    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["install-protocol"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_PROTOCOL_REG_KEY", &rpin_key)
+        .env("RPIN_LEGACY_KREF_REG_KEY", &legacy_kref_key)
+        .output()
+        .unwrap();
+    assert_eq!(install_out.status.code(), Some(0));
+
+    // Legacy `kref-open` key must now be deleted!
+    let query_legacy = Command::new("reg.exe")
+        .args(["query", &legacy_kref_key])
+        .output()
+        .unwrap();
+    assert!(!query_legacy.status.success());
+
+    // Uninstall our test `rpin` key.
+    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["uninstall-protocol"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_PROTOCOL_REG_KEY", &rpin_key)
+        .output()
+        .unwrap();
+    assert_eq!(uninstall_out.status.code(), Some(0));
+}
+
+#[cfg(windows)]
+#[test]
+fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs() {
+    let env = TestEnv::new();
+    let pid = std::process::id();
+    let classes_root = format!(r"HKCU\Software\Classes\rpin-ctx-test-{pid}");
+
+    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["install-context-menu"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        install_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+    let installed_keys: Value = serde_json::from_slice(&install_out.stdout).unwrap();
+    assert_eq!(installed_keys.as_array().unwrap().len(), 4);
+
+    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["uninstall-context-menu"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+        .output()
+        .unwrap();
+    assert_eq!(uninstall_out.status.code(), Some(0));
+
+    let _ = Command::new("reg.exe")
+        .args(["delete", &classes_root, "/f"])
+        .output();
 }

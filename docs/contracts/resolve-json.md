@@ -1,17 +1,17 @@
 # Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `root list`, `list`)
 
 - **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, and `src/opener.rs`.
-- **Scope:** Local CLI output for `kref resolve <ref>`, `kref open --dry-run <ref>`, `kref capture --json ...`, `kref of <path>`, `kref audit --json`, `kref repair [--dry-run] [<asset>]`, `kref root list`, and `kref list`.
+- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
-## `kref resolve <ref>` response (`schema_version: 1`)
+## `rpin resolve <ref>` response (`schema_version: 1`)
 
-When resolution succeeds, `kref resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:
+When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:
 
 ```json
 {
   "schema_version": 1,
-  "canonical_reference": "kref:machine-17-ladder@3f2a1c70123456789abcdef0123456789abcdef0#L2-L5",
+  "canonical_reference": "rpin:machine-17-ladder@3f2a1c70123456789abcdef0123456789abcdef0#L2-L5",
   "asset_id": "0123456789ABCDEFGHJKMNPQRS",
   "aliases": ["machine-17-ladder"],
   "retired_aliases": ["old-ladder"],
@@ -45,7 +45,7 @@ When resolution succeeds, `kref resolve <ref>` exits with code `0` and writes a 
 ### Field semantics
 
 - `schema_version`: integer `1`.
-- `canonical_reference`: canonical opaque `kref:` reference. When resolving a folder member on Windows or across Unicode normalization forms, member segments reflect the on-disk filename spelling. When `@<revision>` is present, `canonical_reference` emits the expanded full commit hash.
+- `canonical_reference`: canonical opaque `rpin:` reference. When resolving a folder member on Windows or across Unicode normalization forms, member segments reflect the on-disk filename spelling. When `@<revision>` is present, `canonical_reference` emits the expanded full commit hash.
 - `asset_id`: 26-character uppercase Crockford Base32 identifier.
 - `aliases`: sorted list of active (`retired = 0`) aliases assigned to this asset.
 - `retired_aliases` *(omitted when empty)*: sorted list of retired (`retired = 1`) aliases permanently bound to this asset.
@@ -71,7 +71,7 @@ When resolution succeeds, `kref resolve <ref>` exits with code `0` and writes a 
   - `{"type": "time", "start_ms": 125000, "end_ms": 175000}`
   - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}`
 
-## `kref open --dry-run <ref>` response
+## `rpin open --dry-run <ref>` response
 
 Prints the validated `LaunchPlan` JSON without spawning a process:
 
@@ -103,20 +103,20 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
   }
   ```
 
-## `kref root list` and `kref list` responses
+## `rpin root list` and `rpin list` responses
 
-- `kref root list` outputs a JSON array of `RootSummary` objects (`root`, `local_path`, `exists`).
-- `kref list` outputs a JSON array of `AssetSummary` objects (`asset_id`, `canonical_reference`, `aliases`, optional `retired_aliases`, `entry_kind`, `root`, `relative_path`, `sha256`, `size_bytes`, `policy`).
+- `rpin root list` outputs a JSON array of `RootSummary` objects (`root`, `local_path`, `exists`).
+- `rpin list` outputs a JSON array of `AssetSummary` objects (`asset_id`, `canonical_reference`, `aliases`, optional `retired_aliases`, `entry_kind`, `root`, `relative_path`, `sha256`, `size_bytes`, `policy`).
 
-## `kref capture --json` response (`schema_version: 1`)
+## `rpin capture --json` response (`schema_version: 1`)
 
-When `--json` is passed to `kref capture`, stdout receives a `CaptureOutcome` object (`schema_version: 1`). If `--copy` is also passed, the requested text (`canonical_reference` or `markdown_link` when `--markdown` is set) is copied to the system clipboard before printing the JSON:
+When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` object (`schema_version: 1`). If `--copy` is also passed, the requested text (`canonical_reference` or `markdown_link` when `--markdown` is set) is copied to the system clipboard before printing the JSON:
 
 ```json
 {
   "schema_version": 1,
-  "canonical_reference": "kref:okuma-svc#page=142",
-  "markdown_link": "[osp-p300.pdf (p. 142)](kref:okuma-svc#page=142)",
+  "canonical_reference": "rpin:okuma-svc#page=142",
+  "markdown_link": "[osp-p300.pdf (p. 142)](rpin:okuma-svc#page=142)",
   "asset_id": "0123456789ABCDEFGHJKMNPQRS",
   "entry_kind": "file",
   "root": "manuals",
@@ -133,7 +133,7 @@ When `--json` is passed to `kref capture`, stdout receives a `CaptureOutcome` ob
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `capture` resolved the target path inside an enclosing registered directory asset.
 
-## `kref of <path>` reverse-lookup response (`schema_version: 1`)
+## `rpin of <path>` reverse-lookup response (`schema_version: 1`)
 
 Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
 
@@ -141,7 +141,7 @@ Inspects an existing on-disk path and returns its registered asset identity, ali
 {
   "schema_version": 1,
   "match_kind": "exact_asset",
-  "canonical_reference": "kref:okuma-svc",
+  "canonical_reference": "rpin:okuma-svc",
   "asset_id": "0123456789ABCDEFGHJKMNPQRS",
   "aliases": ["okuma-svc"],
   "entry_kind": "file",
@@ -162,7 +162,7 @@ Inspects an existing on-disk path and returns its registered asset identity, ali
 }
 ```
 
-## `kref audit --json` response (`schema_version: 1`)
+## `rpin audit --json` response (`schema_version: 1`)
 
 Read-only diagnostic across all roots and registered assets. Never modifies the SQLite registry or files on disk, and distinguishes an unmounted/missing storage root (`status: "offline_root"`) from a deleted/moved file (`status: "missing_file"`) or an in-place edited file (`status: "hash_mismatch"`):
 
@@ -196,7 +196,7 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
   "assets": [
     {
       "asset_id": "0123456789ABCDEFGHJKMNPQRS",
-      "canonical_reference": "kref:okuma-svc",
+      "canonical_reference": "rpin:okuma-svc",
       "aliases": ["okuma-svc"],
       "entry_kind": "file",
       "root": "manuals",
@@ -210,7 +210,7 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
 }
 ```
 
-## `kref repair [--dry-run] [<asset>]` response (`schema_version: 1`)
+## `rpin repair [--dry-run] [<asset>]` response (`schema_version: 1`)
 
 Scans online roots for relocation candidates matching each missing file's recorded `(size_bytes, sha256)`:
 

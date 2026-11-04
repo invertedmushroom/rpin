@@ -1,4 +1,4 @@
-//! `kref`: stable references to files and fragments of files.
+//! `rpin` (Rootpin): stable references to files and fragments of files.
 //!
 //! Modules:
 //! - [`reference`]: dependency-free syntax parsing and canonical formatting.
@@ -6,7 +6,8 @@
 //! - [`audit`]: capture outcomes, reverse lookup (`of`), read-only `audit`,
 //!   relocation `repair`, and explicit `revalidate`.
 //! - [`opener`]: safe viewer planning and process launch.
-//! - [`protocol`]: per-user Windows `kref:` protocol installation.
+//! - [`protocol`]: per-user Windows `rpin:` protocol and Explorer context-menu
+//!   installation.
 
 pub mod audit;
 pub mod opener;
@@ -16,10 +17,11 @@ pub mod registry;
 
 use std::path::{Path, PathBuf};
 
+use audit::prompt_pdf_page;
 use opener::{LaunchPlan, execute_launch, plan_launch};
 use reference::Fragment;
 use registry::{
-    AddOptions, CaptureOptions, CaptureRevision, KrefError, License, Registry, Sensitivity,
+    AddOptions, CaptureOptions, CaptureRevision, License, Registry, RpinError, Sensitivity,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,17 +31,17 @@ pub struct CaptureOutputFlags {
     pub copy: bool,
 }
 
-/// Parse, resolve, and open (or dry-run plan) a `kref:` reference using the
+/// Parse, resolve, and open (or dry-run plan) an `rpin:` reference using the
 /// registry at `db_path`.
 ///
 /// # Errors
 ///
-/// Returns a typed [`KrefError`] for parse, resolve, or launch failures.
+/// Returns a typed [`RpinError`] for parse, resolve, or launch failures.
 pub fn open_with_db(
     db_path: &Path,
     raw_reference: &str,
     dry_run: bool,
-) -> Result<LaunchPlan, KrefError> {
+) -> Result<LaunchPlan, RpinError> {
     let parsed = reference::parse(raw_reference)?;
     let mut registry = Registry::open(db_path)?;
     let resolution = registry.resolve(&parsed)?;
@@ -50,45 +52,50 @@ pub fn open_with_db(
     Ok(plan)
 }
 
-/// Parse, resolve, and open a `kref:` reference using the default registry path.
+/// Parse, resolve, and open an `rpin:` reference using the default registry path.
 ///
 /// # Errors
 ///
-/// Returns a typed [`KrefError`] for parse, resolve, or launch failures.
-pub fn open_reference(raw_reference: &str, dry_run: bool) -> Result<LaunchPlan, KrefError> {
+/// Returns a typed [`RpinError`] for parse, resolve, or launch failures.
+pub fn open_reference(raw_reference: &str, dry_run: bool) -> Result<LaunchPlan, RpinError> {
     let db_path = Registry::default_db_path()?;
     open_with_db(&db_path, raw_reference, dry_run)
 }
 
-/// Parse `--add` command flags following `kref add <path>`.
+fn next_flag_value<'a>(
+    flags: &'a [String],
+    index: usize,
+    flag_name: &str,
+) -> Result<&'a str, RpinError> {
+    flags
+        .get(index + 1)
+        .map(String::as_str)
+        .ok_or_else(|| RpinError::invalid(format!("missing value after {flag_name}")))
+}
+
+/// Parse `--add` command flags following `rpin add <path>`.
 ///
 /// # Errors
 ///
 /// Returns `InvalidReference` on unknown or malformed options.
-pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
+pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, RpinError> {
     let mut options = AddOptions::default();
     let mut index = 0;
     while index < flags.len() {
-        match flags[index].as_str() {
+        let flag = flags[index].as_str();
+        match flag {
             "--alias" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --alias"))?;
-                options.alias = Some(value.clone());
+                options.alias = Some(next_flag_value(flags, index, flag)?.to_owned());
                 index += 2;
             }
             "--sensitivity" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --sensitivity"))?;
-                options.sensitivity = Some(Sensitivity::parse_str(value)?);
+                options.sensitivity = Some(Sensitivity::parse_str(next_flag_value(
+                    flags, index, flag,
+                )?)?);
                 index += 2;
             }
             "--license" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --license"))?;
-                options.license = Some(License::parse_str(value)?);
+                options.license = Some(License::parse_str(next_flag_value(flags, index, flag)?)?);
                 index += 2;
             }
             "--quarantine" => {
@@ -96,8 +103,8 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
                 index += 1;
             }
             other => {
-                return Err(KrefError::invalid(format!(
-                    "unrecognized option for kref add: '{other}'"
+                return Err(RpinError::invalid(format!(
+                    "unrecognized option for rpin add: '{other}'"
                 )));
             }
         }
@@ -105,7 +112,7 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
     Ok(options)
 }
 
-/// Parse command flags following `kref capture <path>`.
+/// Parse command flags following `rpin capture <path>`.
 ///
 /// # Errors
 ///
@@ -113,31 +120,26 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
 /// or malformed options.
 pub fn parse_capture_options(
     flags: &[String],
-) -> Result<(CaptureOptions, CaptureOutputFlags), KrefError> {
+) -> Result<(CaptureOptions, CaptureOutputFlags), RpinError> {
     let mut options = CaptureOptions::default();
     let mut out_flags = CaptureOutputFlags::default();
     let mut index = 0;
     while index < flags.len() {
-        match flags[index].as_str() {
+        let flag = flags[index].as_str();
+        match flag {
             "--alias" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --alias"))?;
-                options.add.alias = Some(value.clone());
+                options.add.alias = Some(next_flag_value(flags, index, flag)?.to_owned());
                 index += 2;
             }
             "--sensitivity" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --sensitivity"))?;
-                options.add.sensitivity = Some(Sensitivity::parse_str(value)?);
+                options.add.sensitivity = Some(Sensitivity::parse_str(next_flag_value(
+                    flags, index, flag,
+                )?)?);
                 index += 2;
             }
             "--license" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --license"))?;
-                options.add.license = Some(License::parse_str(value)?);
+                options.add.license =
+                    Some(License::parse_str(next_flag_value(flags, index, flag)?)?);
                 index += 2;
             }
             "--quarantine" => {
@@ -146,47 +148,41 @@ pub fn parse_capture_options(
             }
             "--pin-git" => {
                 if options.revision.is_some() {
-                    return Err(KrefError::invalid("cannot combine --pin-git and --rev"));
+                    return Err(RpinError::invalid("cannot combine --pin-git and --rev"));
                 }
                 options.revision = Some(CaptureRevision::Head);
                 index += 1;
             }
             "--rev" => {
                 if options.revision.is_some() {
-                    return Err(KrefError::invalid("cannot specify multiple git revisions"));
+                    return Err(RpinError::invalid("cannot specify multiple git revisions"));
                 }
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --rev"))?;
-                options.revision = Some(CaptureRevision::Commit(value.clone()));
+                let value = next_flag_value(flags, index, flag)?.to_owned();
+                options.revision = Some(CaptureRevision::Commit(value));
                 index += 2;
             }
             "--page" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --page"))?;
+                let value = next_flag_value(flags, index, flag)?;
                 set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
                 index += 2;
             }
+            "--prompt-page" => {
+                let value = prompt_pdf_page()?;
+                set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
+                index += 1;
+            }
             "--lines" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --lines"))?;
-                let selector = normalize_lines_arg(value);
+                let selector = normalize_lines_arg(next_flag_value(flags, index, flag)?);
                 set_capture_fragment(&mut options.fragment, &selector)?;
                 index += 2;
             }
             "--time" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --time"))?;
+                let value = next_flag_value(flags, index, flag)?;
                 set_capture_fragment(&mut options.fragment, &format!("t={value}"))?;
                 index += 2;
             }
             "--xywh" => {
-                let value = flags
-                    .get(index + 1)
-                    .ok_or_else(|| KrefError::invalid("missing value after --xywh"))?;
+                let value = next_flag_value(flags, index, flag)?;
                 set_capture_fragment(&mut options.fragment, &format!("xywh={value}"))?;
                 index += 2;
             }
@@ -203,8 +199,8 @@ pub fn parse_capture_options(
                 index += 1;
             }
             other => {
-                return Err(KrefError::invalid(format!(
-                    "unrecognized option for kref capture: '{other}'"
+                return Err(RpinError::invalid(format!(
+                    "unrecognized option for rpin capture: '{other}'"
                 )));
             }
         }
@@ -223,13 +219,13 @@ fn normalize_lines_arg(raw: &str) -> String {
     }
 }
 
-fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(), KrefError> {
+fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(), RpinError> {
     if slot.is_some() {
-        return Err(KrefError::invalid(
+        return Err(RpinError::invalid(
             "only one fragment selector may be specified",
         ));
     }
-    let parsed = reference::parse(&format!("kref:x#{selector}"))?;
+    let parsed = reference::parse(&format!("rpin:x#{selector}"))?;
     *slot = parsed.fragment;
     Ok(())
 }
@@ -239,10 +235,10 @@ fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(
 /// # Errors
 ///
 /// Returns `InvalidReference` if `--db` is present without a path value.
-pub fn extract_db_flag(args: &[String]) -> Result<(PathBuf, &[String]), KrefError> {
+pub fn extract_db_flag(args: &[String]) -> Result<(PathBuf, &[String]), RpinError> {
     if args.first().is_some_and(|arg| arg == "--db") {
         let Some(path_str) = args.get(1) else {
-            return Err(KrefError::invalid("missing path after --db"));
+            return Err(RpinError::invalid("missing path after --db"));
         };
         Ok((PathBuf::from(path_str), &args[2..]))
     } else {

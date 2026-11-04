@@ -34,10 +34,10 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        Command::new(env!("CARGO_BIN_EXE_kref"))
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
             .args(args)
-            .env("KREF_DB", &self.db_path)
-            .env("KREF_SUMATRAPDF", &self.sumatra_exe)
+            .env("RPIN_DB", &self.db_path)
+            .env("RPIN_SUMATRAPDF", &self.sumatra_exe)
             .output()
             .expect("run kref")
     }
@@ -116,15 +116,15 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     // 2. Register PDF with alias `okuma-svc`.
     let added_ref = env.run_text(["add", pdf_a.to_str().unwrap(), "--alias", "okuma-svc"]);
     let asset_id = added_ref
-        .strip_prefix("kref:")
-        .expect("kref:<asset_id>")
+        .strip_prefix("rpin:")
+        .expect("rpin:<asset_id>")
         .to_owned();
     assert_eq!(asset_id.len(), 26);
 
-    // 3. Resolve `kref:okuma-svc#page=142` and verify schema_version 1 + lazy SHA-256.
-    let resolved_a = env.run_json(["resolve", "kref:okuma-svc#page=142"]);
+    // 3. Resolve `rpin:okuma-svc#page=142` and verify schema_version 1 + lazy SHA-256.
+    let resolved_a = env.run_json(["resolve", "rpin:okuma-svc#page=142"]);
     assert_eq!(resolved_a["schema_version"], 1);
-    assert_eq!(resolved_a["canonical_reference"], "kref:okuma-svc#page=142");
+    assert_eq!(resolved_a["canonical_reference"], "rpin:okuma-svc#page=142");
     assert_eq!(resolved_a["asset_id"], asset_id);
     assert_eq!(resolved_a["aliases"], serde_json::json!(["okuma-svc"]));
     assert_eq!(resolved_a["entry_kind"], "file");
@@ -159,13 +159,13 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     fs::rename(&root_a, &root_b).unwrap();
 
     // Before remapping the root, resolution reports `unmapped_root` (exit code 21).
-    env.run_err(["resolve", "kref:okuma-svc#page=142"], 21, "unmapped_root");
+    env.run_err(["resolve", "rpin:okuma-svc#page=142"], 21, "unmapped_root");
 
     // 5. Update the `manuals` root mapping to `root_b`.
     env.run_text(["root", "add", "manuals", root_b.to_str().unwrap()]);
 
     // 6. Verify `kref resolve` and `kref open --dry-run` succeed without editing the reference!
-    let resolved_b = env.run_json(["resolve", "kref:okuma-svc#page=142"]);
+    let resolved_b = env.run_json(["resolve", "rpin:okuma-svc#page=142"]);
     let expected_pdf_b = root_b.join("okuma").join("osp-p300.pdf");
     assert_eq!(
         Path::new(resolved_b["location"]["resolved_path"].as_str().unwrap()),
@@ -173,11 +173,11 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     );
     assert_eq!(resolved_b["verification"]["sha256"], sha256);
 
-    // Verify both canonical `kref:` and Logseq/Windows-rewritten `kref://okuma-svc/#page=142` plan SumatraPDF.
+    // Verify both canonical `rpin:` and Logseq/Windows-rewritten `rpin://okuma-svc/#page=142` plan SumatraPDF.
     for uri in [
-        "kref:okuma-svc#page=142",
-        "kref://okuma-svc#page=142",
-        "kref://okuma-svc/#page=142",
+        "rpin:okuma-svc#page=142",
+        "rpin://okuma-svc#page=142",
+        "rpin://okuma-svc/#page=142",
     ] {
         let plan = env.run_json(["open", "--dry-run", uri]);
         assert_eq!(plan["action"], "viewer", "{uri}");
@@ -212,20 +212,20 @@ fn renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity
     ]);
 
     // Resolve once so the lazy SHA-256 is recorded in the registry.
-    env.run_json(["resolve", "kref:okuma-svc"]);
+    env.run_json(["resolve", "rpin:okuma-svc"]);
 
     let renamed_pdf = manuals_dir.join("archive").join("osp-p300-rev2.pdf");
     fs::create_dir_all(renamed_pdf.parent().unwrap()).unwrap();
     fs::rename(&original_pdf, &renamed_pdf).unwrap();
 
     // Resolution must NOT silently guess; it must fail with `missing_file` (22).
-    env.run_err(["resolve", "kref:okuma-svc"], 22, "missing_file");
+    env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
 
     // `kref relink okuma-svc --scan` locates the unique matching file in the root.
     let relinked_out = env.run_text(["relink", "okuma-svc", "--scan"]);
     assert_eq!(relinked_out, added_ref);
 
-    let resolved = env.run_json(["resolve", "kref:okuma-svc"]);
+    let resolved = env.run_json(["resolve", "rpin:okuma-svc"]);
     assert_eq!(
         resolved["location"]["relative_path"],
         "archive/osp-p300-rev2.pdf"
@@ -246,12 +246,12 @@ fn renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity
     );
 
     // Stored location must remain unchanged (`archive/osp-p300-rev2.pdf`), so resolve still reports `missing_file` (22).
-    env.run_err(["resolve", "kref:okuma-svc"], 22, "missing_file");
+    env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
 
     // Explicit path relink resolves the ambiguity cleanly.
     let explicit_out = env.run_text(["relink", "okuma-svc", copy_two.to_str().unwrap()]);
     assert_eq!(explicit_out, added_ref);
-    let resolved_after = env.run_json(["resolve", "kref:okuma-svc"]);
+    let resolved_after = env.run_json(["resolve", "rpin:okuma-svc"]);
     assert_eq!(resolved_after["location"]["relative_path"], "copy2/osp.pdf");
 }
 
@@ -275,11 +275,11 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
     // Resolve using decomposed Unicode + different case (`Z` + U+030C `CC 8C`, `a.JPG`)
     let resolved = env.run_json([
         "resolve",
-        "kref://repair-2026-10-photos/Z%CC%8CICA%20a.JPG#xywh=10,20,300,200",
+        "rpin://repair-2026-10-photos/Z%CC%8CICA%20a.JPG#xywh=10,20,300,200",
     ]);
     assert_eq!(
         resolved["canonical_reference"],
-        "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200"
+        "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200"
     );
     assert_eq!(resolved["entry_kind"], "file");
     assert_eq!(
@@ -292,7 +292,7 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
     let open_plan = env.run_json([
         "open",
         "--dry-run",
-        "kref:repair-2026-10-photos/%C5%BEica%20A.jpg",
+        "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg",
     ]);
     assert_eq!(open_plan["action"], "reveal_in_file_manager");
 
@@ -302,7 +302,7 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
         [
             "open",
             "--dry-run",
-            "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+            "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
         ],
         30,
         "handler_unavailable",
@@ -330,7 +330,7 @@ fn quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer() {
         "--quarantine",
     ]);
 
-    let resolved = env.run_json(["resolve", "kref:vendor-drop#page=5"]);
+    let resolved = env.run_json(["resolve", "rpin:vendor-drop#page=5"]);
     assert_eq!(
         resolved["policy"],
         serde_json::json!({
@@ -340,7 +340,7 @@ fn quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer() {
         })
     );
 
-    let plan = env.run_json(["open", "--dry-run", "kref:vendor-drop#page=5"]);
+    let plan = env.run_json(["open", "--dry-run", "rpin:vendor-drop#page=5"]);
     assert_eq!(plan["action"], "reveal_in_file_manager");
 }
 
@@ -358,13 +358,13 @@ fn aliases_are_immutable_and_idempotent_for_same_asset() {
     let a1 = env.run_text(["add", pdf_1.to_str().unwrap(), "--alias", "first-manual"]);
     let a2 = env.run_text(["add", pdf_2.to_str().unwrap(), "--alias", "second-manual"]);
 
-    let id1 = a1.strip_prefix("kref:").unwrap();
-    let id2 = a2.strip_prefix("kref:").unwrap();
+    let id1 = a1.strip_prefix("rpin:").unwrap();
+    let id2 = a2.strip_prefix("rpin:").unwrap();
 
     // Assigning the same alias to the same asset is idempotent.
     assert_eq!(
         env.run_text(["alias", id1, "first-manual"]),
-        "kref:first-manual"
+        "rpin:first-manual"
     );
 
     // Assigning an existing alias to a different asset is rejected with `invalid_reference` (10).
@@ -383,33 +383,33 @@ fn error_exit_codes_cover_unknown_asset_missing_handler_and_invalid_fragments() 
     env.run_text(["add", pdf.to_str().unwrap(), "--alias", "doc-pdf"]);
 
     // Unknown asset -> 20
-    env.run_err(["resolve", "kref:nonexistent-asset"], 20, "unknown_asset");
+    env.run_err(["resolve", "rpin:nonexistent-asset"], 20, "unknown_asset");
 
     // Invalid fragment -> 10 (never falls back to opening whole file)
     env.run_err(
-        ["open", "--dry-run", "kref:doc-pdf#page=0"],
+        ["open", "--dry-run", "rpin:doc-pdf#page=0"],
         10,
         "invalid_reference",
     );
 
     // Unsupported fragment -> 11 (never falls back to opening whole file)
     env.run_err(
-        ["open", "--dry-run", "kref:doc-pdf#unknown=1"],
+        ["open", "--dry-run", "rpin:doc-pdf#unknown=1"],
         11,
         "unsupported_fragment",
     );
     env.run_err(
-        ["open", "--dry-run", "kref:doc-pdf#L10-L20"],
+        ["open", "--dry-run", "rpin:doc-pdf#L10-L20"],
         11,
         "unsupported_fragment",
     );
 
-    // Handler unavailable -> 30 when KREF_SUMATRAPDF points to a missing binary
+    // Handler unavailable -> 30 when RPIN_SUMATRAPDF points to a missing binary
     let missing_sumatra = env.root().join("missing").join("SumatraPDF.exe");
-    let output = Command::new(env!("CARGO_BIN_EXE_kref"))
-        .args(["open", "--dry-run", "kref:doc-pdf#page=1"])
-        .env("KREF_DB", &env.db_path)
-        .env("KREF_SUMATRAPDF", &missing_sumatra)
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["open", "--dry-run", "rpin:doc-pdf#page=1"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_SUMATRAPDF", &missing_sumatra)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(30));
@@ -424,12 +424,12 @@ fn error_exit_codes_cover_unknown_asset_missing_handler_and_invalid_fragments() 
 #[test]
 fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     let env = TestEnv::new();
-    let test_reg_key = format!(r"HKCU\Software\Classes\kref-test-{}", std::process::id());
+    let test_reg_key = format!(r"HKCU\Software\Classes\rpin-test-{}", std::process::id());
 
-    let install_out = Command::new(env!("CARGO_BIN_EXE_kref"))
+    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
         .args(["install-protocol"])
-        .env("KREF_DB", &env.db_path)
-        .env("KREF_PROTOCOL_REG_KEY", &test_reg_key)
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_PROTOCOL_REG_KEY", &test_reg_key)
         .output()
         .unwrap();
     assert_eq!(
@@ -440,7 +440,7 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     );
     let command_str = String::from_utf8_lossy(&install_out.stdout);
     assert!(
-        command_str.contains("kref-open.exe") && command_str.contains("\"%1\""),
+        command_str.contains("rpin-open.exe") && command_str.contains("\"%1\""),
         "unexpected command string: {command_str}"
     );
 
@@ -453,10 +453,10 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     assert!(query_installed.status.success());
 
     // Now uninstall and verify the key is gone.
-    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_kref"))
+    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
         .args(["uninstall-protocol"])
-        .env("KREF_DB", &env.db_path)
-        .env("KREF_PROTOCOL_REG_KEY", &test_reg_key)
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_PROTOCOL_REG_KEY", &test_reg_key)
         .output()
         .unwrap();
     assert_eq!(uninstall_out.status.code(), Some(0));

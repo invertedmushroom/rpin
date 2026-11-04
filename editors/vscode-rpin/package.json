@@ -1,0 +1,57 @@
+{
+  "name": "vscode-rpin",
+  "displayName": "Rootpin (rpin)",
+  "description": "Copy durable rpin: references and Markdown links to selected lines in VS Code.",
+  "version": "0.1.0",
+  "publisher": "rootpin",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:rpin.copySelectionReference",
+    "onCommand:rpin.copySelectionPinnedReference"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "rpin.copySelectionReference",
+        "title": "Rootpin: Copy Reference to Selection"
+      },
+      {
+        "command": "rpin.copySelectionPinnedReference",
+        "title": "Rootpin: Copy Git-Pinned Reference to Selection"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "rpin.copySelectionReference",
+          "group": "9_cutcopypaste@4"
+        },
+        {
+          "command": "rpin.copySelectionPinnedReference",
+          "group": "9_cutcopypaste@5"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Rootpin (rpin)",
+      "properties": {
+        "rpin.executablePath": {
+          "type": "string",
+          "default": "rpin",
+          "description": "Path to the rpin CLI executable."
+        },
+        "rpin.copyAsMarkdown": {
+          "type": "boolean",
+          "default": true,
+          "description": "Copy references as Markdown links ([file](rpin:...)) instead of bare URIs."
+        }
+      }
+    }
+  }
+}

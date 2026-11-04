@@ -1,6 +1,6 @@
 # Design Note — PDF Annotations, Source-Asset Protection, and Document Revision Policy
 
-> **Status:** Design note integrated into [`product-roadmap.md`](product-roadmap.md) and [`product-vision.md`](product-vision.md); `#annot=<id>` selector syntax reserved in [`../contracts/reference-syntax.md`](../contracts/reference-syntax.md) and explicit hash revalidation implemented via `kref revalidate`.  
+> **Status:** Design note integrated into [`product-roadmap.md`](product-roadmap.md) and [`product-vision.md`](product-vision.md); `#annot=<id>` selector syntax reserved in [`../contracts/reference-syntax.md`](../contracts/reference-syntax.md) and explicit hash revalidation implemented via `rpin revalidate`.  
 > **Updated:** 2026-11-04
 
 PDF annotations can be referenced, and we should support them. They are a natural extension of the project's purpose: linking to precise locations and information inside existing files.
@@ -57,7 +57,7 @@ Suppose a user registers a PDF and records its SHA-256 hash. Later, someone adds
 Under strict whole-file verification, previously captured references are rejected until revalidated. That supports two distinct workflows:
 
 - **Exact revision:** Only resolve when the file matches the pinned content (enforced by default SHA-256 verification and Git `@<revision>` pinning).
-- **Tracked document:** Keep the stable identity, detect content changes (`hash_mismatch` in `kref audit` and `kref of`), and require explicit revalidation (`kref revalidate <asset>`) before accepting an updated revision.
+- **Tracked document:** Keep the stable identity, detect content changes (`hash_mismatch` in `rpin audit` and `rpin of`), and require explicit revalidation (`rpin revalidate <asset>`) before accepting an updated revision.
 
 A tracked document must never silently accept changed content as equivalent.
 

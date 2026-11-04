@@ -1,0 +1,90 @@
+"use strict";
+
+const { execFile } = require("node:child_process");
+const vscode = require("vscode");
+
+/**
+ * Compute 1-based inclusive line range for the active selection.
+ * If the selection ends at column 0 of a line after the start line,
+ * exclude that trailing unselected line.
+ *
+ * @param {vscode.Selection} selection
+ * @returns {string}
+ */
+function selectionLineRange(selection) {
+  const startLine = selection.start.line + 1;
+  let endLine = selection.end.line + 1;
+  if (endLine > startLine && selection.end.character === 0) {
+    endLine -= 1;
+  }
+  return startLine === endLine ? `${startLine}` : `${startLine}-${endLine}`;
+}
+
+/**
+ * Invoke `rpin capture` using a direct argument array (`execFile`, never a shell string).
+ *
+ * @param {boolean} pinGit
+ */
+async function captureActiveSelection(pinGit) {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.isUntitled) {
+    vscode.window.showWarningMessage("Rootpin: Open a saved file on disk to capture a reference.");
+    return;
+  }
+  if (editor.document.isDirty && pinGit) {
+    vscode.window.showErrorMessage(
+      "Rootpin: Save and commit changes before capturing a Git-pinned reference."
+    );
+    return;
+  }
+
+  const config = vscode.workspace.getConfiguration("rpin");
+  const rpinExe = config.get("executablePath", "rpin");
+  const copyAsMarkdown = config.get("copyAsMarkdown", true);
+  const lineRange = selectionLineRange(editor.selection);
+  const filePath = editor.document.uri.fsPath;
+
+  const args = ["capture", filePath, "--lines", lineRange, "--json"];
+  if (pinGit) {
+    args.push("--pin-git");
+  }
+
+  execFile(rpinExe, args, { windowsHide: true }, async (error, stdout, stderr) => {
+    if (error) {
+      const detail = (stderr || error.message || "").trim();
+      vscode.window.showErrorMessage(`Rootpin capture failed: ${detail}`);
+      return;
+    }
+
+    try {
+      const outcome = JSON.parse(stdout);
+      const textToCopy = copyAsMarkdown ? outcome.markdown_link : outcome.canonical_reference;
+      await vscode.env.clipboard.writeText(textToCopy);
+      vscode.window.showInformationMessage(`Copied: ${textToCopy}`);
+    } catch (parseErr) {
+      vscode.window.showErrorMessage(`Rootpin: Unexpected CLI output (${parseErr.message})`);
+    }
+  });
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ */
+function activate(context) {
+  context.subscriptions.push(
+    vscode.commands.registerCommand("rpin.copySelectionReference", () =>
+      captureActiveSelection(false)
+    ),
+    vscode.commands.registerCommand("rpin.copySelectionPinnedReference", () =>
+      captureActiveSelection(true)
+    )
+  );
+}
+
+function deactivate() {}
+
+module.exports = {
+  activate,
+  deactivate,
+  selectionLineRange,
+};

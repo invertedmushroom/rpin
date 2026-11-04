@@ -1,11 +1,11 @@
 # Product Roadmap — Durable Asset References
 
-> **Status:** Development plan; not a claim of shipped behavior  
+> **Status:** Development plan; P0, P1, and P2 implemented in `rpin`  
 > **Updated:** 2026-11-04  
 > **Suggested repository path:** `docs/plan/product-roadmap.md`  
-> **Product name:** Undecided (`Rootpin` is a candidate, not approved)  
+> **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
 > **Companion:** [`product-vision.md`](product-vision.md)  
-> **Implementation baseline:** `invertedmushroom/kref`, `main`, as described in the 2026-11-04 project review and source proposal. Recheck the code when starting each PR.
+> **Implementation baseline:** `rpin` (renamed from prototype `kref`), `main`. Recheck the code when starting each PR.
 
 ## 1. Goal and release boundary
 
@@ -15,18 +15,18 @@ Build a local-first utility that gives existing files durable identities and ope
 
 Optimize for **capture → paste → reopen → diagnose**, not for completing every planned integration. Windows is the first supported OS workflow; the Rust core should remain portable where feasible.
 
-### Current implementation baseline (Milestones 1–2 + P1/P2 Rust Core)
+### Current implementation baseline (Milestones P0, P1, & P2 Implemented)
 
-- Pure reference parser and canonicalization with PDF page, line range, video time, and image-region fragment syntax, plus reserved `#annot=<id>` selector syntax. Syntax support does **not** imply all fragment openers exist.
-- Local SQLite registry with roots, assets, aliases (active and retired), immutable asset IDs, root-relative paths, idempotent capture (`kref capture [--json] [--copy] [--markdown]`), reverse lookup (`kref of <path>`), read-only registry auditing (`kref audit [--json]`), guided relocation repair (`kref repair [--dry-run] [<asset>]`), explicit in-place hash revalidation (`kref revalidate <asset>`), explicit/hash-assisted relink, lazy SHA-256 verification, Git commit pinning, and sensitivity/license/quarantine metadata.
-- Verified launch planning for SumatraPDF pages and VS Code line targets; safe Explorer reveal for certain unfragmented assets; guarded Windows protocol handler with foreign-handler ownership verification, plus a CLI/shared Rust library.
+- Pure reference parser and canonicalization (`rpin:`) with PDF page, line range, video time, and image-region fragment syntax, plus reserved `#annot=<id>` selector syntax. Syntax support does **not** imply all fragment openers exist.
+- Local SQLite registry (`%LOCALAPPDATA%\rpin\registry.sqlite3`) with roots, assets, aliases (active and retired), immutable asset IDs, root-relative paths, idempotent capture (`rpin capture [--json] [--copy] [--markdown] [--prompt-page]`), reverse lookup (`rpin of <path>`), read-only registry auditing (`rpin audit [--json]`), guided relocation repair (`rpin repair [--dry-run] [<asset>]`), explicit in-place hash revalidation (`rpin revalidate <asset>`), explicit/hash-assisted relink, lazy SHA-256 verification, Git commit pinning, and sensitivity/license/quarantine metadata.
+- Verified launch planning for `SumatraPDF` pages and `VS Code` line targets; safe Explorer reveal for unfragmented/quarantined assets; guarded Windows `rpin:` protocol handler (`rpin-open`) with foreign-handler ownership verification and legacy `kref-open` cleanup; per-user Windows Explorer context-menu installer (`rpin install-context-menu` / `rpin uninstall-context-menu`); and the [`editors/vscode-rpin/`](../../editors/vscode-rpin/README.md) VS Code selection-capture extension.
 - Existing CLI/integration tests and JSON contracts (`resolve-json.md`).
 
-**Not yet implemented in this baseline:** Explorer context-menu shell registration, VS Code extension wrapper for copy-reference actions, video/image/annotation opening, registry import/export, evidence sets, MCP, semantic anchors, or a general UI.
+**Not yet implemented in this baseline:** video/image/annotation opening (`P3`), registry manifest import/export (`P4`), evidence sets, MCP server (`P5`), semantic anchors, or a general UI.
 
 ## 2. Immediate milestones
 
-### P0 — Clean rename and development reset (`NEXT`)
+### P0 — Clean rename and development reset (`DONE` — `Rootpin` / `rpin`)
 
 **Goal:** Adopt a distinct project identity without supporting temporary development-era installations.
 
@@ -38,7 +38,7 @@ Optimize for **capture → paste → reopen → diagnose**, not for completing e
 
 **Exit gate:** Fresh installation, clean registry creation, new link parsing/opening through the Windows protocol handler, and all adapted tests passing. No obsolete `kref` names in public product interfaces; deleting development state never touches any registered original asset file.
 
-### P1 — Capture and reopen without friction (`NEXT`)
+### P1 — Capture and reopen without friction (`DONE`)
 
 **Goal:** Creating a precise, correct link takes a context action or shortcut, not a memorized sequence of CLI flags.
 
@@ -51,7 +51,7 @@ Optimize for **capture → paste → reopen → diagnose**, not for completing e
 
 **Exit gate:** Capture page 142 of a manual, paste into Logseq or Markdown, click and open page 142. Capture code lines from VS Code and reopen the correct range; a mismatched Git-pinned file is rejected. Root relocation followed by root remapping preserves references. Original assets remain untouched.
 
-### P2 — Inspect, audit, and repair (`NEXT`, can follow P1 incrementally)
+### P2 — Inspect, audit, and repair (`DONE`)
 
 **Goal:** When a link fails, say *why* and offer a safe, explicit recovery path.
 

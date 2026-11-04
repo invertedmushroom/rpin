@@ -3,7 +3,7 @@
 //! `opener` enforces two core invariants:
 //! 1. A quarantined asset never reaches an opening handler; it is only revealed
 //!    in the file manager.
-//! 2. When a file type has no approved viewer handler, `kref open` reveals the
+//! 2. When a file type has no approved viewer handler, `rpin open` reveals the
 //!    file in the file manager rather than delegating to the OS default handler.
 
 use std::env;
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 
 use crate::reference::Fragment;
-use crate::registry::{EntryKind, KrefError, Resolution, canonicalize_clean};
+use crate::registry::{EntryKind, Resolution, RpinError, canonicalize_clean};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -38,7 +38,7 @@ pub enum LaunchPlan {
 /// Returns `UnsupportedFragment` (11) if a fragment does not match the media
 /// handler, or `HandlerUnavailable` (30) if the required viewer or file manager
 /// binary is missing.
-pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
+pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, RpinError> {
     let resolved_path = &resolution.location.resolved_path;
 
     // Invariant: A quarantined asset never reaches an opening handler.
@@ -54,7 +54,7 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
                 vec!["-page".to_owned(), page.to_string(), resolved_path.clone()]
             }
             Some(_) => {
-                return Err(KrefError::unsupported(
+                return Err(RpinError::unsupported(
                     "PDF handler only supports #page=N fragments",
                 ));
             }
@@ -76,7 +76,7 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
                 format!("{resolved_path}:{start}:1"),
             ],
             Some(_) => {
-                return Err(KrefError::unsupported(
+                return Err(RpinError::unsupported(
                     "text/code handler only supports #L line fragments",
                 ));
             }
@@ -89,7 +89,7 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
     }
 
     if resolution.fragment.is_some() {
-        return Err(KrefError::handler_unavailable(
+        return Err(RpinError::handler_unavailable(
             "no approved handler supports fragments for this file type",
         ));
     }
@@ -102,13 +102,13 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) if the process cannot be spawned.
-pub fn execute_launch(plan: &LaunchPlan) -> Result<(), KrefError> {
+pub fn execute_launch(plan: &LaunchPlan) -> Result<(), RpinError> {
     let (program, args) = match plan {
         LaunchPlan::Viewer { program, args, .. }
         | LaunchPlan::RevealInFileManager { program, args, .. } => (program, args),
     };
     if !program.is_file() {
-        return Err(KrefError::handler_unavailable(format!(
+        return Err(RpinError::handler_unavailable(format!(
             "handler executable does not exist: {}",
             program.display()
         )));
@@ -121,7 +121,7 @@ pub fn execute_launch(plan: &LaunchPlan) -> Result<(), KrefError> {
         .spawn()
         .map(|_| ())
         .map_err(|e| {
-            KrefError::handler_unavailable(format!(
+            RpinError::handler_unavailable(format!(
                 "failed to launch handler '{}': {e}",
                 program.display()
             ))
@@ -209,19 +209,19 @@ fn is_text_or_code_path(path: &str) -> bool {
 
 /// Locate the `SumatraPDF` executable.
 ///
-/// If `KREF_SUMATRAPDF` is set in the environment, only that path is checked.
+/// If `RPIN_SUMATRAPDF` is set in the environment, only that path is checked.
 ///
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) when `SumatraPDF` cannot be found.
-pub fn locate_sumatrapdf() -> Result<PathBuf, KrefError> {
-    if let Some(override_path) = env::var_os("KREF_SUMATRAPDF") {
+pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
+    if let Some(override_path) = env::var_os("RPIN_SUMATRAPDF") {
         let candidate = PathBuf::from(override_path);
         if candidate.is_file() {
             return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
         }
-        return Err(KrefError::handler_unavailable(format!(
-            "configured KREF_SUMATRAPDF was not found at '{}'",
+        return Err(RpinError::handler_unavailable(format!(
+            "configured RPIN_SUMATRAPDF was not found at '{}'",
             candidate.display()
         )));
     }
@@ -254,26 +254,26 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, KrefError> {
         }
     }
 
-    Err(KrefError::handler_unavailable(
-        "SumatraPDF executable was not found; install SumatraPDF or set KREF_SUMATRAPDF",
+    Err(RpinError::handler_unavailable(
+        "SumatraPDF executable was not found; install SumatraPDF or set RPIN_SUMATRAPDF",
     ))
 }
 
 /// Locate the `VS Code` (`Code.exe` / `code`) executable.
 ///
-/// If `KREF_VSCODE` is set in the environment, only that path is checked.
+/// If `RPIN_VSCODE` is set in the environment, only that path is checked.
 ///
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) when `VS Code` cannot be found.
-pub fn locate_vscode() -> Result<PathBuf, KrefError> {
-    if let Some(override_path) = env::var_os("KREF_VSCODE") {
+pub fn locate_vscode() -> Result<PathBuf, RpinError> {
+    if let Some(override_path) = env::var_os("RPIN_VSCODE") {
         let candidate = PathBuf::from(override_path);
         if candidate.is_file() {
             return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
         }
-        return Err(KrefError::handler_unavailable(format!(
-            "configured KREF_VSCODE was not found at '{}'",
+        return Err(RpinError::handler_unavailable(format!(
+            "configured RPIN_VSCODE was not found at '{}'",
             candidate.display()
         )));
     }
@@ -319,13 +319,13 @@ pub fn locate_vscode() -> Result<PathBuf, KrefError> {
         }
     }
 
-    Err(KrefError::handler_unavailable(
-        "VS Code executable was not found; install VS Code or set KREF_VSCODE",
+    Err(RpinError::handler_unavailable(
+        "VS Code executable was not found; install VS Code or set RPIN_VSCODE",
     ))
 }
 
-fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, KrefError> {
-    if let Some(override_fm) = env::var_os("KREF_FILE_MANAGER") {
+fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, RpinError> {
+    if let Some(override_fm) = env::var_os("RPIN_FILE_MANAGER") {
         let candidate = PathBuf::from(override_fm);
         if candidate.is_file() {
             let program = canonicalize_clean(&candidate).unwrap_or(candidate);
@@ -335,8 +335,8 @@ fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, KrefError
                 target_path: resolved_path.to_owned(),
             });
         }
-        return Err(KrefError::handler_unavailable(format!(
-            "configured KREF_FILE_MANAGER was not found at '{}'",
+        return Err(RpinError::handler_unavailable(format!(
+            "configured RPIN_FILE_MANAGER was not found at '{}'",
             candidate.display()
         )));
     }
@@ -370,7 +370,7 @@ fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, KrefError
         }
     }
 
-    Err(KrefError::handler_unavailable(
+    Err(RpinError::handler_unavailable(
         "file manager executable was not found",
     ))
 }

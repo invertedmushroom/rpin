@@ -39,11 +39,11 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        Command::new(env!("CARGO_BIN_EXE_kref"))
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
             .args(args)
-            .env("KREF_DB", &self.db_path)
-            .env("KREF_SUMATRAPDF", &self.sumatra_exe)
-            .env("KREF_VSCODE", &self.vscode_exe)
+            .env("RPIN_DB", &self.db_path)
+            .env("RPIN_SUMATRAPDF", &self.sumatra_exe)
+            .env("RPIN_VSCODE", &self.vscode_exe)
             .output()
             .expect("run kref")
     }
@@ -140,17 +140,17 @@ fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
     assert_eq!(roots_arr[0]["exists"], true);
 
     let added = env.run_text(["add", pdf_path.to_str().unwrap(), "--alias", "old-okuma"]);
-    let asset_id = added.strip_prefix("kref:").unwrap();
+    let asset_id = added.strip_prefix("rpin:").unwrap();
 
     // Assign a new preferred alias and retire the old alias.
     env.run_text(["alias", asset_id, "okuma-svc"]);
     assert_eq!(
         env.run_text(["alias", "retire", "old-okuma"]),
-        "kref:old-okuma"
+        "rpin:old-okuma"
     );
 
     // Resolving via the retired alias still succeeds and flags `deprecated_alias: true`.
-    let resolved_retired = env.run_json(["resolve", "kref:old-okuma#page=10"]);
+    let resolved_retired = env.run_json(["resolve", "rpin:old-okuma#page=10"]);
     assert_eq!(resolved_retired["asset_id"], asset_id);
     assert_eq!(
         resolved_retired["aliases"],
@@ -163,14 +163,14 @@ fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
     assert_eq!(resolved_retired["deprecated_alias"], true);
 
     // Resolving via the active alias does not set `deprecated_alias`.
-    let resolved_active = env.run_json(["resolve", "kref:okuma-svc#page=10"]);
+    let resolved_active = env.run_json(["resolve", "rpin:okuma-svc#page=10"]);
     assert!(resolved_active.get("deprecated_alias").is_none());
 
     // A retired alias can never be reassigned to another asset.
     let other_pdf = manuals_dir.join("other.pdf");
     fs::write(&other_pdf, b"%PDF-1.7 other").unwrap();
     let other_added = env.run_text(["add", other_pdf.to_str().unwrap()]);
-    let other_id = other_added.strip_prefix("kref:").unwrap();
+    let other_id = other_added.strip_prefix("rpin:").unwrap();
     env.run_err(["alias", other_id, "old-okuma"], 10, "invalid_reference");
 
     // `kref list` prefers the active alias `okuma-svc` for `canonical_reference`.
@@ -181,7 +181,7 @@ fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
         .iter()
         .find(|item| item["asset_id"] == asset_id)
         .unwrap();
-    assert_eq!(okuma_entry["canonical_reference"], "kref:okuma-svc");
+    assert_eq!(okuma_entry["canonical_reference"], "rpin:okuma-svc");
     assert_eq!(okuma_entry["aliases"], serde_json::json!(["okuma-svc"]));
     assert_eq!(
         okuma_entry["retired_aliases"],
@@ -213,7 +213,7 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
         "--page",
         "3",
     ]);
-    assert_eq!(cap1, "kref:vendor-pdf#page=3");
+    assert_eq!(cap1, "rpin:vendor-pdf#page=3");
 
     // Re-capturing `vendor.pdf` without policy flags must reuse the asset and NOT clear `quarantine`!
     let cap2 = env.run_text([
@@ -223,9 +223,9 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
         "7",
         "--markdown",
     ]);
-    assert_eq!(cap2, "[vendor.pdf](kref:vendor-pdf#page=7)");
+    assert_eq!(cap2, "[vendor.pdf](rpin:vendor-pdf#page=7)");
 
-    let resolved_vendor = env.run_json(["resolve", "kref:vendor-pdf"]);
+    let resolved_vendor = env.run_json(["resolve", "rpin:vendor-pdf"]);
     assert_eq!(
         resolved_vendor["policy"]["quarantine"], true,
         "re-capturing an asset must never silently clear quarantine"
@@ -248,7 +248,7 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
     ]);
     assert_eq!(
         cap_photo,
-        "[žica 038.jpg](kref:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
+        "[žica 038.jpg](rpin:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
     );
 
     // Verify `kref list` still has only 2 registered assets (the PDF and the folder, not a duplicate photo asset).
@@ -295,15 +295,15 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     ]);
     assert_eq!(
         captured,
-        format!("kref:machine-17-ladder@{commit1_full}#L2-L5")
+        format!("rpin:machine-17-ladder@{commit1_full}#L2-L5")
     );
 
     // Resolve using the 7-char abbreviated commit prefix.
-    let short_ref = format!("kref:machine-17-ladder@{commit1_short}#L2-L5");
+    let short_ref = format!("rpin:machine-17-ladder@{commit1_short}#L2-L5");
     let resolved = env.run_json(["resolve", &short_ref]);
     assert_eq!(
         resolved["canonical_reference"],
-        format!("kref:machine-17-ladder@{commit1_full}#L2-L5")
+        format!("rpin:machine-17-ladder@{commit1_full}#L2-L5")
     );
     assert_eq!(resolved["verification"]["revision"], commit1_full);
     assert_eq!(
@@ -327,7 +327,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     // Tag named `deadbeef` must NOT resolve as a commit hash unless the commit OID actually starts with `deadbeef`.
     if !commit1_full.starts_with("deadbeef") {
         env.run_err(
-            ["resolve", "kref:machine-17-ladder@deadbeef#L1-L2"],
+            ["resolve", "rpin:machine-17-ladder@deadbeef#L1-L2"],
             22,
             "missing_file",
         );
@@ -337,7 +337,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     env.run_err(
         [
             "resolve",
-            &format!("kref:machine-17-ladder@{commit1_short}#L2-L50"),
+            &format!("rpin:machine-17-ladder@{commit1_short}#L2-L50"),
         ],
         22,
         "missing_file",
@@ -345,7 +345,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
 
     // PDF page selector on a `.st` code file must fail with `unsupported_fragment` (11).
     env.run_err(
-        ["open", "--dry-run", "kref:machine-17-ladder#page=1"],
+        ["open", "--dry-run", "rpin:machine-17-ladder#page=1"],
         11,
         "unsupported_fragment",
     );
@@ -364,11 +364,11 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
 
     let resolved_v2 = env.run_json([
         "resolve",
-        &format!("kref:machine-17-ladder@{commit2_short}#L3-L8"),
+        &format!("rpin:machine-17-ladder@{commit2_short}#L3-L8"),
     ]);
     assert_eq!(
         resolved_v2["canonical_reference"],
-        format!("kref:machine-17-ladder@{commit2_full}#L3-L8")
+        format!("rpin:machine-17-ladder@{commit2_full}#L3-L8")
     );
     assert_eq!(resolved_v2["verification"]["revision"], commit2_full);
 }

@@ -1,22 +1,22 @@
-//! `kref` CLI entry point.
+//! `rpin` CLI entry point.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use kref::audit::{copy_to_clipboard, format_audit_text};
-use kref::registry::{KrefError, Registry};
-use kref::{
+use rpin::audit::{copy_to_clipboard, format_audit_text};
+use rpin::registry::{Registry, RpinError};
+use rpin::{
     extract_db_flag, open_with_db, parse_add_options, parse_capture_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: kref [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--page <N> | --prompt-page | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if let [flag] = raw_args.as_slice()
         && (flag == "--version" || flag == "-V")
     {
-        println!("kref {}", env!("CARGO_PKG_VERSION"));
+        println!("rpin {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
 
@@ -35,18 +35,18 @@ fn main() -> ExitCode {
 
 enum CliFailure {
     Usage,
-    Domain(KrefError),
+    Domain(RpinError),
 }
 
-impl From<KrefError> for CliFailure {
-    fn from(error: KrefError) -> Self {
+impl From<RpinError> for CliFailure {
+    fn from(error: RpinError) -> Self {
         Self::Domain(error)
     }
 }
 
-fn print_json<T: serde::Serialize>(value: &T) -> Result<(), KrefError> {
+fn print_json<T: serde::Serialize>(value: &T) -> Result<(), RpinError> {
     let json = serde_json::to_string_pretty(value)
-        .map_err(|e| KrefError::invalid(format!("failed to serialize JSON: {e}")))?;
+        .map_err(|e| RpinError::invalid(format!("failed to serialize JSON: {e}")))?;
     println!("{json}");
     Ok(())
 }
@@ -55,10 +55,10 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
     let (db_path, args) = extract_db_flag(raw_args)?;
     match args {
         [flag] if flag == "--version" || flag == "-V" => {
-            println!("kref {}", env!("CARGO_PKG_VERSION"));
+            println!("rpin {}", env!("CARGO_PKG_VERSION"));
         }
         [cmd, raw] if cmd == "parse" => {
-            println!("{}", reference::parse(raw).map_err(KrefError::from)?);
+            println!("{}", reference::parse(raw).map_err(RpinError::from)?);
         }
         [cmd, sub, name, path] if cmd == "root" && sub == "add" => {
             let canonical = Registry::open(&db_path)?.set_root(name, Path::new(path))?;
@@ -81,22 +81,22 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         }
         [cmd, asset] if cmd == "revalidate" => {
             let record = Registry::open(&db_path)?.revalidate(asset)?;
-            println!("kref:{}", record.asset_id);
+            println!("rpin:{}", record.asset_id);
         }
         [cmd, path, rest @ ..] if cmd == "add" => {
             let options = parse_add_options(rest)?;
             let record = Registry::open(&db_path)?.add_asset(Path::new(path), &options)?;
-            println!("kref:{}", record.asset_id);
+            println!("rpin:{}", record.asset_id);
         }
         [cmd, path, rest @ ..] if cmd == "capture" => {
             run_capture(&db_path, Path::new(path), rest)?;
         }
         [cmd, sub, alias] if cmd == "alias" && (sub == "retire" || sub == "--retire") => {
-            println!("kref:{}", Registry::open(&db_path)?.retire_alias(alias)?);
+            println!("rpin:{}", Registry::open(&db_path)?.retire_alias(alias)?);
         }
         [cmd, asset, alias] if cmd == "alias" => {
             println!(
-                "kref:{}",
+                "rpin:{}",
                 Registry::open(&db_path)?.add_alias(asset, alias)?
             );
         }
@@ -107,10 +107,10 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             } else {
                 registry.relink(asset, Path::new(target))?
             };
-            println!("kref:{}", record.asset_id);
+            println!("rpin:{}", record.asset_id);
         }
         [cmd, raw] if cmd == "resolve" => {
-            let parsed = reference::parse(raw).map_err(KrefError::from)?;
+            let parsed = reference::parse(raw).map_err(RpinError::from)?;
             print_json(&Registry::open(&db_path)?.resolve(&parsed)?)?;
         }
         [cmd, raw] if cmd == "open" => {
@@ -126,12 +126,18 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd] if cmd == "uninstall-protocol" => {
             protocol::uninstall_protocol()?;
         }
+        [cmd] if cmd == "install-context-menu" => {
+            print_json(&protocol::install_context_menu()?)?;
+        }
+        [cmd] if cmd == "uninstall-context-menu" => {
+            protocol::uninstall_context_menu()?;
+        }
         _ => return Err(CliFailure::Usage),
     }
     Ok(())
 }
 
-fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), KrefError> {
+fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), RpinError> {
     let (options, out_flags) = parse_capture_options(rest)?;
     let mut registry = Registry::open(db_path)?;
     let outcome = registry.capture_outcome(target_path, &options)?;

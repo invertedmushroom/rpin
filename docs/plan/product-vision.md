@@ -1,9 +1,9 @@
 # Product Vision — Durable Asset References
 
-> **Status:** Direction and design exploration, **not** a feature commitment or description of shipped behavior  
+> **Status:** Direction and design exploration (P0–P2 implemented in `rpin`; P3–P5 planned)  
 > **Updated:** 2026-11-04  
 > **Suggested repository path:** `docs/plan/product-vision.md`  
-> **Working name:** Undecided (`Rootpin` is a candidate only)  
+> **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
 > **Execution plan:** [`product-roadmap.md`](product-roadmap.md)
 
 ## 1. The problem
@@ -22,13 +22,13 @@ The application supplies stable identity, logical location mapping, reference sy
 
 A useful mental model is a **local reference layer**, not another file manager or note database.
 
-### Illustrative references (syntax and name not yet final)
+### Illustrative references (`rpin:` URI scheme)
 
 ```text
-<app>:okuma-svc#page=142
-<app>:machine-17-ladder@<git-revision>#L220-L246
-<app>:training-video#t=125,175
-<app>:motor-photo#xywh=100,50,640,480
+rpin:okuma-svc#page=142
+rpin:machine-17-ladder@<git-revision>#L220-L246
+rpin:training-video#t=125,175
+rpin:motor-photo#xywh=100,50,640,480
 ```
 
 A reference identifies an asset, and optionally a specific location within it. A resolver checks that the target is still the intended asset before opening. The examples illustrate the product concept; not every fragment type has an implemented opener today.

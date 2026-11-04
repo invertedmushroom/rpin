@@ -1,4 +1,4 @@
-//! Parse portable `kref:` references without accessing the filesystem.
+//! Parse portable `rpin:` references without accessing the filesystem.
 //!
 //! Wire format is documented in `docs/contracts/reference-syntax.md`.
 //! This module performs no filesystem or network I/O.
@@ -113,25 +113,25 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parse a standalone `kref:` URI.
+/// Parse a standalone `rpin:` URI.
 ///
-/// Canonical `kref:` URIs are opaque (`kref:<asset>...`). Because note
-/// applications such as Logseq rewrite custom schemes to `kref://<asset>...`
+/// Canonical `rpin:` URIs are opaque (`rpin:<asset>...`). Because note
+/// applications such as Logseq rewrite custom schemes to `rpin://<asset>...`
 /// and Windows `ShellExecute` canonicalizes an empty authority path by
-/// inserting a single `/`, the parser accepts `kref://` on input and strips a
+/// inserting a single `/`, the parser accepts `rpin://` on input and strips a
 /// single empty root slash immediately after `<asset>[@<revision>]`. Output
-/// formatting always emits the canonical opaque `kref:` form.
+/// formatting always emits the canonical opaque `rpin:` form.
 ///
 /// # Errors
 ///
 /// Returns a typed error for invalid or unsupported URI syntax.
 pub fn parse(raw: &str) -> Result<Reference, ParseError> {
-    let (body, authority_form) = if let Some(rest) = raw.strip_prefix("kref://") {
+    let (body, authority_form) = if let Some(rest) = raw.strip_prefix("rpin://") {
         (rest, true)
-    } else if let Some(rest) = raw.strip_prefix("kref:") {
+    } else if let Some(rest) = raw.strip_prefix("rpin:") {
         (rest, false)
     } else {
-        return Err(ParseError::invalid("expected kref: scheme"));
+        return Err(ParseError::invalid("expected rpin: scheme"));
     };
     if body.is_empty() || raw.len() > 4096 {
         return Err(ParseError::invalid("empty or excessively long reference"));
@@ -188,13 +188,13 @@ pub fn parse_alias(raw: &str) -> Result<String, ParseError> {
 }
 
 /// Parse an asset alias or 26-character Crockford Base32 ID, optionally
-/// prefixed with `kref:`.
+/// prefixed with `rpin:`.
 ///
 /// # Errors
 ///
 /// Returns `InvalidReference` if the input is not a bare asset alias or ID.
 pub fn parse_asset_ident(raw: &str) -> Result<String, ParseError> {
-    let stripped = raw.strip_prefix("kref:").unwrap_or(raw);
+    let stripped = raw.strip_prefix("rpin:").unwrap_or(raw);
     parse_asset(stripped)
 }
 
@@ -480,7 +480,7 @@ fn time_text(ms: u64) -> String {
 
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "kref:{}", self.asset)?;
+        write!(f, "rpin:{}", self.asset)?;
         if let Some(revision) = &self.revision {
             write!(f, "@{revision}")?;
         }
@@ -518,52 +518,52 @@ mod tests {
     #[test]
     fn valid_and_canonical_examples() {
         for (input, expected) in [
-            ("kref:okuma-svc#page=142", "kref:okuma-svc#page=142"),
-            ("kref://okuma-svc#page=142", "kref:okuma-svc#page=142"),
-            ("kref://okuma-svc/#page=142", "kref:okuma-svc#page=142"),
-            ("kref://okuma-svc", "kref:okuma-svc"),
-            ("kref://okuma-svc/", "kref:okuma-svc"),
+            ("rpin:okuma-svc#page=142", "rpin:okuma-svc#page=142"),
+            ("rpin://okuma-svc#page=142", "rpin:okuma-svc#page=142"),
+            ("rpin://okuma-svc/#page=142", "rpin:okuma-svc#page=142"),
+            ("rpin://okuma-svc", "rpin:okuma-svc"),
+            ("rpin://okuma-svc/", "rpin:okuma-svc"),
             (
-                "kref:machine-17-ladder@3F2A1C7#L220-L246",
-                "kref:machine-17-ladder@3f2a1c7#L220-L246",
+                "rpin:machine-17-ladder@3F2A1C7#L220-L246",
+                "rpin:machine-17-ladder@3f2a1c7#L220-L246",
             ),
             (
-                "kref://machine-17-ladder@3F2A1C7/#L220-L246",
-                "kref:machine-17-ladder@3f2a1c7#L220-L246",
+                "rpin://machine-17-ladder@3F2A1C7/#L220-L246",
+                "rpin:machine-17-ladder@3f2a1c7#L220-L246",
             ),
             (
-                "kref:repair-2026-10-photos/038.jpg",
-                "kref:repair-2026-10-photos/038.jpg",
+                "rpin:repair-2026-10-photos/038.jpg",
+                "rpin:repair-2026-10-photos/038.jpg",
             ),
             (
-                "kref://repair-2026-10-photos/038.jpg",
-                "kref:repair-2026-10-photos/038.jpg",
+                "rpin://repair-2026-10-photos/038.jpg",
+                "rpin:repair-2026-10-photos/038.jpg",
             ),
             (
-                "kref:training-video#t=125,175",
-                "kref:training-video#t=125,175",
+                "rpin:training-video#t=125,175",
+                "rpin:training-video#t=125,175",
             ),
-            ("kref:x#L8", "kref:x#L8"),
-            ("kref:x#L8-L8", "kref:x#L8"),
-            ("kref:x#t=001.230,2.3", "kref:x#t=1.23,2.3"),
-            ("kref:x#xywh=10,20,300,200", "kref:x#xywh=10,20,300,200"),
-            ("kref:x/a%20b/%C5%BE.jpg", "kref:x/a%20b/%C5%BE.jpg"),
+            ("rpin:x#L8", "rpin:x#L8"),
+            ("rpin:x#L8-L8", "rpin:x#L8"),
+            ("rpin:x#t=001.230,2.3", "rpin:x#t=1.23,2.3"),
+            ("rpin:x#xywh=10,20,300,200", "rpin:x#xywh=10,20,300,200"),
+            ("rpin:x/a%20b/%C5%BE.jpg", "rpin:x/a%20b/%C5%BE.jpg"),
             (
-                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
-                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
-            ),
-            (
-                "kref://repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
-                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
-            ),
-            ("kref:x/%7e%2b%252e%252e", "kref:x/~%2B%252e%252e"),
-            (
-                "kref:0123456789ABCDEFGHJKMNPQRS",
-                "kref:0123456789ABCDEFGHJKMNPQRS",
+                "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+                "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
             ),
             (
-                "kref://0123456789ABCDEFGHJKMNPQRS/#page=1",
-                "kref:0123456789ABCDEFGHJKMNPQRS#page=1",
+                "rpin://repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+                "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+            ),
+            ("rpin:x/%7e%2b%252e%252e", "rpin:x/~%2B%252e%252e"),
+            (
+                "rpin:0123456789ABCDEFGHJKMNPQRS",
+                "rpin:0123456789ABCDEFGHJKMNPQRS",
+            ),
+            (
+                "rpin://0123456789ABCDEFGHJKMNPQRS/#page=1",
+                "rpin:0123456789ABCDEFGHJKMNPQRS#page=1",
             ),
         ] {
             let result = parse(input).unwrap_or_else(|e| panic!("{input}: {e}"));
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn fragment_shapes_are_typed() {
-        let reference = parse("kref:x#t=1.5,2.75").unwrap();
+        let reference = parse("rpin:x#t=1.5,2.75").unwrap();
         assert_eq!(
             reference.fragment,
             Some(Fragment::Time {
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(encode_asset_id([0xFFu8; 16]), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
         let generated = generate_asset_id().unwrap();
         assert_eq!(
-            parse(&format!("kref:{generated}")).unwrap().asset,
+            parse(&format!("rpin:{generated}")).unwrap().asset,
             generated
         );
 
@@ -599,12 +599,12 @@ mod tests {
             "40000000000000000000000000",
             "7zzzzzzzzzzzzzzzzzzzzzzzzz",
         ] {
-            let input = format!("kref:{asset}");
+            let input = format!("rpin:{asset}");
             assert_eq!(parse(&input).unwrap().asset, asset.to_ascii_uppercase());
         }
         for asset in ["80000000000000000000000000", "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"] {
             assert_eq!(
-                parse(&format!("kref:{asset}")).unwrap_err().kind,
+                parse(&format!("rpin:{asset}")).unwrap_err().kind,
                 ErrorKind::InvalidReference
             );
         }
@@ -615,7 +615,7 @@ mod tests {
         for prefix in ["COM", "com", "LPT", "lPt"] {
             for digit in ["%C2%B9", "%C2%B2", "%C2%B3"] {
                 for suffix in ["", ".txt", "%20.txt"] {
-                    let input = format!("kref:x/{prefix}{digit}{suffix}");
+                    let input = format!("rpin:x/{prefix}{digit}{suffix}");
                     assert_eq!(
                         parse(&input).expect_err(&input).kind,
                         ErrorKind::InvalidReference
@@ -624,9 +624,9 @@ mod tests {
             }
         }
         for input in [
-            "kref:x/COM10.txt",
-            "kref:x/LPT10",
-            "kref:x/COM%C2%B9-extra.txt",
+            "rpin:x/COM10.txt",
+            "rpin:x/LPT10",
+            "rpin:x/COM%C2%B9-extra.txt",
         ] {
             assert_eq!(parse(input).unwrap().to_string(), input);
         }
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn reference_length_includes_the_scheme() {
-        let mut input = format!("kref:x{}", "/a".repeat(2045));
+        let mut input = format!("rpin:x{}", "/a".repeat(2045));
         assert_eq!(input.len(), 4096);
         assert_eq!(parse(&input).unwrap().to_string(), input);
         input.push('b');
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn member_length_counts_decoded_utf8_bytes() {
-        let mut input = format!("kref:x/{}a", "%C5%BE".repeat(127));
+        let mut input = format!("rpin:x/{}a", "%C5%BE".repeat(127));
         let parsed = parse(&input).unwrap();
         assert_eq!(parsed.members[0].len(), 255);
         assert_eq!(parsed.to_string(), input);
@@ -654,19 +654,19 @@ mod tests {
     #[test]
     fn numeric_limits_reject_overflow() {
         for input in [
-            "kref:x#page=4294967295",
-            "kref:x#L4294967295",
-            "kref:x#t=18446744073709551.615",
+            "rpin:x#page=4294967295",
+            "rpin:x#L4294967295",
+            "rpin:x#t=18446744073709551.615",
         ] {
             assert_eq!(parse(input).unwrap().to_string(), input);
         }
         for input in [
-            "kref:x#page=4294967296",
-            "kref:x#L4294967296",
-            "kref:x#xywh=4294967296,0,1,1",
-            "kref:x#t=18446744073709551.616",
-            "kref:x#t=18446744073709552",
-            "kref:x#t=18446744073709551616",
+            "rpin:x#page=4294967296",
+            "rpin:x#L4294967296",
+            "rpin:x#xywh=4294967296,0,1,1",
+            "rpin:x#t=18446744073709551.616",
+            "rpin:x#t=18446744073709552",
+            "rpin:x#t=18446744073709551616",
         ] {
             assert_eq!(
                 parse(input).expect_err(input).kind,
@@ -680,56 +680,57 @@ mod tests {
         for input in [
             "",
             "file:x",
-            "KREF:x",
-            "kref:",
-            "kref://",
-            "kref:///",
-            "kref://#page=1",
-            "kref:x/",
-            "kref:x/#page=1",
-            "kref://x//a",
-            "kref://x/a/",
-            "kref:Upper",
-            "kref:x/../secret",
-            "kref:x#L220-L219",
-            "kref:1",
-            "kref:x@",
-            "kref:x@123456",
-            "kref:x@123456g",
-            "kref:x@0000000@1234567",
-            "kref:x//a",
-            "kref:x/.",
-            "kref:x/%2e%2e",
-            "kref:x/a%2Fb",
-            "kref:x/a%5Cb",
-            "kref:x/CON",
-            "kref:x/con.txt",
-            "kref:x/COM0.txt",
-            "kref:x/LPT9",
-            "kref:x/NUL.txt",
-            "kref:x/a.",
-            "kref:x/a%20",
-            "kref:x/a%00b",
-            "kref:x/a%3Ab",
-            "kref:x/%XX",
-            "kref:x/%C3%28",
-            "kref:x/a b",
-            "kref:x/a+b",
-            "kref:x#page=0",
-            "kref:x#page=-1",
-            "kref:x#L0",
-            "kref:x#L10-L9",
-            "kref:x#L5-6",
-            "kref:x#L5-6x",
-            "kref:x#t=-1",
-            "kref:x#t=1.1234",
-            "kref:x#t=2,2",
-            "kref:x#xywh=1,2,0,4",
-            "kref:x#xywh=1,2,3",
-            "kref:x#annot=",
-            "kref:x#annot=bad/id",
-            "kref:x#",
-            "kref:x#page=1#L2",
+            "kref:x",
+            "RPIN:x",
+            "rpin:",
+            "rpin://",
+            "rpin:///",
+            "rpin://#page=1",
+            "rpin:x/",
+            "rpin:x/#page=1",
+            "rpin://x//a",
+            "rpin://x/a/",
+            "rpin:Upper",
+            "rpin:x/../secret",
+            "rpin:x#L220-L219",
+            "rpin:1",
+            "rpin:x@",
+            "rpin:x@123456",
+            "rpin:x@123456g",
+            "rpin:x@0000000@1234567",
+            "rpin:x//a",
+            "rpin:x/.",
+            "rpin:x/%2e%2e",
+            "rpin:x/a%2Fb",
+            "rpin:x/a%5Cb",
+            "rpin:x/CON",
+            "rpin:x/con.txt",
+            "rpin:x/COM0.txt",
+            "rpin:x/LPT9",
+            "rpin:x/NUL.txt",
+            "rpin:x/a.",
+            "rpin:x/a%20",
+            "rpin:x/a%00b",
+            "rpin:x/a%3Ab",
+            "rpin:x/%XX",
+            "rpin:x/%C3%28",
+            "rpin:x/a b",
+            "rpin:x/a+b",
+            "rpin:x#page=0",
+            "rpin:x#page=-1",
+            "rpin:x#L0",
+            "rpin:x#L10-L9",
+            "rpin:x#L5-6",
+            "rpin:x#L5-6x",
+            "rpin:x#t=-1",
+            "rpin:x#t=1.1234",
+            "rpin:x#t=2,2",
+            "rpin:x#xywh=1,2,0,4",
+            "rpin:x#xywh=1,2,3",
+            "rpin:x#annot=",
+            "rpin:x#annot=bad/id",
+            "rpin:x#",
+            "rpin:x#page=1#L2",
         ] {
             let error = parse(input).expect_err(input);
             assert_eq!(error.kind, ErrorKind::InvalidReference, "{input}");
@@ -739,10 +740,10 @@ mod tests {
     #[test]
     fn unsupported_selectors_have_a_distinct_error() {
         for input in [
-            "kref:x#unknown=1",
-            "kref:x#line=0,4",
-            "kref:x#page=label:5-12",
-            "kref:x#annot=abc123",
+            "rpin:x#unknown=1",
+            "rpin:x#line=0,4",
+            "rpin:x#page=label:5-12",
+            "rpin:x#annot=abc123",
         ] {
             assert_eq!(
                 parse(input).unwrap_err().kind,

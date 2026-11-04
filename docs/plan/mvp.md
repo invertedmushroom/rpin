@@ -1,13 +1,13 @@
 # MVP: a reference that survives a moved folder
 
 - **Status:** Milestones 1 & 2 implemented (Milestones 3 & 4 proposed)
-- **Goal:** A `kref:` link clicked in a Logseq or Obsidian note opens the referenced file fragment. The link still works after the file's storage root moves to another drive.
+- **Goal:** A `rpin:` link clicked in a Logseq or Obsidian note opens the referenced file fragment. The link still works after the file's storage root moves to another drive.
 - **History:** Incorporates the design review from PR #1 (closed, 2026-11-04). This document is the single plan. Accepted decisions move into contracts as code implements them.
 
 ## Milestones
 
 1. **Working reference (Implemented):** parse a reference, resolve a registered PDF, and open the PDF at the referenced page. Verified with a moved storage root.
-2. **Developer integration (Implemented):** VS Code handler (`#Lx` / `#Lx-Ly`), Git revision pinning (`@<revision>`), alias management (`kref alias`, `kref alias retire`), registry listing (`kref root list`, `kref list`), and idempotent capture (`kref capture`).
+2. **Developer integration (Implemented):** VS Code handler (`#Lx` / `#Lx-Ly`), Git revision pinning (`@<revision>`), alias management (`rpin alias`, `rpin alias retire`), registry listing (`rpin root list`, `rpin list`), and idempotent capture (`rpin capture`).
 3. **Engineering media:** photos, video time ranges, image regions, selection sets, and later map features.
 4. **AI and collaboration:** scoped retrieval through an MCP server, AI access rules, shared registries, collaboration tools.
 
@@ -15,17 +15,17 @@ Milestone 1 must be usable on its own before any server, web UI, or MCP interfac
 
 ## Milestone 1 steps (Implemented)
 
-1. **Protocol spike (Done):** verified how Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`) pass `kref:` links to a per-user `HKCU\Software\Classes\kref` handler, documented the `kref://` and empty-path `/` canonicalization in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), and removed the spike handler.
-2. **Reference parser (Done):** normative grammar in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), table-driven tests in `src/reference.rs`, and `kref parse`.
-3. **Manual registry (Done):** `kref root add`, `kref add`, `kref alias`, and `kref resolve` over machine-local SQLite (`src/registry.rs`), returning the versioned JSON result (`schema_version: 1`) documented in [`docs/contracts/resolve-json.md`](../contracts/resolve-json.md).
-4. **PDF opening (Done):** `kref open kref:okuma-svc#page=142` launches `SumatraPDF` with `-page 142 <path>` (`src/opener.rs`), verified across a moved storage root in `tests/milestone1_cli.rs`.
-5. **Protocol installation (Done):** `kref install-protocol` and `kref uninstall-protocol` (`src/protocol.rs`) register the windowless `kref-open` binary (`src/bin/kref-open.rs`).
-6. **Explicit relink (Done):** `kref relink <asset> (<path> | --scan)` (`src/registry.rs`), supporting both explicit path relinking and SHA-256 root scanning with `ambiguous_relocation` detection.
+1. **Protocol spike (Done):** verified how Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`) pass `rpin:` links to a per-user `HKCU\Software\Classes\rpin` handler, documented the `rpin://` and empty-path `/` canonicalization in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), and removed the spike handler.
+2. **Reference parser (Done):** normative grammar in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), table-driven tests in `src/reference.rs`, and `rpin parse`.
+3. **Manual registry (Done):** `rpin root add`, `rpin add`, `rpin alias`, and `rpin resolve` over machine-local SQLite (`src/registry.rs`), returning the versioned JSON result (`schema_version: 1`) documented in [`docs/contracts/resolve-json.md`](../contracts/resolve-json.md).
+4. **PDF opening (Done):** `rpin open rpin:okuma-svc#page=142` launches `SumatraPDF` with `-page 142 <path>` (`src/opener.rs`), verified across a moved storage root in `tests/milestone1_cli.rs`.
+5. **Protocol installation (Done):** `rpin install-protocol` and `rpin uninstall-protocol` (`src/protocol.rs`) register the windowless `rpin-open` binary (`src/bin/rpin-open.rs`).
+6. **Explicit relink (Done):** `rpin relink <asset> (<path> | --scan)` (`src/registry.rs`), supporting both explicit path relinking and SHA-256 root scanning with `ambiguous_relocation` detection.
 
 ## Milestone 2 steps (Implemented)
 
-1. **Registry inspection & idempotent capture (Done):** `kref root list`, `kref list`, and `kref capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown]`, reusing existing file or enclosing folder assets without overwriting existing policy attributes.
-2. **Alias retirement (Done):** `kref alias retire <alias>` permanently marks an alias as retired (`retired = 1`), resolving it with `deprecated_alias: true` and preventing reassignment.
+1. **Registry inspection & idempotent capture (Done):** `rpin root list`, `rpin list`, and `rpin capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown]`, reusing existing file or enclosing folder assets without overwriting existing policy attributes.
+2. **Alias retirement (Done):** `rpin alias retire <alias>` permanently marks an alias as retired (`retired = 1`), resolving it with `deprecated_alias: true` and preventing reassignment.
 3. **VS Code handler & line-range validation (Done):** `src/opener.rs` opens text/code/PLC/CNC files in VS Code (`Code.exe --reuse-window --goto <path>:<start>:1`) and `src/registry.rs` verifies `#Lx-Ly` bounds against the file's line count.
 4. **Git revision pinning (Done):** `@<revision>` expands abbreviated commit prefixes (`7..64` hex chars) strictly against commit objects in the enclosing Git repository, emits the full commit hash in `canonical_reference`, and verifies the working-tree file matches the committed blob.
 

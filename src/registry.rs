@@ -2,7 +2,7 @@
 //!
 //! `Registry` owns asset identity, aliases, root prefix mappings, policy
 //! attributes, lazy SHA-256 verification, Git revision verification, and
-//! resolution of `kref:` references to local filesystem locations. Asset files
+//! resolution of `rpin:` references to local filesystem locations. Asset files
 //! on disk are strictly read-only.
 
 use std::fmt;
@@ -23,12 +23,12 @@ use crate::reference::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KrefError {
+pub struct RpinError {
     pub kind: ErrorKind,
     pub detail: String,
 }
 
-impl KrefError {
+impl RpinError {
     #[must_use]
     pub fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
         Self {
@@ -78,7 +78,7 @@ impl KrefError {
     }
 }
 
-impl From<ParseError> for KrefError {
+impl From<ParseError> for RpinError {
     fn from(error: ParseError) -> Self {
         Self {
             kind: error.kind,
@@ -87,13 +87,13 @@ impl From<ParseError> for KrefError {
     }
 }
 
-impl fmt::Display for KrefError {
+impl fmt::Display for RpinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.kind.name(), self.detail)
     }
 }
 
-impl std::error::Error for KrefError {}
+impl std::error::Error for RpinError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -118,12 +118,12 @@ impl Sensitivity {
     /// # Errors
     ///
     /// Returns `InvalidReference` for unknown sensitivity values.
-    pub fn parse_str(raw: &str) -> Result<Self, KrefError> {
+    pub fn parse_str(raw: &str) -> Result<Self, RpinError> {
         match raw {
             "public" => Ok(Self::Public),
             "internal" => Ok(Self::Internal),
             "confidential" => Ok(Self::Confidential),
-            _ => Err(KrefError::invalid(
+            _ => Err(RpinError::invalid(
                 "sensitivity must be public, internal, or confidential",
             )),
         }
@@ -151,11 +151,11 @@ impl License {
     /// # Errors
     ///
     /// Returns `InvalidReference` for unknown license values.
-    pub fn parse_str(raw: &str) -> Result<Self, KrefError> {
+    pub fn parse_str(raw: &str) -> Result<Self, RpinError> {
         match raw {
             "unrestricted" => Ok(Self::Unrestricted),
             "restricted" => Ok(Self::Restricted),
-            _ => Err(KrefError::invalid(
+            _ => Err(RpinError::invalid(
                 "license must be unrestricted or restricted",
             )),
         }
@@ -195,11 +195,11 @@ impl EntryKind {
         }
     }
 
-    fn from_db(raw: &str) -> Result<Self, KrefError> {
+    fn from_db(raw: &str) -> Result<Self, RpinError> {
         match raw {
             "file" => Ok(Self::File),
             "directory" => Ok(Self::Directory),
-            _ => Err(KrefError::invalid("corrupt entry_kind in registry")),
+            _ => Err(RpinError::invalid("corrupt entry_kind in registry")),
         }
     }
 }
@@ -327,16 +327,16 @@ impl Registry {
     ///
     /// Returns an error if the database directory cannot be created or SQLite
     /// initialization fails.
-    pub fn open(db_path: &Path) -> Result<Self, KrefError> {
+    pub fn open(db_path: &Path) -> Result<Self, RpinError> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|e| {
-                KrefError::invalid(format!("failed to create registry directory: {e}"))
+                RpinError::invalid(format!("failed to create registry directory: {e}"))
             })?;
         }
         let conn = Connection::open(db_path)
-            .map_err(|e| KrefError::invalid(format!("failed to open registry database: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to open registry database: {e}")))?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
@@ -368,18 +368,18 @@ impl Registry {
                  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
              ) STRICT;",
         )
-        .map_err(|e| KrefError::invalid(format!("failed to initialize registry schema: {e}")))?;
+        .map_err(|e| RpinError::invalid(format!("failed to initialize registry schema: {e}")))?;
         Ok(Self { conn })
     }
 
     /// Resolve the default machine-local SQLite registry path, honoring
-    /// `KREF_DB` when set in the environment.
+    /// `RPIN_DB` when set in the environment.
     ///
     /// # Errors
     ///
     /// Returns an error if no user local-data directory can be determined.
-    pub fn default_db_path() -> Result<PathBuf, KrefError> {
-        if let Some(custom) = std::env::var_os("KREF_DB")
+    pub fn default_db_path() -> Result<PathBuf, RpinError> {
+        if let Some(custom) = std::env::var_os("RPIN_DB")
             && !custom.is_empty()
         {
             return Ok(PathBuf::from(custom));
@@ -388,14 +388,14 @@ impl Registry {
             && !local_app_data.is_empty()
         {
             return Ok(PathBuf::from(local_app_data)
-                .join("kref")
+                .join("rpin")
                 .join("registry.sqlite3"));
         }
         if let Some(xdg_data) = std::env::var_os("XDG_DATA_HOME")
             && !xdg_data.is_empty()
         {
             return Ok(PathBuf::from(xdg_data)
-                .join("kref")
+                .join("rpin")
                 .join("registry.sqlite3"));
         }
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
@@ -404,11 +404,11 @@ impl Registry {
             return Ok(PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("kref")
+                .join("rpin")
                 .join("registry.sqlite3"));
         }
-        Err(KrefError::invalid(
-            "unable to determine default registry path; set KREF_DB",
+        Err(RpinError::invalid(
+            "unable to determine default registry path; set RPIN_DB",
         ))
     }
 
@@ -418,22 +418,22 @@ impl Registry {
     ///
     /// Returns `InvalidReference` for an invalid root name, or `MissingFile`
     /// if `path` is not an existing directory.
-    pub fn set_root(&mut self, name: &str, path: &Path) -> Result<PathBuf, KrefError> {
+    pub fn set_root(&mut self, name: &str, path: &Path) -> Result<PathBuf, RpinError> {
         let root_name = parse_alias(name)?;
         let metadata = fs::metadata(path).map_err(|_| {
-            KrefError::missing_file(format!(
+            RpinError::missing_file(format!(
                 "storage root directory not found: {}",
                 path.display()
             ))
         })?;
         if !metadata.is_dir() {
-            return Err(KrefError::invalid(format!(
+            return Err(RpinError::invalid(format!(
                 "storage root path is not a directory: {}",
                 path.display()
             )));
         }
         let canonical = canonicalize_clean(path).map_err(|e| {
-            KrefError::missing_file(format!("failed to canonicalize storage root: {e}"))
+            RpinError::missing_file(format!("failed to canonicalize storage root: {e}"))
         })?;
         let canonical_str = canonical.to_string_lossy().into_owned();
         self.conn
@@ -442,7 +442,7 @@ impl Registry {
                  ON CONFLICT(name) DO UPDATE SET local_path = excluded.local_path",
                 params![root_name, canonical_str],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to save storage root: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to save storage root: {e}")))?;
         Ok(canonical)
     }
 
@@ -451,21 +451,21 @@ impl Registry {
     /// # Errors
     ///
     /// Returns an error if the database query fails.
-    pub fn list_roots(&self) -> Result<Vec<RootSummary>, KrefError> {
+    pub fn list_roots(&self) -> Result<Vec<RootSummary>, RpinError> {
         let mut stmt = self
             .conn
             .prepare("SELECT name, local_path FROM roots ORDER BY name")
-            .map_err(|e| KrefError::invalid(format!("failed to prepare root list query: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to prepare root list query: {e}")))?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|e| KrefError::invalid(format!("failed to query roots: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to query roots: {e}")))?;
 
         let mut roots = Vec::new();
         for row in rows {
             let (root, local_path) =
-                row.map_err(|e| KrefError::invalid(format!("root row error: {e}")))?;
+                row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
             let exists = Path::new(&local_path).is_dir();
             roots.push(RootSummary {
                 root,
@@ -481,16 +481,16 @@ impl Registry {
     /// # Errors
     ///
     /// Returns an error if the database query fails.
-    pub fn list_assets(&self) -> Result<Vec<AssetSummary>, KrefError> {
+    pub fn list_assets(&self) -> Result<Vec<AssetSummary>, RpinError> {
         let mut stmt = self
             .conn
             .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path")
-            .map_err(|e| KrefError::invalid(format!("failed to prepare asset list query: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to prepare asset list query: {e}")))?;
         let ids: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| KrefError::invalid(format!("failed to query asset IDs: {e}")))?
+            .map_err(|e| RpinError::invalid(format!("failed to query asset IDs: {e}")))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| KrefError::invalid(format!("asset row error: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("asset row error: {e}")))?;
 
         let mut summaries = Vec::with_capacity(ids.len());
         for id in ids {
@@ -501,7 +501,7 @@ impl Registry {
                 .or_else(|| retired_aliases.first())
                 .unwrap_or(&record.asset_id);
             summaries.push(AssetSummary {
-                canonical_reference: format!("kref:{preferred}"),
+                canonical_reference: format!("rpin:{preferred}"),
                 asset_id: record.asset_id,
                 aliases,
                 retired_aliases,
@@ -533,23 +533,23 @@ impl Registry {
         &mut self,
         path: &Path,
         options: &AddOptions,
-    ) -> Result<AssetRecord, KrefError> {
+    ) -> Result<AssetRecord, RpinError> {
         let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
         let metadata = fs::metadata(path).map_err(|_| {
-            KrefError::missing_file(format!("asset path does not exist: {}", path.display()))
+            RpinError::missing_file(format!("asset path does not exist: {}", path.display()))
         })?;
         let entry_kind = if metadata.is_file() {
             EntryKind::File
         } else if metadata.is_dir() {
             EntryKind::Directory
         } else {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "asset path must be a regular file or directory",
             ));
         };
 
         let canonical_target = canonicalize_clean(path).map_err(|e| {
-            KrefError::missing_file(format!("failed to canonicalize asset path: {e}"))
+            RpinError::missing_file(format!("failed to canonicalize asset path: {e}"))
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
 
@@ -566,7 +566,7 @@ impl Registry {
         let tx = self
             .conn
             .transaction()
-            .map_err(|e| KrefError::invalid(format!("failed to start transaction: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to start transaction: {e}")))?;
 
         let asset_id = if let Some(existing) = existing_record {
             if let Some(ref alias) = validated_alias {
@@ -585,7 +585,7 @@ impl Registry {
                         existing.asset_id
                     ],
                 )
-                .map_err(|e| KrefError::invalid(format!("failed to update asset policy: {e}")))?;
+                .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
             }
             existing.asset_id
         } else {
@@ -597,18 +597,18 @@ impl Registry {
                         |row| row.get(0),
                     )
                     .optional()
-                    .map_err(|e| KrefError::invalid(format!("failed to check alias: {e}")))?;
+                    .map_err(|e| RpinError::invalid(format!("failed to check alias: {e}")))?;
                 if owner.is_some() {
-                    return Err(KrefError::invalid(
+                    return Err(RpinError::invalid(
                         "alias has already been issued to another asset",
                     ));
                 }
             }
-            let new_id = generate_asset_id().map_err(KrefError::invalid)?;
+            let new_id = generate_asset_id().map_err(RpinError::invalid)?;
             let size_db = size_bytes
                 .map(i64::try_from)
                 .transpose()
-                .map_err(|_| KrefError::invalid("file size exceeds SQLite integer range"))?;
+                .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
             let policy = options.resolved_policy(Policy::default());
             tx.execute(
                 "INSERT INTO assets (
@@ -628,7 +628,7 @@ impl Registry {
                     i32::from(policy.quarantine),
                 ],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to insert asset: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to insert asset: {e}")))?;
 
             if let Some(ref alias) = validated_alias {
                 bind_alias_tx(&tx, &new_id, alias)?;
@@ -637,7 +637,7 @@ impl Registry {
         };
 
         tx.commit()
-            .map_err(|e| KrefError::invalid(format!("failed to commit asset: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to commit asset: {e}")))?;
 
         self.load_asset(&asset_id)
     }
@@ -648,16 +648,16 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns a typed [`KrefError`] if `path` is missing, outside configured
+    /// Returns a typed [`RpinError`] if `path` is missing, outside configured
     /// roots, fails Git revision verification, or has an out-of-bounds line
     /// range.
     pub fn capture_reference(
         &mut self,
         path: &Path,
         options: &CaptureOptions,
-    ) -> Result<Reference, KrefError> {
+    ) -> Result<Reference, RpinError> {
         let outcome = self.capture_outcome(path, options)?;
-        crate::reference::parse(&outcome.canonical_reference).map_err(KrefError::from)
+        crate::reference::parse(&outcome.canonical_reference).map_err(RpinError::from)
     }
 
     /// Issue a human-readable alias for an existing asset.
@@ -669,7 +669,7 @@ impl Registry {
     /// Returns `UnknownAsset` if `asset` is not registered, or
     /// `InvalidReference` if `alias` is invalid or already bound to a different
     /// asset.
-    pub fn add_alias(&mut self, asset: &str, alias: &str) -> Result<String, KrefError> {
+    pub fn add_alias(&mut self, asset: &str, alias: &str) -> Result<String, RpinError> {
         let ident = parse_asset_ident(asset)?;
         let canonical_alias = parse_alias(alias)?;
         let record = self.load_asset(&ident)?;
@@ -677,10 +677,10 @@ impl Registry {
         let tx = self
             .conn
             .transaction()
-            .map_err(|e| KrefError::invalid(format!("failed to start transaction: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to start transaction: {e}")))?;
         bind_alias_tx(&tx, &record.asset_id, &canonical_alias)?;
         tx.commit()
-            .map_err(|e| KrefError::invalid(format!("failed to commit alias: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to commit alias: {e}")))?;
         Ok(canonical_alias)
     }
 
@@ -691,7 +691,7 @@ impl Registry {
     ///
     /// Returns `InvalidReference` if `alias` is not a valid alias syntax, or
     /// `UnknownAsset` if `alias` has not been issued.
-    pub fn retire_alias(&mut self, alias: &str) -> Result<String, KrefError> {
+    pub fn retire_alias(&mut self, alias: &str) -> Result<String, RpinError> {
         let canonical_alias = parse_alias(alias)?;
         let changed = self
             .conn
@@ -699,9 +699,9 @@ impl Registry {
                 "UPDATE aliases SET retired = 1 WHERE alias = ?1",
                 params![canonical_alias],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to retire alias: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to retire alias: {e}")))?;
         if changed == 0 {
-            return Err(KrefError::unknown_asset(format!(
+            return Err(RpinError::unknown_asset(format!(
                 "unknown alias '{canonical_alias}'"
             )));
         }
@@ -718,10 +718,10 @@ impl Registry {
     /// Returns `UnknownAsset`, `MissingFile`, `UnmappedRoot`, or
     /// `InvalidReference` when the relink target is invalid or its content hash
     /// mismatches.
-    pub fn relink(&mut self, asset: &str, new_path: &Path) -> Result<AssetRecord, KrefError> {
+    pub fn relink(&mut self, asset: &str, new_path: &Path) -> Result<AssetRecord, RpinError> {
         let record = self.load_asset(asset)?;
         let metadata = fs::metadata(new_path).map_err(|_| {
-            KrefError::missing_file(format!(
+            RpinError::missing_file(format!(
                 "relink target does not exist: {}",
                 new_path.display()
             ))
@@ -731,18 +731,18 @@ impl Registry {
         } else if metadata.is_dir() {
             EntryKind::Directory
         } else {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "relink target must be a regular file or directory",
             ));
         };
         if new_kind != record.entry_kind {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "cannot relink a file asset to a directory or vice versa",
             ));
         }
 
         let canonical_target = canonicalize_clean(new_path).map_err(|e| {
-            KrefError::missing_file(format!("failed to canonicalize relink target: {e}"))
+            RpinError::missing_file(format!("failed to canonicalize relink target: {e}"))
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
 
@@ -751,7 +751,7 @@ impl Registry {
             if let Some(ref expected_sha) = record.sha256
                 && *expected_sha != computed_sha
             {
-                return Err(KrefError::invalid(
+                return Err(RpinError::invalid(
                     "relink target content SHA-256 does not match recorded asset hash",
                 ));
             }
@@ -767,7 +767,7 @@ impl Registry {
         let size_db = size_bytes
             .map(i64::try_from)
             .transpose()
-            .map_err(|_| KrefError::invalid("file size exceeds SQLite integer range"))?;
+            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
 
         self.conn
             .execute(
@@ -783,7 +783,7 @@ impl Registry {
                     record.asset_id
                 ],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to update asset location: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to update asset location: {e}")))?;
 
         self.load_asset(&record.asset_id)
     }
@@ -796,20 +796,20 @@ impl Registry {
     /// Returns `AmbiguousRelocation` (23) if multiple files in the root match
     /// the asset's SHA-256, `MissingFile` (22) if none match, or
     /// `InvalidReference` (10) if the asset has no recorded SHA-256 yet.
-    pub fn relink_scan(&mut self, asset: &str) -> Result<AssetRecord, KrefError> {
+    pub fn relink_scan(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
         let record = self.load_asset(asset)?;
         if record.entry_kind != EntryKind::File {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "hash-based relink scan is only supported for file assets",
             ));
         }
         let Some(ref expected_sha) = record.sha256 else {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "asset has no recorded SHA-256; use explicit path relink",
             ));
         };
         let Some(expected_size) = record.size_bytes else {
-            return Err(KrefError::invalid("asset has no recorded size_bytes"));
+            return Err(RpinError::invalid("asset has no recorded size_bytes"));
         };
 
         let canonical_root = self.resolve_root_dir(&record.root_name)?;
@@ -823,7 +823,7 @@ impl Registry {
         )?;
 
         match matches.as_slice() {
-            [] => Err(KrefError::missing_file(format!(
+            [] => Err(RpinError::missing_file(format!(
                 "no file matching SHA-256 found in storage root '{}'",
                 record.root_name
             ))),
@@ -834,11 +834,11 @@ impl Registry {
                         params![relative_path, mtime_ns, record.asset_id],
                     )
                     .map_err(|e| {
-                        KrefError::invalid(format!("failed to update relinked path: {e}"))
+                        RpinError::invalid(format!("failed to update relinked path: {e}"))
                     })?;
                 self.load_asset(&record.asset_id)
             }
-            _ => Err(KrefError::ambiguous_relocation(format!(
+            _ => Err(RpinError::ambiguous_relocation(format!(
                 "found {} identical copies in storage root '{}'; location unchanged",
                 matches.len(),
                 record.root_name
@@ -853,7 +853,7 @@ impl Registry {
     ///
     /// Returns `UnknownAsset` (20), `UnmappedRoot` (21), `MissingFile` (22), or
     /// `InvalidReference` (10).
-    pub fn resolve(&mut self, reference: &Reference) -> Result<Resolution, KrefError> {
+    pub fn resolve(&mut self, reference: &Reference) -> Result<Resolution, RpinError> {
         let record = self.load_asset(&reference.asset)?;
         let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
         let deprecated_alias = retired_aliases.iter().any(|a| a == &reference.asset);
@@ -892,27 +892,27 @@ impl Registry {
         deprecated_alias: bool,
         canonical_root: &Path,
         asset_base: &Path,
-    ) -> Result<Resolution, KrefError> {
+    ) -> Result<Resolution, RpinError> {
         if !reference.members.is_empty() {
-            return Err(KrefError::invalid(
+            return Err(RpinError::invalid(
                 "file asset cannot be addressed with folder member segments",
             ));
         }
         let metadata = fs::metadata(asset_base).map_err(|_| {
-            KrefError::missing_file(format!(
+            RpinError::missing_file(format!(
                 "asset file is missing at {}/{}",
                 record.root_name, record.relative_path
             ))
         })?;
         if !metadata.is_file() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "expected regular file at asset path",
             ));
         }
         let canonical_file = canonicalize_clean(asset_base)
-            .map_err(|_| KrefError::missing_file("failed to canonicalize resolved file path"))?;
+            .map_err(|_| RpinError::missing_file("failed to canonicalize resolved file path"))?;
         if relative_components_within(&canonical_file, canonical_root).is_none() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "resolved asset escapes its storage root",
             ));
         }
@@ -927,20 +927,20 @@ impl Registry {
             let (sha, size) = compute_file_sha256(&canonical_file)?;
             if let Some(ref expected_sha) = record.sha256 {
                 if *expected_sha != sha {
-                    return Err(KrefError::missing_file(
+                    return Err(RpinError::missing_file(
                         "file at registered path does not match recorded SHA-256",
                     ));
                 }
             } else {
                 let size_db = i64::try_from(size)
-                    .map_err(|_| KrefError::invalid("file size exceeds SQLite integer range"))?;
+                    .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
                 self.conn
                     .execute(
                         "UPDATE assets SET sha256 = ?1, size_bytes = ?2 WHERE asset_id = ?3",
                         params![sha, size_db, record.asset_id],
                     )
                     .map_err(|e| {
-                        KrefError::invalid(format!("failed to store lazy SHA-256: {e}"))
+                        RpinError::invalid(format!("failed to store lazy SHA-256: {e}"))
                     })?;
             }
             (sha, size, None)
@@ -990,22 +990,22 @@ impl Registry {
         deprecated_alias: bool,
         canonical_root: &Path,
         asset_base: &Path,
-    ) -> Result<Resolution, KrefError> {
+    ) -> Result<Resolution, RpinError> {
         let dir_meta = fs::metadata(asset_base).map_err(|_| {
-            KrefError::missing_file(format!(
+            RpinError::missing_file(format!(
                 "folder asset is missing at {}/{}",
                 record.root_name, record.relative_path
             ))
         })?;
         if !dir_meta.is_dir() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "expected directory at folder asset path",
             ));
         }
         let canonical_asset_dir = canonicalize_clean(asset_base)
-            .map_err(|_| KrefError::missing_file("failed to canonicalize folder asset path"))?;
+            .map_err(|_| RpinError::missing_file("failed to canonicalize folder asset path"))?;
         if relative_components_within(&canonical_asset_dir, canonical_root).is_none() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "folder asset escapes its storage root",
             ));
         }
@@ -1020,7 +1020,7 @@ impl Registry {
         };
 
         let target_meta = fs::metadata(&current_path)
-            .map_err(|_| KrefError::missing_file("resolved member target does not exist"))?;
+            .map_err(|_| RpinError::missing_file("resolved member target does not exist"))?;
         let (entry_kind, verification, resolved_revision) = if target_meta.is_file() {
             let (sha256, size_bytes, rev) = if let Some(ref rev_prefix) = reference.revision {
                 let (full_commit, blob_sha, blob_size) =
@@ -1045,12 +1045,12 @@ impl Registry {
             )
         } else {
             if reference.revision.is_some() {
-                return Err(KrefError::invalid(
+                return Err(RpinError::invalid(
                     "git revision pinning requires a file target, not a directory",
                 ));
             }
             if matches!(reference.fragment, Some(Fragment::Lines { .. })) {
-                return Err(KrefError::invalid(
+                return Err(RpinError::invalid(
                     "line range fragment requires a file target, not a directory",
                 ));
             }
@@ -1098,7 +1098,7 @@ impl Registry {
     /// # Errors
     ///
     /// Returns `UnknownAsset` if no matching asset exists in the registry.
-    pub fn load_asset(&self, asset_or_alias: &str) -> Result<AssetRecord, KrefError> {
+    pub fn load_asset(&self, asset_or_alias: &str) -> Result<AssetRecord, RpinError> {
         let ident = parse_asset_ident(asset_or_alias)?;
         let asset_id = if is_asset_id(&ident) {
             ident
@@ -1110,9 +1110,9 @@ impl Registry {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()
-                .map_err(|e| KrefError::invalid(format!("failed to query alias: {e}")))?
+                .map_err(|e| RpinError::invalid(format!("failed to query alias: {e}")))?
                 .ok_or_else(|| {
-                    KrefError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
+                    RpinError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
                 })?
         };
 
@@ -1145,8 +1145,8 @@ impl Registry {
                 },
             )
             .optional()
-            .map_err(|e| KrefError::invalid(format!("failed to query asset: {e}")))?
-            .ok_or_else(|| KrefError::unknown_asset(format!("unknown asset ID '{asset_id}'")))
+            .map_err(|e| RpinError::invalid(format!("failed to query asset: {e}")))?
+            .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))
             .and_then(
                 |(
                     id,
@@ -1163,7 +1163,7 @@ impl Registry {
                     let size_bytes = size_db
                         .map(u64::try_from)
                         .transpose()
-                        .map_err(|_| KrefError::invalid("negative size_bytes in registry"))?;
+                        .map_err(|_| RpinError::invalid("negative size_bytes in registry"))?;
                     Ok(AssetRecord {
                         asset_id: id,
                         entry_kind: EntryKind::from_db(&kind_raw)?,
@@ -1186,7 +1186,7 @@ impl Registry {
         &self,
         root_name: &str,
         relative_path: &str,
-    ) -> Result<Option<String>, KrefError> {
+    ) -> Result<Option<String>, RpinError> {
         self.conn
             .query_row(
                 "SELECT asset_id FROM assets WHERE root_name = ?1 AND relative_path = ?2",
@@ -1194,14 +1194,14 @@ impl Registry {
                 |row| row.get::<_, String>(0),
             )
             .optional()
-            .map_err(|e| KrefError::invalid(format!("failed to query existing asset: {e}")))
+            .map_err(|e| RpinError::invalid(format!("failed to query existing asset: {e}")))
     }
 
     pub(crate) fn find_enclosing_directory_asset(
         &self,
         root_name: &str,
         relative_path: &str,
-    ) -> Result<Option<(String, Vec<String>)>, KrefError> {
+    ) -> Result<Option<(String, Vec<String>)>, RpinError> {
         let mut stmt = self
             .conn
             .prepare(
@@ -1210,16 +1210,16 @@ impl Registry {
                  WHERE root_name = ?1 AND entry_kind = 'directory'
                  ORDER BY length(relative_path) DESC",
             )
-            .map_err(|e| KrefError::invalid(format!("failed to query directory assets: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to query directory assets: {e}")))?;
         let rows = stmt
             .query_map(params![root_name], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|e| KrefError::invalid(format!("failed to iterate directory assets: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to iterate directory assets: {e}")))?;
 
         for row in rows {
             let (asset_id, dir_rel) =
-                row.map_err(|e| KrefError::invalid(format!("directory row error: {e}")))?;
+                row.map_err(|e| RpinError::invalid(format!("directory row error: {e}")))?;
             let prefix = format!("{dir_rel}/");
             if let Some(remainder) = relative_path.strip_prefix(&prefix)
                 && !remainder.is_empty()
@@ -1236,21 +1236,21 @@ impl Registry {
     pub(crate) fn list_aliases_split(
         &self,
         asset_id: &str,
-    ) -> Result<(Vec<String>, Vec<String>), KrefError> {
+    ) -> Result<(Vec<String>, Vec<String>), RpinError> {
         let mut stmt = self
             .conn
             .prepare("SELECT alias, retired FROM aliases WHERE asset_id = ?1 ORDER BY alias")
-            .map_err(|e| KrefError::invalid(format!("failed to prepare alias query: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to prepare alias query: {e}")))?;
         let rows = stmt
             .query_map(params![asset_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
             })
-            .map_err(|e| KrefError::invalid(format!("failed to query aliases: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to query aliases: {e}")))?;
         let mut active = Vec::new();
         let mut retired = Vec::new();
         for row in rows {
             let (alias, is_retired) =
-                row.map_err(|e| KrefError::invalid(format!("alias row error: {e}")))?;
+                row.map_err(|e| RpinError::invalid(format!("alias row error: {e}")))?;
             if is_retired {
                 retired.push(alias);
             } else {
@@ -1260,7 +1260,7 @@ impl Registry {
         Ok((active, retired))
     }
 
-    pub(crate) fn resolve_root_dir(&self, root_name: &str) -> Result<PathBuf, KrefError> {
+    pub(crate) fn resolve_root_dir(&self, root_name: &str) -> Result<PathBuf, RpinError> {
         let local_path: String = self
             .conn
             .query_row(
@@ -1269,24 +1269,24 @@ impl Registry {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| KrefError::invalid(format!("failed to query root '{root_name}': {e}")))?
+            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?
             .ok_or_else(|| {
-                KrefError::unmapped_root(format!("storage root '{root_name}' is not mapped"))
+                RpinError::unmapped_root(format!("storage root '{root_name}' is not mapped"))
             })?;
 
         let path = PathBuf::from(&local_path);
         let meta = fs::metadata(&path).map_err(|_| {
-            KrefError::unmapped_root(format!(
+            RpinError::unmapped_root(format!(
                 "storage root '{root_name}' directory does not exist at {local_path}"
             ))
         })?;
         if !meta.is_dir() {
-            return Err(KrefError::unmapped_root(format!(
+            return Err(RpinError::unmapped_root(format!(
                 "storage root '{root_name}' is not a directory at {local_path}"
             )));
         }
         canonicalize_clean(&path).map_err(|_| {
-            KrefError::unmapped_root(format!(
+            RpinError::unmapped_root(format!(
                 "failed to canonicalize storage root '{root_name}' at {local_path}"
             ))
         })
@@ -1295,27 +1295,27 @@ impl Registry {
     pub(crate) fn map_path_to_root(
         &self,
         canonical_target: &Path,
-    ) -> Result<(String, String), KrefError> {
+    ) -> Result<(String, String), RpinError> {
         let mut stmt = self
             .conn
             .prepare("SELECT name, local_path FROM roots ORDER BY name")
-            .map_err(|e| KrefError::invalid(format!("failed to query roots: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to query roots: {e}")))?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|e| KrefError::invalid(format!("failed to read roots: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to read roots: {e}")))?;
 
         let mut best_match: Option<(usize, String, String)> = None;
         for row in rows {
             let (name, local_path) =
-                row.map_err(|e| KrefError::invalid(format!("root row error: {e}")))?;
+                row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
             let root_path = PathBuf::from(&local_path);
             let canonical_root = canonicalize_clean(&root_path).unwrap_or(root_path);
             let root_depth = canonical_root.components().count();
             if let Some(rel_parts) = relative_components_within(canonical_target, &canonical_root) {
                 if rel_parts.is_empty() {
-                    return Err(KrefError::invalid(
+                    return Err(RpinError::invalid(
                         "cannot register a storage root directory itself as an asset",
                     ));
                 }
@@ -1330,7 +1330,7 @@ impl Registry {
         }
 
         best_match.map(|(_, name, rel)| (name, rel)).ok_or_else(|| {
-            KrefError::unmapped_root(format!(
+            RpinError::unmapped_root(format!(
                 "path '{}' is not inside any registered storage root",
                 canonical_target.display()
             ))
@@ -1342,7 +1342,7 @@ fn bind_alias_tx(
     tx: &rusqlite::Transaction<'_>,
     asset_id: &str,
     alias: &str,
-) -> Result<(), KrefError> {
+) -> Result<(), RpinError> {
     let existing: Option<(String, i32)> = tx
         .query_row(
             "SELECT asset_id, retired FROM aliases WHERE alias = ?1",
@@ -1350,11 +1350,11 @@ fn bind_alias_tx(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(|e| KrefError::invalid(format!("failed to query alias '{alias}': {e}")))?;
+        .map_err(|e| RpinError::invalid(format!("failed to query alias '{alias}': {e}")))?;
 
     match existing {
         Some((owner_id, 0)) if owner_id == asset_id => Ok(()),
-        Some(_) => Err(KrefError::invalid(format!(
+        Some(_) => Err(RpinError::invalid(format!(
             "alias '{alias}' has already been issued and cannot be reassigned"
         ))),
         None => {
@@ -1362,7 +1362,7 @@ fn bind_alias_tx(
                 "INSERT INTO aliases (alias, asset_id, retired) VALUES (?1, ?2, 0)",
                 params![alias, asset_id],
             )
-            .map_err(|e| KrefError::invalid(format!("failed to insert alias '{alias}': {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to insert alias '{alias}': {e}")))?;
             Ok(())
         }
     }
@@ -1426,12 +1426,12 @@ pub(crate) fn join_relative(root: &Path, relative_path: &str) -> PathBuf {
     full
 }
 
-fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, KrefError> {
+fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, RpinError> {
     let requested_nfc: String = requested.nfc().collect();
     let requested_lower = requested_nfc.to_lowercase();
 
     let entries = fs::read_dir(dir).map_err(|_| {
-        KrefError::missing_file(format!("cannot read directory '{}'", dir.display()))
+        RpinError::missing_file(format!("cannot read directory '{}'", dir.display()))
     })?;
 
     let mut exact_match: Option<String> = None;
@@ -1439,7 +1439,7 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, KrefError>
 
     for entry_res in entries {
         let entry =
-            entry_res.map_err(|_| KrefError::missing_file("error reading directory entry"))?;
+            entry_res.map_err(|_| RpinError::missing_file("error reading directory entry"))?;
         let Some(name_str) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
@@ -1458,10 +1458,10 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, KrefError>
     }
     match folded_matches.as_slice() {
         [single] => Ok(single.clone()),
-        [] => Err(KrefError::missing_file(format!(
+        [] => Err(RpinError::missing_file(format!(
             "member '{requested}' not found"
         ))),
-        _ => Err(KrefError::missing_file(format!(
+        _ => Err(RpinError::missing_file(format!(
             "ambiguous case-insensitive member match for '{requested}'"
         ))),
     }
@@ -1479,16 +1479,16 @@ fn compute_bytes_sha256(bytes: &[u8]) -> String {
     hex
 }
 
-pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), KrefError> {
+pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), RpinError> {
     let mut file = File::open(path).map_err(|_| {
-        KrefError::missing_file(format!("unable to open file '{}'", path.display()))
+        RpinError::missing_file(format!("unable to open file '{}'", path.display()))
     })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     let mut total_bytes: u64 = 0;
     loop {
         let count = file.read(&mut buffer).map_err(|e| {
-            KrefError::missing_file(format!("error reading '{}': {e}", path.display()))
+            RpinError::missing_file(format!("error reading '{}': {e}", path.display()))
         })?;
         if count == 0 {
             break;
@@ -1508,7 +1508,7 @@ pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), KrefErro
 fn resolve_member_chain(
     canonical_asset_dir: &Path,
     members: &[String],
-) -> Result<(PathBuf, Vec<String>), KrefError> {
+) -> Result<(PathBuf, Vec<String>), RpinError> {
     let mut current_path = canonical_asset_dir.to_path_buf();
     let mut resolved_members = Vec::with_capacity(members.len());
     for (index, segment) in members.iter().enumerate() {
@@ -1516,15 +1516,15 @@ fn resolve_member_chain(
         validate_member(&matched_name)?;
         let next_path = current_path.join(&matched_name);
         let canonical_next = canonicalize_clean(&next_path).map_err(|_| {
-            KrefError::missing_file(format!("member '{segment}' cannot be resolved"))
+            RpinError::missing_file(format!("member '{segment}' cannot be resolved"))
         })?;
         if relative_components_within(&canonical_next, canonical_asset_dir).is_none() {
-            return Err(KrefError::missing_file(
+            return Err(RpinError::missing_file(
                 "member path escapes folder asset boundary",
             ));
         }
         if index + 1 < members.len() && !canonical_next.is_dir() {
-            return Err(KrefError::missing_file(format!(
+            return Err(RpinError::missing_file(format!(
                 "intermediate member '{matched_name}' is not a directory"
             )));
         }
@@ -1534,17 +1534,17 @@ fn resolve_member_chain(
     Ok((current_path, resolved_members))
 }
 
-pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), KrefError> {
+pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), RpinError> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     {
-        return Err(KrefError::unsupported(
+        return Err(RpinError::unsupported(
             "PDF assets only support #page=N fragments",
         ));
     }
     let mut file = File::open(path).map_err(|_| {
-        KrefError::missing_file(format!("unable to open file '{}'", path.display()))
+        RpinError::missing_file(format!("unable to open file '{}'", path.display()))
     })?;
     let mut buffer = [0u8; 8192];
     let mut total_bytes: u64 = 0;
@@ -1552,7 +1552,7 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
     let mut last_byte: u8 = b'\n';
     loop {
         let count = file.read(&mut buffer).map_err(|e| {
-            KrefError::missing_file(format!("error reading '{}': {e}", path.display()))
+            RpinError::missing_file(format!("error reading '{}': {e}", path.display()))
         })?;
         if count == 0 {
             break;
@@ -1573,7 +1573,7 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
         newlines + 1
     };
     if u64::from(end) > line_count {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "line range L{start}-L{end} exceeds file length ({line_count} lines)"
         )));
     }
@@ -1583,18 +1583,18 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
 fn locate_enclosing_git_repo(
     canonical_root: &Path,
     target_file: &Path,
-) -> Result<(PathBuf, String), KrefError> {
+) -> Result<(PathBuf, String), RpinError> {
     let parent_dir = target_file
         .parent()
-        .ok_or_else(|| KrefError::missing_file("target file has no parent directory"))?;
+        .ok_or_else(|| RpinError::missing_file("target file has no parent directory"))?;
     let toplevel_out = Command::new("git")
         .arg("-C")
         .arg(parent_dir)
         .args(["rev-parse", "--show-toplevel"])
         .output()
-        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
     if !toplevel_out.status.success() {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "file '{}' is not inside a git repository",
             target_file.display()
         )));
@@ -1603,17 +1603,17 @@ fn locate_enclosing_git_repo(
         .trim()
         .to_owned();
     let canonical_repo = canonicalize_clean(Path::new(&toplevel_str)).map_err(|e| {
-        KrefError::missing_file(format!("failed to canonicalize git repository root: {e}"))
+        RpinError::missing_file(format!("failed to canonicalize git repository root: {e}"))
     })?;
     if relative_components_within(&canonical_repo, canonical_root).is_none() {
-        return Err(KrefError::missing_file(
+        return Err(RpinError::missing_file(
             "enclosing git repository is outside the asset's storage root",
         ));
     }
     let repo_rel_parts = relative_components_within(target_file, &canonical_repo)
-        .ok_or_else(|| KrefError::missing_file("target file escapes its git repository root"))?;
+        .ok_or_else(|| RpinError::missing_file("target file escapes its git repository root"))?;
     if repo_rel_parts.is_empty() {
-        return Err(KrefError::invalid(
+        return Err(RpinError::invalid(
             "git target cannot be the repository root",
         ));
     }
@@ -1623,16 +1623,16 @@ fn locate_enclosing_git_repo(
 pub(crate) fn resolve_git_head(
     canonical_root: &Path,
     target_file: &Path,
-) -> Result<String, KrefError> {
+) -> Result<String, RpinError> {
     let (canonical_repo, _) = locate_enclosing_git_repo(canonical_root, target_file)?;
     let output = Command::new("git")
         .arg("-C")
         .arg(&canonical_repo)
         .args(["rev-parse", "--verify", "HEAD^{commit}"])
         .output()
-        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
     if !output.status.success() {
-        return Err(KrefError::missing_file("git repository has no HEAD commit"));
+        return Err(RpinError::missing_file("git repository has no HEAD commit"));
     }
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim()
@@ -1644,12 +1644,12 @@ pub(crate) fn verify_git_revision(
     target_file: &Path,
     rev_prefix: &str,
     _require_hex_prefix: bool,
-) -> Result<(String, String, u64), KrefError> {
+) -> Result<(String, String, u64), RpinError> {
     let normalized_prefix = rev_prefix.to_ascii_lowercase();
     if !(7..=64).contains(&normalized_prefix.len())
         || !normalized_prefix.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Err(KrefError::invalid(
+        return Err(RpinError::invalid(
             "git revision must be 7 to 64 hexadecimal characters",
         ));
     }
@@ -1663,9 +1663,9 @@ pub(crate) fn verify_git_revision(
         .arg(&canonical_repo)
         .args(["rev-parse", &disambig_arg])
         .output()
-        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
     if !disambig_out.status.success() {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "git revision '{normalized_prefix}' could not be queried"
         )));
     }
@@ -1687,7 +1687,7 @@ pub(crate) fn verify_git_revision(
             .arg(&canonical_repo)
             .args(["cat-file", "-t", &oid])
             .output()
-            .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+            .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
         if type_out.status.success() && String::from_utf8_lossy(&type_out.stdout).trim() == "commit"
         {
             matching_commits.push(oid);
@@ -1696,13 +1696,13 @@ pub(crate) fn verify_git_revision(
 
     let full_commit = match matching_commits.as_slice() {
         [] => {
-            return Err(KrefError::missing_file(format!(
+            return Err(RpinError::missing_file(format!(
                 "git commit '{normalized_prefix}' not found in repository"
             )));
         }
         [single] => single.clone(),
         _ => {
-            return Err(KrefError::invalid(format!(
+            return Err(RpinError::invalid(format!(
                 "ambiguous git revision prefix '{normalized_prefix}' ({} matching commits)",
                 matching_commits.len()
             )));
@@ -1715,9 +1715,9 @@ pub(crate) fn verify_git_revision(
         .arg(&canonical_repo)
         .args(["cat-file", "-t", &object_spec])
         .output()
-        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
     if !type_out.status.success() || String::from_utf8_lossy(&type_out.stdout).trim() != "blob" {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "'{repo_rel_path}' does not exist as a file in git commit {full_commit}"
         )));
     }
@@ -1727,9 +1727,9 @@ pub(crate) fn verify_git_revision(
         .arg(&canonical_repo)
         .args(["cat-file", "blob", &object_spec])
         .output()
-        .map_err(|e| KrefError::handler_unavailable(format!("failed to invoke git: {e}")))?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))?;
     if !blob_out.status.success() {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "failed to read git blob '{object_spec}'"
         )));
     }
@@ -1739,7 +1739,7 @@ pub(crate) fn verify_git_revision(
 
     let (disk_sha, disk_size) = compute_file_sha256(target_file)?;
     if disk_sha != blob_sha || disk_size != blob_size {
-        return Err(KrefError::missing_file(format!(
+        return Err(RpinError::missing_file(format!(
             "working tree file '{repo_rel_path}' does not match pinned git commit {full_commit}"
         )));
     }
@@ -1759,9 +1759,9 @@ pub(crate) fn scan_directory_for_hash(
     expected_size: u64,
     expected_sha: &str,
     matches: &mut Vec<(String, Option<i64>)>,
-) -> Result<(), KrefError> {
+) -> Result<(), RpinError> {
     let entries = fs::read_dir(current_dir).map_err(|e| {
-        KrefError::missing_file(format!(
+        RpinError::missing_file(format!(
             "failed to scan directory '{}': {e}",
             current_dir.display()
         ))

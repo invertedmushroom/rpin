@@ -1,7 +1,7 @@
 # Reference syntax contract v1
 
 - **Status:** Implemented for parsing and canonical formatting in `src/reference.rs`.
-- **Scope:** `kref parse` validates syntax only; it never accesses a registry, filesystem, or opening handler.
+- **Scope:** `rpin parse` validates syntax only; it never accesses a registry, filesystem, or opening handler.
 - **Compatibility:** Verified against Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`) via the Milestone 1 protocol spike.
 
 ## Grammar
@@ -9,18 +9,18 @@
 Canonical output form:
 
 ```text
-kref:<asset>[@<revision>][/<member>...][#<fragment>]
+rpin:<asset>[@<revision>][/<member>...][#<fragment>]
 ```
 
 Accepted input forms:
 
 ```text
-kref:<asset>[@<revision>][/<member>...][#<fragment>]
-kref://<asset>[@<revision>][/][#<fragment>]
-kref://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
+rpin:<asset>[@<revision>][/<member>...][#<fragment>]
+rpin://<asset>[@<revision>][/][#<fragment>]
+rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 ```
 
-- Scheme: canonical output is always the opaque URI `kref:` (lowercase). Input also accepts `kref://` because Logseq's `mldoc` parser (`string_of_url`) rewrites `[label](kref:okuma-svc#page=142)` to `kref://okuma-svc#page=142`, and Windows `ShellExecute` (`UrlCanonicalizeW`) canonicalizes an authority URI with an empty path to `kref://okuma-svc/#page=142` (or `kref://okuma-svc/`). When `kref://` is present and no member segments follow, a single empty root slash before `#` or end-of-string is stripped during parsing. In opaque `kref:` URIs, trailing or empty slashes (`kref:x/`, `kref:x/#page=1`) remain invalid.
+- Scheme: canonical output is always the opaque URI `rpin:` (lowercase). Input also accepts `rpin://` because Logseq's `mldoc` parser (`string_of_url`) rewrites `[label](rpin:okuma-svc#page=142)` to `rpin://okuma-svc#page=142`, and Windows `ShellExecute` (`UrlCanonicalizeW`) canonicalizes an authority URI with an empty path to `rpin://okuma-svc/#page=142` (or `rpin://okuma-svc/`). When `rpin://` is present and no member segments follow, a single empty root slash before `#` or end-of-string is stripped during parsing. In opaque `rpin:` URIs, trailing or empty slashes (`rpin:x/`, `rpin:x/#page=1`) remain invalid.
 - Asset alias: 1–64 ASCII characters, `[a-z][a-z0-9_-]{0,63}`. Once assigned in the registry, an alias is immutable and never reassigned to a different asset.
 - Asset ID: exactly 26 Crockford Base32 characters encoding 128 bits. First symbol is `0`–`7`; remaining symbols are from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. Input may be lowercase; output is uppercase. An asset ID is not a content hash.
 - Revision: `@` followed by 7–64 ASCII hexadecimal characters, canonicalized to lowercase. Full immutable Git commit IDs should be emitted by capture/resolution; the parser cannot establish whether a short revision is unambiguous.
@@ -58,9 +58,9 @@ Names that cannot be represented this way should be registered as standalone ass
 
 ## Canonicalization and error codes
 
-`kref parse <ref>` prints a single canonical opaque URI (`kref:...`) to stdout and exits 0. It normalizes `kref://` authority forms, ID/revision case, percent-hex case, numeric zeros, and timestamps.
+`rpin parse <ref>` prints a single canonical opaque URI (`rpin:...`) to stdout and exits 0. It normalizes `rpin://` authority forms, ID/revision case, percent-hex case, numeric zeros, and timestamps.
 
-On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `relink`, `open`, and protocol registration commands, `kref` prints `<kind>: <detail>` to stderr and returns a stable exit code:
+On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `relink`, `open`, and protocol registration commands, `rpin` prints `<kind>: <detail>` to stderr and returns a stable exit code:
 
 | Kind | Exit code | Stage | Meaning |
 | --- | --- | --- | --- |
@@ -78,19 +78,19 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 Canonical references:
 
 ```text
-kref:okuma-svc#page=142
-kref:machine-17-ladder@3f2a1c7#L220-L246
-kref:repair-2026-10-photos/038.jpg
-kref:training-video#t=125,175
-kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200
+rpin:okuma-svc#page=142
+rpin:machine-17-ladder@3f2a1c7#L220-L246
+rpin:repair-2026-10-photos/038.jpg
+rpin:training-video#t=125,175
+rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200
 ```
 
 Accepted non-canonical inputs that normalize to the examples above:
 
 ```text
-kref://okuma-svc#page=142
-kref://okuma-svc/#page=142
-kref://repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200
+rpin://okuma-svc#page=142
+rpin://okuma-svc/#page=142
+rpin://repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200
 ```
 
-Invalid examples include `kref://`, `kref:x/`, `kref:x/#page=1`, `kref:x/../secret`, `kref:x/a%2Fb`, `kref:x/CON.txt`, `kref:x#page=0`, and `kref:x#L220-L219`.
+Invalid examples include `rpin://`, `rpin:x/`, `rpin:x/#page=1`, `rpin:x/../secret`, `rpin:x/a%2Fb`, `rpin:x/CON.txt`, `rpin:x#page=0`, and `rpin:x#L220-L219`.
