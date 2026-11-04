@@ -30,7 +30,7 @@ Milestones `P0`, `P1`, and `P2` (along with the original Milestones 1 & 2) are i
 - `rpin repair [--dry-run] [<asset>]` — scan online roots for SHA-256 relocation candidates, listing ambiguous candidates or applying unique relocations.
 - `rpin revalidate <asset>` — explicitly accept a new SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
 - `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
-- `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection and legacy `kref-open` cleanup).
+- `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
 - `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer context-menu verbs (`Copy Reference`, `Copy Markdown Link`, `Copy Folder Reference`, and `Copy PDF Page Reference...`).
 - [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) — VS Code extension providing `Rootpin: Copy Reference to Selection` and `Rootpin: Copy Git-Pinned Reference to Selection`.
 

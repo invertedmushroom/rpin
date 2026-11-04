@@ -49,8 +49,8 @@
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits`.
 - **Scope (`@MODULE`):** `src/protocol.rs`
   - **Invariant (`!INVARIANT`):** `install-protocol`, `uninstall-protocol`, `install-context-menu`, and `uninstall-context-menu` never overwrite or remove a Windows registry key whose existing `command` belongs to another application.
-  - **Enforcement Location:** `protocol::verify_command_ownership()` and `protocol::cleanup_legacy_kref_protocol()`.
-  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler_and_cleanup_legacy_kref`.
+  - **Enforcement Location:** `protocol::verify_command_ownership()`.
+  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler`.
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

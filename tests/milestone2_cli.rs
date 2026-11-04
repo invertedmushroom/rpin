@@ -15,7 +15,7 @@ struct TestEnv {
 impl TestEnv {
     fn new() -> Self {
         let temp = TempDir::new().expect("create temp dir");
-        let db_path = temp.path().join("registry").join("kref.sqlite3");
+        let db_path = temp.path().join("registry").join("rpin.sqlite3");
         let bin_dir = temp.path().join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let sumatra_exe = bin_dir.join("SumatraPDF.exe");
@@ -45,7 +45,7 @@ impl TestEnv {
             .env("RPIN_SUMATRAPDF", &self.sumatra_exe)
             .env("RPIN_VSCODE", &self.vscode_exe)
             .output()
-            .expect("run kref")
+            .expect("run rpin")
     }
 
     fn run_text<I, S>(&self, args: I) -> String
@@ -173,7 +173,7 @@ fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
     let other_id = other_added.strip_prefix("rpin:").unwrap();
     env.run_err(["alias", other_id, "old-okuma"], 10, "invalid_reference");
 
-    // `kref list` prefers the active alias `okuma-svc` for `canonical_reference`.
+    // `rpin list` prefers the active alias `okuma-svc` for `canonical_reference`.
     let assets = env.run_json(["list"]);
     let assets_arr = assets.as_array().unwrap();
     assert_eq!(assets_arr.len(), 2);
@@ -251,7 +251,7 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
         "[žica 038.jpg](rpin:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
     );
 
-    // Verify `kref list` still has only 2 registered assets (the PDF and the folder, not a duplicate photo asset).
+    // Verify `rpin list` still has only 2 registered assets (the PDF and the folder, not a duplicate photo asset).
     let list = env.run_json(["list"]);
     assert_eq!(list.as_array().unwrap().len(), 2);
 }
@@ -311,7 +311,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
         serde_json::json!({ "type": "lines", "start": 2, "end": 5 })
     );
 
-    // Plan VS Code launch (`kref open --dry-run`).
+    // Plan VS Code launch (`rpin open --dry-run`).
     let plan = env.run_json(["open", "--dry-run", &short_ref]);
     assert_eq!(plan["action"], "viewer");
     assert_eq!(plan["handler"], "vscode");

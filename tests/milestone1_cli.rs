@@ -14,7 +14,7 @@ struct TestEnv {
 impl TestEnv {
     fn new() -> Self {
         let temp = TempDir::new().expect("create temp dir");
-        let db_path = temp.path().join("registry").join("kref.sqlite3");
+        let db_path = temp.path().join("registry").join("rpin.sqlite3");
         let sumatra_exe = temp.path().join("bin").join("SumatraPDF.exe");
         fs::create_dir_all(sumatra_exe.parent().unwrap()).unwrap();
         fs::write(&sumatra_exe, b"stub sumatrapdf binary").unwrap();
@@ -39,7 +39,7 @@ impl TestEnv {
             .env("RPIN_DB", &self.db_path)
             .env("RPIN_SUMATRAPDF", &self.sumatra_exe)
             .output()
-            .expect("run kref")
+            .expect("run rpin")
     }
 
     fn run_text<I, S>(&self, args: I) -> String
@@ -164,7 +164,7 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     // 5. Update the `manuals` root mapping to `root_b`.
     env.run_text(["root", "add", "manuals", root_b.to_str().unwrap()]);
 
-    // 6. Verify `kref resolve` and `kref open --dry-run` succeed without editing the reference!
+    // 6. Verify `rpin resolve` and `rpin open --dry-run` succeed without editing the reference!
     let resolved_b = env.run_json(["resolve", "rpin:okuma-svc#page=142"]);
     let expected_pdf_b = root_b.join("okuma").join("osp-p300.pdf");
     assert_eq!(
@@ -221,7 +221,7 @@ fn renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity
     // Resolution must NOT silently guess; it must fail with `missing_file` (22).
     env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
 
-    // `kref relink okuma-svc --scan` locates the unique matching file in the root.
+    // `rpin relink okuma-svc --scan` locates the unique matching file in the root.
     let relinked_out = env.run_text(["relink", "okuma-svc", "--scan"]);
     assert_eq!(relinked_out, added_ref);
 

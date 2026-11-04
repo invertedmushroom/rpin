@@ -16,10 +16,10 @@ Do not rely on chat history alone when a contract, invariant, or test can establ
 
 ## 2. Domain Boundaries
 
-- `kref` owns asset identity and reference resolution. Note applications are views. When a feature needs per-application code, keep that code a thin adapter over `kref resolve`.
-- Asset files are read-only to `kref`. Registry commands record observations about files and never move, rename, or rewrite the files themselves.
-- When an asset has the `quarantine` attribute set, `kref` reveals the asset's location only. `kref` never launches, executes, or hands a quarantined asset to an opening handler.
-- References arrive from untrusted sources (the OS protocol handler, pasted notes). When a reference fails to parse or resolve, `kref` reports a typed error and launches nothing.
+- `rpin` owns asset identity and reference resolution. Note applications are views. When a feature needs per-application code, keep that code a thin adapter over `rpin resolve`.
+- Asset files are read-only to `rpin`. Registry commands record observations about files and never move, rename, or rewrite the files themselves.
+- When an asset has the `quarantine` attribute set, `rpin` reveals the asset's location only. `rpin` never launches, executes, or hands a quarantined asset to an opening handler.
+- References arrive from untrusted sources (the OS protocol handler, pasted notes). When a reference fails to parse or resolve, `rpin` reports a typed error and launches nothing.
 
 ---
 

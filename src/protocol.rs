@@ -14,7 +14,6 @@ use std::process::Command;
 use crate::registry::{RpinError, canonicalize_clean};
 
 const DEFAULT_REG_KEY: &str = r"HKCU\Software\Classes\rpin";
-const DEFAULT_LEGACY_KREF_KEY: &str = r"HKCU\Software\Classes\kref";
 const DEFAULT_CLASSES_ROOT: &str = r"HKCU\Software\Classes";
 
 const CONTEXT_MENU_VERBS: &[(&str, &str, &str)] = &[
@@ -40,9 +39,7 @@ const CONTEXT_MENU_VERBS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Install the per-user `rpin:` protocol handler pointing to `rpin-open`, and
-/// remove any legacy development `kref:` handler if and only if it is owned by
-/// `kref-open`.
+/// Install the per-user `rpin:` protocol handler pointing to `rpin-open`.
 ///
 /// # Errors
 ///
@@ -113,8 +110,6 @@ pub fn install_protocol_for_binary(rpin_open: &Path) -> Result<String, RpinError
         &command_value,
         "/f",
     ])?;
-
-    cleanup_legacy_kref_protocol()?;
 
     Ok(command_value)
 }
@@ -214,42 +209,6 @@ pub fn uninstall_context_menu() -> Result<(), RpinError> {
         let command_key = format!(r"{verb_key}\command");
         verify_command_ownership(&command_key, "rpin")?;
         run_reg(&["delete", &verb_key, "/f"])?;
-    }
-    Ok(())
-}
-
-fn cleanup_legacy_kref_protocol() -> Result<(), RpinError> {
-    let legacy_key = if let Some(custom) = env::var_os("RPIN_LEGACY_KREF_REG_KEY") {
-        let key = custom.to_string_lossy().into_owned();
-        if key.starts_with(DEFAULT_LEGACY_KREF_KEY) && !key.contains("..") {
-            key
-        } else {
-            return Err(RpinError::invalid(
-                "RPIN_LEGACY_KREF_REG_KEY must start with HKCU\\Software\\Classes\\kref",
-            ));
-        }
-    } else if env::var_os("RPIN_PROTOCOL_REG_KEY").is_some() {
-        return Ok(());
-    } else {
-        DEFAULT_LEGACY_KREF_KEY.to_owned()
-    };
-
-    if !registry_key_exists(&legacy_key)? {
-        return Ok(());
-    }
-
-    let command_key = format!(r"{legacy_key}\shell\open\command");
-    let reg = reg_exe_path();
-    let output = Command::new(&reg)
-        .args(["query", &command_key, "/ve"])
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
-
-    if output.status.success() {
-        let stdout_lower = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-        if stdout_lower.contains("kref-open") {
-            run_reg(&["delete", &legacy_key, "/f"])?;
-        }
     }
     Ok(())
 }

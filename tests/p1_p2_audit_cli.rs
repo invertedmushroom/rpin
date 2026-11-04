@@ -334,7 +334,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
 
 #[cfg(windows)]
 #[test]
-fn protocol_installer_and_uninstaller_refuse_foreign_handler_and_cleanup_legacy_kref() {
+fn protocol_installer_and_uninstaller_refuse_foreign_handler() {
     let env = TestEnv::new();
     let pid = std::process::id();
     let foreign_key = format!(r"HKCU\Software\Classes\rpin-test-foreign-{pid}");
@@ -377,51 +377,6 @@ fn protocol_installer_and_uninstaller_refuse_foreign_handler_and_cleanup_legacy_
         .output()
         .unwrap();
     assert!(cleanup.status.success());
-
-    // Verify legacy `kref` cleanup: removes legacy key when owned by `kref-open`, preserves it when foreign.
-    let rpin_key = format!(r"HKCU\Software\Classes\rpin-test-cutover-{pid}");
-    let legacy_kref_key = format!(r"HKCU\Software\Classes\kref-test-legacy-{pid}");
-    let legacy_cmd_key = format!(r"{legacy_kref_key}\shell\open\command");
-
-    let seed_legacy = Command::new("reg.exe")
-        .args([
-            "add",
-            &legacy_cmd_key,
-            "/ve",
-            "/t",
-            "REG_SZ",
-            "/d",
-            r#""C:\Dev\kref-open.exe" "%1""#,
-            "/f",
-        ])
-        .output()
-        .unwrap();
-    assert!(seed_legacy.status.success());
-
-    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["install-protocol"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_PROTOCOL_REG_KEY", &rpin_key)
-        .env("RPIN_LEGACY_KREF_REG_KEY", &legacy_kref_key)
-        .output()
-        .unwrap();
-    assert_eq!(install_out.status.code(), Some(0));
-
-    // Legacy `kref-open` key must now be deleted!
-    let query_legacy = Command::new("reg.exe")
-        .args(["query", &legacy_kref_key])
-        .output()
-        .unwrap();
-    assert!(!query_legacy.status.success());
-
-    // Uninstall our test `rpin` key.
-    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["uninstall-protocol"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_PROTOCOL_REG_KEY", &rpin_key)
-        .output()
-        .unwrap();
-    assert_eq!(uninstall_out.status.code(), Some(0));
 }
 
 #[cfg(windows)]
