@@ -15,7 +15,7 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 
 ## Status
 
-Prototype, not usable yet. The binary only prints its version. The planned scope is in [`docs/plan/mvp.md`](docs/plan/mvp.md).
+Prototype. `kref parse <reference>` validates and canonicalizes a reference, but no registry, resolver, or opening handler exists yet. The planned scope is in [`docs/plan/mvp.md`](docs/plan/mvp.md).
 
 ## Documentation
 
