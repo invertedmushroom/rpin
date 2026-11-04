@@ -18,7 +18,8 @@ Do not rely on chat history alone when a contract, invariant, or test can establ
 
 - `kref` owns asset identity and reference resolution. Note applications are views. When a feature needs per-application code, keep that code a thin adapter over `kref resolve`.
 - Asset files are read-only to `kref`. Registry commands record observations about files and never move, rename, or rewrite the files themselves.
-- When an asset carries the `quarantine` policy label, `kref` reveals the asset's location only. `kref` never launches, executes, or hands a quarantined asset to an opening handler.
+- When an asset has the `quarantine` attribute set, `kref` reveals the asset's location only. `kref` never launches, executes, or hands a quarantined asset to an opening handler.
+- References arrive from untrusted sources (the OS protocol handler, pasted notes). When a reference fails to parse or resolve, `kref` reports a typed error and launches nothing.
 
 ---
 
@@ -47,9 +48,20 @@ Treat extracted structure as navigation evidence, not proof of runtime behavior.
 
 ---
 
-## 3. Design, Review & Anti-Smell Discipline
+## 4. Design, Review & Anti-Smell Discipline
 
 - **Deep Modules (`codebase-design`):** Design deep modules (significant domain behavior behind a small, simple interface at a real seam). Apply the **Deletion Test** to new wrappers/helpers: if deleting a layer removes complexity rather than duplicating it across callers, inline it.
 - **No Relocated Complexity (`code-simplification`):** Refactors must reduce the number of concepts a reader holds in mind, not merely move branches across more files.
 - **Decision & Invariant Review (`decision-pr-review`):** Audit diffs across three independent dimensions—_Decision Gaps_, _Implementation Defects_, and _Verification Gaps_—while checking [`docs/invariants.md`](docs/invariants.md) and the Fowler/Ousterhout code-smell baseline.
 - **Prototype scope** During prototyping, keep transient status in memory. For disposable local development data, prefer one current schema and a development reset over supporting intermediate schemas. Add migrations when existing data must survive schema changes. Require explicit approval before resetting existing data.
+
+
+---
+
+## 5. Verification
+
+```powershell
+rtk cargo fmt --check
+rtk cargo clippy --all-targets -- -D warnings
+rtk cargo test
+```

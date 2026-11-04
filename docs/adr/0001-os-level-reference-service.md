@@ -9,7 +9,7 @@ Technical material is spread across manuals, source code, PLC programs, photogra
 
 ## Decision
 
-1. `kref` is a standalone registry and resolver. `kref` is the authority over asset identity, current location, metadata, and policy labels. Note applications, editors, and agents are consumers.
+1. `kref` is a standalone registry and resolver. `kref` is the authority over asset identity, current location, metadata, and policy attributes. Note applications, editors, and agents are consumers.
 2. References are plain-text `kref:` URIs. A consumer integrates through the OS protocol handler (a clickable link), the `kref` CLI, or later a local HTTP or MCP interface. Any per-application plugin stays a thin adapter over these interfaces.
 3. `kref` is written in Rust. The resolver runs on every link click, so `kref` ships as a single native binary with fast startup and no runtime installation on Windows or Arch Linux.
 4. The name `kref` is also the URI scheme and the CLI command.
