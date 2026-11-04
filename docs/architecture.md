@@ -4,11 +4,12 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 
 ## Current state
 
-`src/main.rs` is a CLI stub that prints the version. No registry, resolver, or handler exists yet.
+`src/main.rs` implements `--version` and `parse <reference>`. `src/reference.rs` parses an opaque `kref:` URI without any filesystem access, canonicalizes its components, and reports typed syntax errors. No registry, resolver, or handler exists yet.
 
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
-| `src/main.rs` | CLI entry point | None |
+| `src/main.rs` | CLI entry point and parse command | None |
+| `src/reference.rs` | URI parsing, canonicalization and unit tests | None |
 
 ## Verification
 
