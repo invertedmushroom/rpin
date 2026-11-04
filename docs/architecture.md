@@ -10,6 +10,7 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 | :--- | :--- | :--- |
 | `src/main.rs` | CLI entry point and parse command | None |
 | `src/reference.rs` | URI parsing, canonicalization and unit tests | None |
+| `tests/parse_cli.rs` | CLI output and parse error exit code verification | None |
 
 ## Verification
 

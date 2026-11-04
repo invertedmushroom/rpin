@@ -16,9 +16,20 @@ pub struct Reference {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fragment {
     PdfPage(u32),
-    Lines { start: u32, end: u32 },
-    Time { start_ms: u64, end_ms: Option<u64> },
-    ImageRegion { x: u32, y: u32, width: u32, height: u32 },
+    Lines {
+        start: u32,
+        end: u32,
+    },
+    Time {
+        start_ms: u64,
+        end_ms: Option<u64>,
+    },
+    ImageRegion {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +62,17 @@ pub struct ParseError {
 
 impl ParseError {
     const fn invalid(detail: &'static str) -> Self {
-        Self { kind: ErrorKind::InvalidReference, detail }
+        Self {
+            kind: ErrorKind::InvalidReference,
+            detail,
+        }
     }
 
     const fn unsupported() -> Self {
-        Self { kind: ErrorKind::UnsupportedFragment, detail: "unknown fragment selector" }
+        Self {
+            kind: ErrorKind::UnsupportedFragment,
+            detail: "unknown fragment selector",
+        }
     }
 }
 
@@ -74,8 +91,10 @@ impl std::error::Error for ParseError {}
 ///
 /// Returns a typed error for invalid or unsupported URI syntax.
 pub fn parse(raw: &str) -> Result<Reference, ParseError> {
-    let body = raw.strip_prefix("kref:").ok_or(ParseError::invalid("expected kref: scheme"))?;
-    if body.is_empty() || body.len() > 4096 {
+    let body = raw
+        .strip_prefix("kref:")
+        .ok_or(ParseError::invalid("expected kref: scheme"))?;
+    if body.is_empty() || raw.len() > 4096 {
         return Err(ParseError::invalid("empty or excessively long reference"));
     }
 
@@ -99,23 +118,33 @@ pub fn parse(raw: &str) -> Result<Reference, ParseError> {
     }
 
     let fragment = fragment_raw.map(parse_fragment).transpose()?;
-    Ok(Reference { asset, revision, members, fragment })
+    Ok(Reference {
+        asset,
+        revision,
+        members,
+        fragment,
+    })
 }
 
 fn parse_asset(raw: &str) -> Result<String, ParseError> {
     let bytes = raw.as_bytes();
     if bytes.first().is_some_and(u8::is_ascii_lowercase)
         && bytes.len() <= 64
-        && bytes[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
     {
         return Ok(raw.to_owned());
     }
 
     // 128 random bits fit in 26 Crockford Base32 symbols; the first symbol
-    // can only be 0..3 because the encoding has two unused high bits.
-    if bytes.len() == 26 && matches!(bytes[0], b'0'..=b'3') {
+    // can only be 0..7 because the encoding has two unused high bits.
+    if bytes.len() == 26 && matches!(bytes[0], b'0'..=b'7') {
         let uppercase = raw.to_ascii_uppercase();
-        if uppercase.bytes().all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c)) {
+        if uppercase
+            .bytes()
+            .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+        {
             return Ok(uppercase);
         }
     }
@@ -126,7 +155,9 @@ fn parse_revision(raw: &str) -> Result<String, ParseError> {
     if (7..=64).contains(&raw.len()) && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
         Ok(raw.to_ascii_lowercase())
     } else {
-        Err(ParseError::invalid("revision must be 7..64 hexadecimal digits"))
+        Err(ParseError::invalid(
+            "revision must be 7..64 hexadecimal digits",
+        ))
     }
 }
 
@@ -144,7 +175,8 @@ fn decode_member(raw: &str) -> Result<String, ParseError> {
     while index < input.len() {
         match input[index] {
             b'%' => {
-                let hex = input.get(index + 1..index + 3)
+                let hex = input
+                    .get(index + 1..index + 3)
                     .ok_or(ParseError::invalid("incomplete percent encoding"))?;
                 let encoded = std::str::from_utf8(hex)
                     .map_err(|_| ParseError::invalid("invalid percent encoding"))?;
@@ -160,27 +192,40 @@ fn decode_member(raw: &str) -> Result<String, ParseError> {
             _ => return Err(ParseError::invalid("member contains unencoded character")),
         }
     }
-    let member = String::from_utf8(bytes)
-        .map_err(|_| ParseError::invalid("member is not valid UTF-8"))?;
+    let member =
+        String::from_utf8(bytes).map_err(|_| ParseError::invalid("member is not valid UTF-8"))?;
     validate_member(&member)?;
     Ok(member)
 }
 
 fn validate_member(name: &str) -> Result<(), ParseError> {
-    if name.is_empty() || name.len() > 255 || name == "." || name == ".."
+    if name.is_empty()
+        || name.len() > 255
+        || name == "."
+        || name == ".."
         || (name.ends_with('.') || name.ends_with(' '))
-        || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
     {
         return Err(ParseError::invalid("member is not a portable filename"));
     }
 
-    // Windows reserves device basenames even when followed by extensions.
-    let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
+    // Windows reserves device basenames even with extensions or superscript
+    // digits 1, 2, and 3 (U+00B9, U+00B2, U+00B3).
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit());
+        || upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(suffix.as_bytes(), [b'0'..=b'9']) || matches!(suffix, "¹" | "²" | "³")
+            });
     if device {
         return Err(ParseError::invalid("reserved Windows device name"));
     }
@@ -199,20 +244,31 @@ fn digits(raw: &str) -> Result<u32, ParseError> {
     if raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
         return Err(ParseError::invalid("expected unsigned integer"));
     }
-    raw.parse().map_err(|_| ParseError::invalid("integer out of range"))
+    raw.parse()
+        .map_err(|_| ParseError::invalid("integer out of range"))
 }
 
 fn milliseconds(raw: &str) -> Result<u64, ParseError> {
-    let (whole, fraction) = raw.split_once('.').map_or((raw, None), |(a, b)| (a, Some(b)));
+    let (whole, fraction) = raw
+        .split_once('.')
+        .map_or((raw, None), |(a, b)| (a, Some(b)));
     if whole.is_empty() || !whole.bytes().all(|c| c.is_ascii_digit()) {
         return Err(ParseError::invalid("invalid timestamp"));
     }
-    let seconds: u64 = whole.parse().map_err(|_| ParseError::invalid("timestamp out of range"))?;
-    let base = seconds.checked_mul(1000).ok_or(ParseError::invalid("timestamp out of range"))?;
+    let seconds: u64 = whole
+        .parse()
+        .map_err(|_| ParseError::invalid("timestamp out of range"))?;
+    let base = seconds
+        .checked_mul(1000)
+        .ok_or(ParseError::invalid("timestamp out of range"))?;
     let millis = match fraction {
         None => 0,
-        Some(value) if (1..=3).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit()) => {
-            let parsed: u64 = value.parse().map_err(|_| ParseError::invalid("invalid timestamp"))?;
+        Some(value)
+            if (1..=3).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            let parsed: u64 = value
+                .parse()
+                .map_err(|_| ParseError::invalid("invalid timestamp"))?;
             let scale = match value.len() {
                 1 => 100,
                 2 => 10,
@@ -220,9 +276,14 @@ fn milliseconds(raw: &str) -> Result<u64, ParseError> {
             };
             parsed * scale
         }
-        Some(_) => return Err(ParseError::invalid("timestamp supports at most three decimal places")),
+        Some(_) => {
+            return Err(ParseError::invalid(
+                "timestamp supports at most three decimal places",
+            ));
+        }
     };
-    base.checked_add(millis).ok_or(ParseError::invalid("timestamp out of range"))
+    base.checked_add(millis)
+        .ok_or(ParseError::invalid("timestamp out of range"))
 }
 
 fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
@@ -233,8 +294,9 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         return Ok(Fragment::PdfPage(positive(label)?));
     }
     if let Some(lines) = raw.strip_prefix('L') {
-        let (start, end) = lines.split_once('-')
-            .map_or((lines, lines), |(a, b)| (a, b.strip_prefix('L').unwrap_or("")));
+        let (start, end) = lines.split_once('-').map_or((lines, lines), |(a, b)| {
+            (a, b.strip_prefix('L').unwrap_or(""))
+        });
         let start = positive(start)?;
         let end = positive(end)?;
         if end < start {
@@ -243,7 +305,9 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         return Ok(Fragment::Lines { start, end });
     }
     if let Some(time) = raw.strip_prefix("t=") {
-        let (start, end) = time.split_once(',').map_or((time, None), |(a, b)| (a, Some(b)));
+        let (start, end) = time
+            .split_once(',')
+            .map_or((time, None), |(a, b)| (a, Some(b)));
         let start_ms = milliseconds(start)?;
         let end_ms = end.map(milliseconds).transpose()?;
         if end_ms.is_some_and(|end| end <= start_ms) {
@@ -254,7 +318,9 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
     if let Some(region) = raw.strip_prefix("xywh=") {
         let values = region.split(',').collect::<Vec<_>>();
         if values.len() != 4 {
-            return Err(ParseError::invalid("image region requires four coordinates"));
+            return Err(ParseError::invalid(
+                "image region requires four coordinates",
+            ));
         }
         return Ok(Fragment::ImageRegion {
             x: digits(values[0])?,
@@ -284,7 +350,9 @@ fn time_text(ms: u64) -> String {
     if fraction == 0 {
         return seconds.to_string();
     }
-    format!("{seconds}.{fraction:03}").trim_end_matches('0').to_owned()
+    format!("{seconds}.{fraction:03}")
+        .trim_end_matches('0')
+        .to_owned()
 }
 
 impl fmt::Display for Reference {
@@ -306,7 +374,12 @@ impl fmt::Display for Reference {
                     write!(f, ",{}", time_text(*end))?;
                 }
             }
-            Some(Fragment::ImageRegion { x, y, width, height }) => {
+            Some(Fragment::ImageRegion {
+                x,
+                y,
+                width,
+                height,
+            }) => {
                 write!(f, "#xywh={x},{y},{width},{height}")?;
             }
             None => {}
@@ -323,15 +396,32 @@ mod tests {
     fn valid_and_canonical_examples() {
         for (input, expected) in [
             ("kref:okuma-svc#page=142", "kref:okuma-svc#page=142"),
-            ("kref:machine-17-ladder@3F2A1C7#L220-L246", "kref:machine-17-ladder@3f2a1c7#L220-L246"),
-            ("kref:repair-2026-10-photos/038.jpg", "kref:repair-2026-10-photos/038.jpg"),
-            ("kref:training-video#t=125,175", "kref:training-video#t=125,175"),
+            (
+                "kref:machine-17-ladder@3F2A1C7#L220-L246",
+                "kref:machine-17-ladder@3f2a1c7#L220-L246",
+            ),
+            (
+                "kref:repair-2026-10-photos/038.jpg",
+                "kref:repair-2026-10-photos/038.jpg",
+            ),
+            (
+                "kref:training-video#t=125,175",
+                "kref:training-video#t=125,175",
+            ),
             ("kref:x#L8", "kref:x#L8"),
             ("kref:x#L8-L8", "kref:x#L8"),
             ("kref:x#t=001.230,2.3", "kref:x#t=1.23,2.3"),
             ("kref:x#xywh=10,20,300,200", "kref:x#xywh=10,20,300,200"),
             ("kref:x/a%20b/%C5%BE.jpg", "kref:x/a%20b/%C5%BE.jpg"),
-            ("kref:0123456789ABCDEFGHJKMNPQRS", "kref:0123456789ABCDEFGHJKMNPQRS"),
+            (
+                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+            ),
+            ("kref:x/%7e%2b%252e%252e", "kref:x/~%2B%252e%252e"),
+            (
+                "kref:0123456789ABCDEFGHJKMNPQRS",
+                "kref:0123456789ABCDEFGHJKMNPQRS",
+            ),
         ] {
             let result = parse(input).unwrap_or_else(|e| panic!("{input}: {e}"));
             assert_eq!(result.to_string(), expected, "{input}");
@@ -342,25 +432,146 @@ mod tests {
     #[test]
     fn fragment_shapes_are_typed() {
         let reference = parse("kref:x#t=1.5,2.75").unwrap();
-        assert_eq!(reference.fragment, Some(Fragment::Time { start_ms: 1500, end_ms: Some(2750) }));
+        assert_eq!(
+            reference.fragment,
+            Some(Fragment::Time {
+                start_ms: 1500,
+                end_ms: Some(2750)
+            })
+        );
+    }
+
+    #[test]
+    fn asset_ids_cover_the_full_128_bit_range() {
+        for asset in [
+            "00000000000000000000000000",
+            "40000000000000000000000000",
+            "7zzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            let input = format!("kref:{asset}");
+            assert_eq!(parse(&input).unwrap().asset, asset.to_ascii_uppercase());
+        }
+        for asset in ["80000000000000000000000000", "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"] {
+            assert_eq!(
+                parse(&format!("kref:{asset}")).unwrap_err().kind,
+                ErrorKind::InvalidReference
+            );
+        }
+    }
+
+    #[test]
+    fn windows_device_names_include_superscript_digits() {
+        for prefix in ["COM", "com", "LPT", "lPt"] {
+            for digit in ["%C2%B9", "%C2%B2", "%C2%B3"] {
+                for suffix in ["", ".txt", "%20.txt"] {
+                    let input = format!("kref:x/{prefix}{digit}{suffix}");
+                    assert_eq!(
+                        parse(&input).expect_err(&input).kind,
+                        ErrorKind::InvalidReference
+                    );
+                }
+            }
+        }
+        for input in [
+            "kref:x/COM10.txt",
+            "kref:x/LPT10",
+            "kref:x/COM%C2%B9-extra.txt",
+        ] {
+            assert_eq!(parse(input).unwrap().to_string(), input);
+        }
+    }
+
+    #[test]
+    fn reference_length_includes_the_scheme() {
+        let mut input = format!("kref:x{}", "/a".repeat(2045));
+        assert_eq!(input.len(), 4096);
+        assert_eq!(parse(&input).unwrap().to_string(), input);
+        input.push('b');
+        assert_eq!(parse(&input).unwrap_err().kind, ErrorKind::InvalidReference);
+    }
+
+    #[test]
+    fn member_length_counts_decoded_utf8_bytes() {
+        let mut input = format!("kref:x/{}a", "%C5%BE".repeat(127));
+        let parsed = parse(&input).unwrap();
+        assert_eq!(parsed.members[0].len(), 255);
+        assert_eq!(parsed.to_string(), input);
+        input.push('b');
+        assert_eq!(parse(&input).unwrap_err().kind, ErrorKind::InvalidReference);
+    }
+
+    #[test]
+    fn numeric_limits_reject_overflow() {
+        for input in [
+            "kref:x#page=4294967295",
+            "kref:x#L4294967295",
+            "kref:x#t=18446744073709551.615",
+        ] {
+            assert_eq!(parse(input).unwrap().to_string(), input);
+        }
+        for input in [
+            "kref:x#page=4294967296",
+            "kref:x#L4294967296",
+            "kref:x#xywh=4294967296,0,1,1",
+            "kref:x#t=18446744073709551.616",
+            "kref:x#t=18446744073709552",
+            "kref:x#t=18446744073709551616",
+        ] {
+            assert_eq!(
+                parse(input).expect_err(input).kind,
+                ErrorKind::InvalidReference
+            );
+        }
     }
 
     #[test]
     fn invalid_references_are_rejected() {
         for input in [
-            "", "file:x", "KREF:x", "kref:", "kref://x", "kref:Upper",
-            "kref:1", "kref:x@", "kref:x@123456", "kref:x@123456g",
-            "kref:x@0000000@1234567", "kref:x//a", "kref:x/.",
-            "kref:x/%2e%2e", "kref:x/a%2Fb", "kref:x/a%5Cb",
-            "kref:x/CON", "kref:x/con.txt", "kref:x/COM0.txt",
-            "kref:x/LPT9", "kref:x/NUL.txt", "kref:x/a.",
-            "kref:x/a%20", "kref:x/a%00b", "kref:x/a%3Ab",
-            "kref:x/%XX", "kref:x/%C3%28", "kref:x/a b", "kref:x/a+b",
-            "kref:x#page=0", "kref:x#page=-1", "kref:x#L0",
-            "kref:x#L10-L9", "kref:x#L5-6", "kref:x#L5-6x", "kref:x#t=-1",
-            "kref:x#t=1.1234", "kref:x#t=2,2",
-            "kref:x#xywh=1,2,0,4", "kref:x#xywh=1,2,3",
-            "kref:x#", "kref:x#page=1#L2",
+            "",
+            "file:x",
+            "KREF:x",
+            "kref:",
+            "kref://x",
+            "kref:Upper",
+            "kref://manual",
+            "kref:x/../secret",
+            "kref:x#L220-L219",
+            "kref:1",
+            "kref:x@",
+            "kref:x@123456",
+            "kref:x@123456g",
+            "kref:x@0000000@1234567",
+            "kref:x//a",
+            "kref:x/.",
+            "kref:x/%2e%2e",
+            "kref:x/a%2Fb",
+            "kref:x/a%5Cb",
+            "kref:x/CON",
+            "kref:x/con.txt",
+            "kref:x/COM0.txt",
+            "kref:x/LPT9",
+            "kref:x/NUL.txt",
+            "kref:x/a.",
+            "kref:x/a%20",
+            "kref:x/a%00b",
+            "kref:x/a%3Ab",
+            "kref:x/%XX",
+            "kref:x/%C3%28",
+            "kref:x/a b",
+            "kref:x/a+b",
+            "kref:x#page=0",
+            "kref:x#page=-1",
+            "kref:x#L0",
+            "kref:x#L10-L9",
+            "kref:x#L5-6",
+            "kref:x#L5-6x",
+            "kref:x#t=-1",
+            "kref:x#t=1.1234",
+            "kref:x#t=2,2",
+            "kref:x#xywh=1,2,0,4",
+            "kref:x#xywh=1,2,3",
+            "kref:x#",
+            "kref:x#page=1#L2",
         ] {
             let error = parse(input).expect_err(input);
             assert_eq!(error.kind, ErrorKind::InvalidReference, "{input}");
@@ -369,8 +580,15 @@ mod tests {
 
     #[test]
     fn unsupported_selectors_have_a_distinct_error() {
-        for input in ["kref:x#unknown=1", "kref:x#line=0,4", "kref:x#page=label:5-12"] {
-            assert_eq!(parse(input).unwrap_err().kind, ErrorKind::UnsupportedFragment);
+        for input in [
+            "kref:x#unknown=1",
+            "kref:x#line=0,4",
+            "kref:x#page=label:5-12",
+        ] {
+            assert_eq!(
+                parse(input).unwrap_err().kind,
+                ErrorKind::UnsupportedFragment
+            );
         }
     }
 }

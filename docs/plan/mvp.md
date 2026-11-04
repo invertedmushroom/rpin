@@ -26,7 +26,7 @@ Milestone 1 must be usable on its own before any server, web UI, or MCP interfac
 
 An asset has a registry-assigned **asset ID** that never changes. Paths and content hashes are observations about the asset, not the asset's identity.
 
-- **Asset ID:** 128 random bits, encoded as 26 Crockford Base32 characters. The encoding has 130 bits of capacity, so the first character of an ID is always `0` to `3`. The ID carries no time ordering.
+- **Asset ID:** 128 random bits, encoded as 26 Crockford Base32 characters. The encoding has 130 bits of capacity, so two unused high bits leave three usable bits in the first character (`0` to `7`). The ID carries no time ordering.
 - **Alias:** a human-readable name such as `okuma-svc`. An alias always starts with a lowercase letter, so the parser distinguishes an alias from an ID by the first character. An asset can have several aliases. Once issued, an alias always points to the same asset. A retired alias resolves with a warning and is never reassigned.
 - **Storage root:** a named prefix such as `siemens = F:\Siemens`. A location is stored as a root name plus a relative path. Root mappings are machine-local, so Windows and Arch can map the same root name to different paths.
 
@@ -75,7 +75,7 @@ Roots map across Windows and Linux, so a decoded member segment must be a valid 
 - is empty, `.`, or `..`
 - contains a control character, `/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, or `|`. A `:` would also address an NTFS alternate data stream.
 - ends with a dot or a space. Windows silently strips these, so `a.pdf.` would open `a.pdf`.
-- is a reserved Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`), case-insensitively, with or without an extension.
+- is a reserved Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`), case-insensitively, with or without an extension.
 
 The resolver compares member names case-insensitively on Windows and after Unicode NFC normalization on all platforms. The resolver keeps the on-disk spelling. A file whose name fails these rules can still be registered as its own asset.
 

@@ -12,11 +12,11 @@ kref:<asset>[@<revision>][/<member>...][#<fragment>]
 
 - Scheme: exactly `kref:` (lowercase), an **opaque** URI. `kref://` is rejected pending the protocol spike.
 - Asset alias: 1–64 ASCII characters, `[a-z][a-z0-9_-]{0,63}`. Alias comparison/collision policy belongs to the future registry.
-- Asset ID: exactly 26 Crockford Base32 characters. First symbol is `0`–`3`; remaining symbols are from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. Input may be lowercase; output is uppercase. An asset ID is not a content hash.
+- Asset ID: exactly 26 Crockford Base32 characters encoding 128 bits. First symbol is `0`–`7`; remaining symbols are from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. Input may be lowercase; output is uppercase. An asset ID is not a content hash.
 - Revision: `@` followed by 7–64 ASCII hexadecimal characters, canonicalized to lowercase. Full immutable Git commit IDs should be emitted by capture/resolution; the parser cannot establish whether a short revision is unambiguous.
 - Members: slash-separated, nonempty filename segments after the asset and optional revision. Do not use `.` or `..`. Member text is percent-encoded per UTF-8 byte when the byte is not in `[A-Za-z0-9._~-]`. Hex letters in output encoding are uppercase. Percent-decoding happens once; a raw `+` is rejected, and a percent-encoded `%2B` is a literal plus.
 - Fragment: optional, exactly one of the selectors in the table below. Repeated `#`, combined selectors, and empty fragments are rejected.
-- Total reference length: at most 4096 UTF-8 bytes. Member segment length after decoding: at most 255 UTF-8 bytes.
+- Total reference length, including `kref:`: at most 4096 UTF-8 bytes. Member segment length after decoding: at most 255 UTF-8 bytes.
 
 ## Fragment selectors
 
@@ -39,7 +39,9 @@ Decoded member segments must be valid UTF-8 and must not:
 
 - equal `.` or `..`, be empty, or end with a dot or space;
 - contain control characters or any of `/ \\ : * ? " < > |`;
-- use a Windows device basename (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`), case-insensitively, with or without an extension.
+- use a Windows device basename (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`), case-insensitively, with or without an extension. Spaces before the first extension separator do not make a device basename valid.
+
+Windows reserves the superscript digits `¹`, `²`, and `³` in COM/LPT device names ([Windows filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)).
 
 Names that cannot be represented this way should be registered as standalone assets instead of folder members. Unicode NFC/case-insensitive matching and symlink containment must be enforced at **resolution time**; the parser does not inspect the filesystem.
 
