@@ -3,7 +3,16 @@
 
 ## System Invariants
 
-No invariants are enforced by code yet. Candidate invariants for the prototype are listed in [`plan/mvp.md`](plan/mvp.md#candidate-invariants).
+The reference parser enforces the following invariants. Other prototype invariants remain candidates in [`plan/mvp.md`](plan/mvp.md#candidate-invariants).
+
+- **Scope (`@MODULE`):** `src/reference.rs`
+  - **Invariant (`!INVARIANT`):** Malformed or unsupported `kref:` references never yield a parsed reference; the parser does not access files or launch programs.
+  - **Enforcement Location:** `reference::parse()` and its helpers.
+  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `reference::tests`.
+- **Scope (`@MODULE`):** `src/reference.rs`
+  - **Invariant (`!INVARIANT`):** Member segments cannot encode a separator, traversal component, reserved Windows device name, or other prohibited portable filename character.
+  - **Enforcement Location:** `reference::decode_member()` and `reference::validate_member()`.
+  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `reference::tests`.
 
 <!--
 Template entry:
