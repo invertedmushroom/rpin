@@ -164,7 +164,7 @@ fn decode_member(raw: &str) -> Result<String, ParseError> {
 
 fn validate_member(name: &str) -> Result<(), ParseError> {
     if name.is_empty() || name.len() > 255 || name == "." || name == ".."
-        || name.ends_with(['.', ' '])
+        || (name.ends_with('.') || name.ends_with(' '))
         || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
     {
         return Err(ParseError::invalid("member is not a portable filename"));
@@ -224,7 +224,8 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         return Ok(Fragment::PdfPage(positive(label)?));
     }
     if let Some(lines) = raw.strip_prefix('L') {
-        let (start, end) = lines.split_once('-').map_or((lines, lines), |(a, b)| (a, b));
+        let (start, end) = lines.split_once('-')
+            .map_or((lines, lines), |(a, b)| (a, b.strip_prefix('L').unwrap_or("")));
         let start = positive(start)?;
         let end = positive(end)?;
         if end < start {
@@ -347,7 +348,7 @@ mod tests {
             "kref:x/a%20", "kref:x/a%00b", "kref:x/a%3Ab",
             "kref:x/%XX", "kref:x/%C3%28", "kref:x/a b", "kref:x/a+b",
             "kref:x#page=0", "kref:x#page=-1", "kref:x#L0",
-            "kref:x#L10-L9", "kref:x#L5-6x", "kref:x#t=-1",
+            "kref:x#L10-L9", "kref:x#L5-6", "kref:x#L5-6x", "kref:x#t=-1",
             "kref:x#t=1.1234", "kref:x#t=2,2",
             "kref:x#xywh=1,2,0,4", "kref:x#xywh=1,2,3",
             "kref:x#", "kref:x#page=1#L2",
