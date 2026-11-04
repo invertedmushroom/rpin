@@ -14,7 +14,10 @@ pub mod registry;
 use std::path::{Path, PathBuf};
 
 use opener::{LaunchPlan, execute_launch, plan_launch};
-use registry::{AddOptions, KrefError, License, Policy, Registry, Sensitivity};
+use reference::Fragment;
+use registry::{
+    AddOptions, CaptureOptions, CaptureRevision, KrefError, License, Registry, Sensitivity,
+};
 
 /// Parse, resolve, and open (or dry-run plan) a `kref:` reference using the
 /// registry at `db_path`.
@@ -53,8 +56,7 @@ pub fn open_reference(raw_reference: &str, dry_run: bool) -> Result<LaunchPlan, 
 ///
 /// Returns `InvalidReference` on unknown or malformed options.
 pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
-    let mut alias = None;
-    let mut policy = Policy::default();
+    let mut options = AddOptions::default();
     let mut index = 0;
     while index < flags.len() {
         match flags[index].as_str() {
@@ -62,25 +64,25 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
                 let value = flags
                     .get(index + 1)
                     .ok_or_else(|| KrefError::invalid("missing value after --alias"))?;
-                alias = Some(value.clone());
+                options.alias = Some(value.clone());
                 index += 2;
             }
             "--sensitivity" => {
                 let value = flags
                     .get(index + 1)
                     .ok_or_else(|| KrefError::invalid("missing value after --sensitivity"))?;
-                policy.sensitivity = Sensitivity::parse_str(value)?;
+                options.sensitivity = Some(Sensitivity::parse_str(value)?);
                 index += 2;
             }
             "--license" => {
                 let value = flags
                     .get(index + 1)
                     .ok_or_else(|| KrefError::invalid("missing value after --license"))?;
-                policy.license = License::parse_str(value)?;
+                options.license = Some(License::parse_str(value)?);
                 index += 2;
             }
             "--quarantine" => {
-                policy.quarantine = true;
+                options.quarantine = Some(true);
                 index += 1;
             }
             other => {
@@ -90,7 +92,128 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, KrefError> {
             }
         }
     }
-    Ok(AddOptions { alias, policy })
+    Ok(options)
+}
+
+/// Parse command flags following `kref capture <path>`.
+///
+/// Returns `(CaptureOptions, markdown_flag)`.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` or `UnsupportedFragment` on unknown, conflicting,
+/// or malformed options.
+pub fn parse_capture_options(flags: &[String]) -> Result<(CaptureOptions, bool), KrefError> {
+    let mut options = CaptureOptions::default();
+    let mut markdown = false;
+    let mut index = 0;
+    while index < flags.len() {
+        match flags[index].as_str() {
+            "--alias" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --alias"))?;
+                options.add.alias = Some(value.clone());
+                index += 2;
+            }
+            "--sensitivity" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --sensitivity"))?;
+                options.add.sensitivity = Some(Sensitivity::parse_str(value)?);
+                index += 2;
+            }
+            "--license" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --license"))?;
+                options.add.license = Some(License::parse_str(value)?);
+                index += 2;
+            }
+            "--quarantine" => {
+                options.add.quarantine = Some(true);
+                index += 1;
+            }
+            "--pin-git" => {
+                if options.revision.is_some() {
+                    return Err(KrefError::invalid("cannot combine --pin-git and --rev"));
+                }
+                options.revision = Some(CaptureRevision::Head);
+                index += 1;
+            }
+            "--rev" => {
+                if options.revision.is_some() {
+                    return Err(KrefError::invalid("cannot specify multiple git revisions"));
+                }
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --rev"))?;
+                options.revision = Some(CaptureRevision::Commit(value.clone()));
+                index += 2;
+            }
+            "--page" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --page"))?;
+                set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
+                index += 2;
+            }
+            "--lines" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --lines"))?;
+                let selector = normalize_lines_arg(value);
+                set_capture_fragment(&mut options.fragment, &selector)?;
+                index += 2;
+            }
+            "--time" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --time"))?;
+                set_capture_fragment(&mut options.fragment, &format!("t={value}"))?;
+                index += 2;
+            }
+            "--xywh" => {
+                let value = flags
+                    .get(index + 1)
+                    .ok_or_else(|| KrefError::invalid("missing value after --xywh"))?;
+                set_capture_fragment(&mut options.fragment, &format!("xywh={value}"))?;
+                index += 2;
+            }
+            "--markdown" => {
+                markdown = true;
+                index += 1;
+            }
+            other => {
+                return Err(KrefError::invalid(format!(
+                    "unrecognized option for kref capture: '{other}'"
+                )));
+            }
+        }
+    }
+    Ok((options, markdown))
+}
+
+fn normalize_lines_arg(raw: &str) -> String {
+    if let Some((start, end)) = raw.split_once('-') {
+        let s = start.strip_prefix('L').unwrap_or(start);
+        let e = end.strip_prefix('L').unwrap_or(end);
+        format!("L{s}-L{e}")
+    } else {
+        let s = raw.strip_prefix('L').unwrap_or(raw);
+        format!("L{s}")
+    }
+}
+
+fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(), KrefError> {
+    if slot.is_some() {
+        return Err(KrefError::invalid(
+            "only one fragment selector may be specified",
+        ));
+    }
+    let parsed = reference::parse(&format!("kref:x#{selector}"))?;
+    *slot = parsed.fragment;
+    Ok(())
 }
 
 /// Extract an optional leading `--db <path>` flag from CLI arguments.

@@ -66,6 +66,28 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, KrefError> {
         });
     }
 
+    if resolution.entry_kind == EntryKind::File && is_text_or_code_path(resolved_path) {
+        let vscode = locate_vscode()?;
+        let args = match &resolution.fragment {
+            None => vec!["--reuse-window".to_owned(), resolved_path.clone()],
+            Some(Fragment::Lines { start, .. }) => vec![
+                "--reuse-window".to_owned(),
+                "--goto".to_owned(),
+                format!("{resolved_path}:{start}:1"),
+            ],
+            Some(_) => {
+                return Err(KrefError::unsupported(
+                    "text/code handler only supports #L line fragments",
+                ));
+            }
+        };
+        return Ok(LaunchPlan::Viewer {
+            handler: "vscode",
+            program: vscode,
+            args,
+        });
+    }
+
     if resolution.fragment.is_some() {
         return Err(KrefError::handler_unavailable(
             "no approved handler supports fragments for this file type",
@@ -110,6 +132,79 @@ fn is_pdf_path(path: &str) -> bool {
     Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn is_text_or_code_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "py"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "json"
+            | "jsonc"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "md"
+            | "txt"
+            | "csv"
+            | "tsv"
+            | "log"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "env"
+            | "xml"
+            | "svg"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sql"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ps1"
+            | "psm1"
+            | "c"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "h"
+            | "hpp"
+            | "cs"
+            | "go"
+            | "java"
+            | "kt"
+            | "lua"
+            | "rb"
+            | "php"
+            | "pl"
+            | "r"
+            | "st"
+            | "scl"
+            | "awl"
+            | "il"
+            | "ld"
+            | "fbd"
+            | "plc"
+            | "nc"
+            | "cnc"
+            | "gcode"
+            | "mpf"
+            | "spf"
+            | "min"
+            | "sub"
+            | "lsd"
+    )
 }
 
 /// Locate the `SumatraPDF` executable.
@@ -161,6 +256,71 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, KrefError> {
 
     Err(KrefError::handler_unavailable(
         "SumatraPDF executable was not found; install SumatraPDF or set KREF_SUMATRAPDF",
+    ))
+}
+
+/// Locate the `VS Code` (`Code.exe` / `code`) executable.
+///
+/// If `KREF_VSCODE` is set in the environment, only that path is checked.
+///
+/// # Errors
+///
+/// Returns `HandlerUnavailable` (30) when `VS Code` cannot be found.
+pub fn locate_vscode() -> Result<PathBuf, KrefError> {
+    if let Some(override_path) = env::var_os("KREF_VSCODE") {
+        let candidate = PathBuf::from(override_path);
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+        return Err(KrefError::handler_unavailable(format!(
+            "configured KREF_VSCODE was not found at '{}'",
+            candidate.display()
+        )));
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(local) = env::var_os("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        candidates.push(
+            PathBuf::from(local)
+                .join("Programs")
+                .join("Microsoft VS Code")
+                .join("Code.exe"),
+        );
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = env::var_os(var)
+            && !base.is_empty()
+        {
+            candidates.push(
+                PathBuf::from(base)
+                    .join("Microsoft VS Code")
+                    .join("Code.exe"),
+            );
+        }
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            if cfg!(windows) {
+                candidates.push(dir.join("Code.exe"));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("Code.exe"));
+                }
+            } else {
+                candidates.push(dir.join("code"));
+            }
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+    }
+
+    Err(KrefError::handler_unavailable(
+        "VS Code executable was not found; install VS Code or set KREF_VSCODE",
     ))
 }
 

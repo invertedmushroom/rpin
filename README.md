@@ -15,14 +15,16 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 
 ## Status
 
-Milestone 1 is implemented:
+Milestones 1 & 2 are implemented:
 
 - `kref parse <ref>` — validate and canonicalize a `kref:` (or `kref://`) reference.
-- `kref root add <name> <path>` — map a logical storage root to a local directory.
+- `kref root add <name> <path>` / `kref root list` — map or inspect local storage roots.
 - `kref add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine]` — register a file or folder asset under a configured storage root.
-- `kref alias <asset> <alias>` — assign an immutable alias to an existing asset.
-- `kref resolve <ref>` — resolve a reference to its local path, fragment, policy, and lazy SHA-256 verification status (`schema_version: 1` JSON).
-- `kref open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in SumatraPDF, or reveal quarantined/unhandled files in the file manager.
+- `kref capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown]` — idempotently register or reuse a file or enclosing folder asset and emit a canonical reference or Markdown link.
+- `kref list` — list registered assets, aliases, verification hashes, and policies as JSON.
+- `kref alias <asset> <alias>` / `kref alias retire <alias>` — assign or retire an immutable alias.
+- `kref resolve <ref>` — resolve a reference to its local path, fragment, policy, and SHA-256 or Git commit verification status (`schema_version: 1` JSON).
+- `kref open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in SumatraPDF, open code/text/PLC files at `#Lx-Ly` in VS Code, or reveal quarantined/unhandled files in the file manager.
 - `kref relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
 - `kref install-protocol` / `kref uninstall-protocol` — register or remove the windowless `kref-open` per-user `kref:` protocol handler on Windows.
 

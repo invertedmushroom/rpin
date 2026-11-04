@@ -1,0 +1,374 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct TestEnv {
+    temp: TempDir,
+    db_path: PathBuf,
+    sumatra_exe: PathBuf,
+    vscode_exe: PathBuf,
+}
+
+impl TestEnv {
+    fn new() -> Self {
+        let temp = TempDir::new().expect("create temp dir");
+        let db_path = temp.path().join("registry").join("kref.sqlite3");
+        let bin_dir = temp.path().join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let sumatra_exe = bin_dir.join("SumatraPDF.exe");
+        let vscode_exe = bin_dir.join("Code.exe");
+        fs::write(&sumatra_exe, b"stub sumatrapdf binary").unwrap();
+        fs::write(&vscode_exe, b"stub vscode binary").unwrap();
+        Self {
+            temp,
+            db_path,
+            sumatra_exe,
+            vscode_exe,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.temp.path()
+    }
+
+    fn run<I, S>(&self, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        Command::new(env!("CARGO_BIN_EXE_kref"))
+            .args(args)
+            .env("KREF_DB", &self.db_path)
+            .env("KREF_SUMATRAPDF", &self.sumatra_exe)
+            .env("KREF_VSCODE", &self.vscode_exe)
+            .output()
+            .expect("run kref")
+    }
+
+    fn run_text<I, S>(&self, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "expected exit 0, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr, got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("stdout must be UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    fn run_json<I, S>(&self, args: I) -> Value
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let text = self.run_text(args);
+        serde_json::from_str(&text).expect("stdout must be valid JSON")
+    }
+
+    fn run_err<I, S>(&self, args: I, expected_code: i32, expected_kind: &str) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "expected exit {expected_code}, stdout: {}, stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "expected empty stdout on error, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        assert!(
+            stderr.starts_with(&format!("{expected_kind}: ")),
+            "expected stderr prefix '{expected_kind}: ', got: {stderr}"
+        );
+        stderr
+    }
+}
+
+fn run_git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("invoke git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let pdf_path = manuals_dir.join("okuma.pdf");
+    fs::write(&pdf_path, b"%PDF-1.7 okuma").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+
+    let roots = env.run_json(["root", "list"]);
+    let roots_arr = roots.as_array().unwrap();
+    assert_eq!(roots_arr.len(), 1);
+    assert_eq!(roots_arr[0]["root"], "manuals");
+    assert_eq!(roots_arr[0]["exists"], true);
+
+    let added = env.run_text(["add", pdf_path.to_str().unwrap(), "--alias", "old-okuma"]);
+    let asset_id = added.strip_prefix("kref:").unwrap();
+
+    // Assign a new preferred alias and retire the old alias.
+    env.run_text(["alias", asset_id, "okuma-svc"]);
+    assert_eq!(
+        env.run_text(["alias", "retire", "old-okuma"]),
+        "kref:old-okuma"
+    );
+
+    // Resolving via the retired alias still succeeds and flags `deprecated_alias: true`.
+    let resolved_retired = env.run_json(["resolve", "kref:old-okuma#page=10"]);
+    assert_eq!(resolved_retired["asset_id"], asset_id);
+    assert_eq!(
+        resolved_retired["aliases"],
+        serde_json::json!(["okuma-svc"])
+    );
+    assert_eq!(
+        resolved_retired["retired_aliases"],
+        serde_json::json!(["old-okuma"])
+    );
+    assert_eq!(resolved_retired["deprecated_alias"], true);
+
+    // Resolving via the active alias does not set `deprecated_alias`.
+    let resolved_active = env.run_json(["resolve", "kref:okuma-svc#page=10"]);
+    assert!(resolved_active.get("deprecated_alias").is_none());
+
+    // A retired alias can never be reassigned to another asset.
+    let other_pdf = manuals_dir.join("other.pdf");
+    fs::write(&other_pdf, b"%PDF-1.7 other").unwrap();
+    let other_added = env.run_text(["add", other_pdf.to_str().unwrap()]);
+    let other_id = other_added.strip_prefix("kref:").unwrap();
+    env.run_err(["alias", other_id, "old-okuma"], 10, "invalid_reference");
+
+    // `kref list` prefers the active alias `okuma-svc` for `canonical_reference`.
+    let assets = env.run_json(["list"]);
+    let assets_arr = assets.as_array().unwrap();
+    assert_eq!(assets_arr.len(), 2);
+    let okuma_entry = assets_arr
+        .iter()
+        .find(|item| item["asset_id"] == asset_id)
+        .unwrap();
+    assert_eq!(okuma_entry["canonical_reference"], "kref:okuma-svc");
+    assert_eq!(okuma_entry["aliases"], serde_json::json!(["okuma-svc"]));
+    assert_eq!(
+        okuma_entry["retired_aliases"],
+        serde_json::json!(["old-okuma"])
+    );
+}
+
+#[test]
+fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets() {
+    let env = TestEnv::new();
+    let jobs_dir = env.root().join("jobs");
+    let photos_dir = jobs_dir.join("repair-2026-10").join("photos");
+    fs::create_dir_all(&photos_dir).unwrap();
+    let photo = photos_dir.join("žica 038.jpg");
+    fs::write(&photo, b"jpeg bytes").unwrap();
+
+    let drop_pdf = jobs_dir.join("vendor.pdf");
+    fs::write(&drop_pdf, b"%PDF-1.7 vendor").unwrap();
+
+    env.run_text(["root", "add", "jobs", jobs_dir.to_str().unwrap()]);
+
+    // 1. Capture `vendor.pdf` with `--quarantine` and `--alias vendor-pdf`.
+    let cap1 = env.run_text([
+        "capture",
+        drop_pdf.to_str().unwrap(),
+        "--alias",
+        "vendor-pdf",
+        "--quarantine",
+        "--page",
+        "3",
+    ]);
+    assert_eq!(cap1, "kref:vendor-pdf#page=3");
+
+    // Re-capturing `vendor.pdf` without policy flags must reuse the asset and NOT clear `quarantine`!
+    let cap2 = env.run_text([
+        "capture",
+        drop_pdf.to_str().unwrap(),
+        "--page",
+        "7",
+        "--markdown",
+    ]);
+    assert_eq!(cap2, "[vendor.pdf](kref:vendor-pdf#page=7)");
+
+    let resolved_vendor = env.run_json(["resolve", "kref:vendor-pdf"]);
+    assert_eq!(
+        resolved_vendor["policy"]["quarantine"], true,
+        "re-capturing an asset must never silently clear quarantine"
+    );
+
+    // 2. Register `repair-2026-10/photos` as a folder asset, then capture a file inside it.
+    env.run_text([
+        "add",
+        photos_dir.to_str().unwrap(),
+        "--alias",
+        "repair-2026-10-photos",
+    ]);
+
+    let cap_photo = env.run_text([
+        "capture",
+        photo.to_str().unwrap(),
+        "--xywh",
+        "10,20,300,200",
+        "--markdown",
+    ]);
+    assert_eq!(
+        cap_photo,
+        "[žica 038.jpg](kref:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
+    );
+
+    // Verify `kref list` still has only 2 registered assets (the PDF and the folder, not a duplicate photo asset).
+    let list = env.run_json(["list"]);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds() {
+    let env = TestEnv::new();
+    let plc_root = env.root().join("plc");
+    let repo_dir = plc_root.join("machine-17");
+    let ladder_dir = repo_dir.join("ladder");
+    fs::create_dir_all(&ladder_dir).unwrap();
+
+    let st_file = ladder_dir.join("main.st");
+    let v1_content =
+        "PROGRAM Main\nVAR\n  spindle_ok : BOOL;\nEND_VAR\nspindle_ok := TRUE;\nEND_PROGRAM\n";
+    fs::write(&st_file, v1_content).unwrap();
+
+    // Initialize Git repository inside the `plc` storage root.
+    run_git(&repo_dir, &["init"]);
+    run_git(&repo_dir, &["config", "user.email", "test@example.com"]);
+    run_git(&repo_dir, &["config", "user.name", "Test User"]);
+    run_git(&repo_dir, &["add", "."]);
+    run_git(&repo_dir, &["commit", "-m", "Initial PLC program"]);
+    let commit1_full = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+    let commit1_short = &commit1_full[..7];
+
+    // Also create a tag named `deadbeef` (8 hex chars) to verify tag/branch names are never accepted as revisions.
+    run_git(&repo_dir, &["tag", "deadbeef"]);
+
+    env.run_text(["root", "add", "plc", plc_root.to_str().unwrap()]);
+
+    // Capture with `--pin-git` and `--lines 2-5`.
+    let captured = env.run_text([
+        "capture",
+        st_file.to_str().unwrap(),
+        "--alias",
+        "machine-17-ladder",
+        "--pin-git",
+        "--lines",
+        "2-5",
+    ]);
+    assert_eq!(
+        captured,
+        format!("kref:machine-17-ladder@{commit1_full}#L2-L5")
+    );
+
+    // Resolve using the 7-char abbreviated commit prefix.
+    let short_ref = format!("kref:machine-17-ladder@{commit1_short}#L2-L5");
+    let resolved = env.run_json(["resolve", &short_ref]);
+    assert_eq!(
+        resolved["canonical_reference"],
+        format!("kref:machine-17-ladder@{commit1_full}#L2-L5")
+    );
+    assert_eq!(resolved["verification"]["revision"], commit1_full);
+    assert_eq!(
+        resolved["fragment"],
+        serde_json::json!({ "type": "lines", "start": 2, "end": 5 })
+    );
+
+    // Plan VS Code launch (`kref open --dry-run`).
+    let plan = env.run_json(["open", "--dry-run", &short_ref]);
+    assert_eq!(plan["action"], "viewer");
+    assert_eq!(plan["handler"], "vscode");
+    let expected_goto = format!(
+        "{}:2:1",
+        resolved["location"]["resolved_path"].as_str().unwrap()
+    );
+    assert_eq!(
+        plan["args"],
+        serde_json::json!(["--reuse-window", "--goto", expected_goto])
+    );
+
+    // Tag named `deadbeef` must NOT resolve as a commit hash unless the commit OID actually starts with `deadbeef`.
+    if !commit1_full.starts_with("deadbeef") {
+        env.run_err(
+            ["resolve", "kref:machine-17-ladder@deadbeef#L1-L2"],
+            22,
+            "missing_file",
+        );
+    }
+
+    // Out-of-bounds line range (`#L2-L50` on a 6-line file) must fail with `missing_file` (22).
+    env.run_err(
+        [
+            "resolve",
+            &format!("kref:machine-17-ladder@{commit1_short}#L2-L50"),
+        ],
+        22,
+        "missing_file",
+    );
+
+    // PDF page selector on a `.st` code file must fail with `unsupported_fragment` (11).
+    env.run_err(
+        ["open", "--dry-run", "kref:machine-17-ladder#page=1"],
+        11,
+        "unsupported_fragment",
+    );
+
+    // Modify `main.st` in the working tree: the pinned `@commit1` reference must now fail with `missing_file` (22)
+    // instead of opening drifted lines in VS Code!
+    let v2_content = "// Added header line 1\n// Added header line 2\nPROGRAM Main\nVAR\n  spindle_ok : BOOL;\nEND_VAR\nspindle_ok := FALSE;\nEND_PROGRAM\n";
+    fs::write(&st_file, v2_content).unwrap();
+    env.run_err(["open", "--dry-run", &short_ref], 22, "missing_file");
+
+    // Commit v2 and verify a reference pinned to `commit2` resolves and opens cleanly!
+    run_git(&repo_dir, &["add", "."]);
+    run_git(&repo_dir, &["commit", "-m", "Update spindle logic"]);
+    let commit2_full = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+    let commit2_short = &commit2_full[..7];
+
+    let resolved_v2 = env.run_json([
+        "resolve",
+        &format!("kref:machine-17-ladder@{commit2_short}#L3-L8"),
+    ]);
+    assert_eq!(
+        resolved_v2["canonical_reference"],
+        format!("kref:machine-17-ladder@{commit2_full}#L3-L8")
+    );
+    assert_eq!(resolved_v2["verification"]["revision"], commit2_full);
+}

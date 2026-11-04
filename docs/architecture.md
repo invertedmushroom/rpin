@@ -2,26 +2,27 @@
 
 This document describes implemented behavior only. Proposals and unbuilt scope belong in [`docs/plan/`](plan/README.md).
 
-## Current state (Milestone 1)
+## Current state (Milestones 1 & 2)
 
-`kref` implements Milestone 1 ("a reference that survives a moved folder"):
+`kref` implements Milestone 1 (*"a reference that survives a moved folder"*) and Milestone 2 (*developer integration, Git revision pinning, VS Code line-range handler, alias retirement, and idempotent capture*):
 
 - **URI parsing and canonicalization (`src/reference.rs`):** parses opaque `kref:` URIs as well as `kref://` and `kref://<asset>/` authority forms produced by Logseq and Windows `ShellExecute`, validates portable member names and typed fragments (`#page=`, `#L`, `#t=`, `#xywh=`), and formats canonical opaque `kref:` URIs without filesystem access.
-- **Machine-local SQLite registry and resolver (`src/registry.rs`):** manages storage root mappings (`roots`), registered file/folder assets (`assets`), and immutable human-readable aliases (`aliases`) in `%LOCALAPPDATA%\kref\kref.sqlite3` (or `KREF_DB` / `--db <path>`). Stores locations strictly as `(root_name, relative_path)`. Lazily computes and verifies SHA-256 on `resolve`, supports explicit path relinking and SHA-256 root scanning (`relink --scan`), and resolves folder members with Unicode NFC + Windows case-insensitive matching while preserving on-disk spelling and root containment.
-- **Safe viewer planning and execution (`src/opener.rs`):** builds a `LaunchPlan` (`Viewer` or `RevealInFileManager`) using direct argument arrays (`std::process::Command::args`), never shell command strings. Quarantined assets are restricted to file-manager reveal (`explorer.exe /select,<path>`). Normal PDFs open in `SumatraPDF` (`-page <N> <path>` or `<path>`).
+- **Machine-local SQLite registry and resolver (`src/registry.rs`):** manages storage root mappings (`roots`), registered file/folder assets (`assets`), and immutable human-readable aliases (`aliases`, including `retired` state) in `%LOCALAPPDATA%\kref\registry.sqlite3` (or `KREF_DB` / `--db <path>`). Stores locations strictly as `(root_name, relative_path)`. Lazily computes and verifies SHA-256 for unchanging files, expands and verifies Git commit revisions (`@<revision>`) against the enclosing Git repository and working tree, validates `#Lx-Ly` line bounds, supports idempotent `capture`, and supports explicit or SHA-256-scanned relinking (`relink --scan`).
+- **Safe viewer planning and execution (`src/opener.rs`):** builds a `LaunchPlan` (`Viewer` or `RevealInFileManager`) using direct argument arrays (`std::process::Command::args`), never shell command strings. Quarantined assets are restricted to file-manager reveal (`explorer.exe /select,<path>`). Normal PDFs open in `SumatraPDF` (`-page <N> <path>` or `<path>`). Text, code, config, PLC, and CNC files open in `VS Code` (`Code.exe --reuse-window --goto <path>:<start>:1` or `--reuse-window <path>`).
 - **Windows protocol registration and windowless launcher (`src/protocol.rs`, `src/bin/kref-open.rs`):** `kref install-protocol` and `kref uninstall-protocol` manage the per-user `HKCU\Software\Classes\kref` protocol entry pointing to `kref-open.exe` (`#![cfg_attr(windows, windows_subsystem = "windows")]`).
 
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
 | `src/reference.rs` | Dependency-free URI parsing, `kref://` normalization, canonical formatting, and error exit codes | None |
-| `src/registry.rs` | SQLite schema, root mappings, asset registration, immutable aliases, lazy SHA-256 verification, `resolve`, and `relink` | Machine-local SQLite (`roots`, `assets`, `aliases`) |
-| `src/opener.rs` | Quarantine gate, `SumatraPDF` discovery (`KREF_SUMATRAPDF`), `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
+| `src/registry.rs` | SQLite schema, root mappings, asset registration, `capture`, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, Git `@<revision>` verification, `resolve`, and `relink` | Machine-local SQLite (`roots`, `assets`, `aliases`) |
+| `src/opener.rs` | Quarantine gate, `SumatraPDF` (`KREF_SUMATRAPDF`) and `VS Code` (`KREF_VSCODE`) discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs` | Per-user `HKCU\Software\Classes\kref` protocol installation and removal | `HKCU\Software\Classes\kref` (or `KREF_PROTOCOL_REG_KEY`) |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, CLI flag helpers) | None |
-| `src/main.rs` | `kref` CLI (`parse`, `root add`, `add`, `alias`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`) | Delegates to `registry` / `protocol` |
+| `src/main.rs` | `kref` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`) | Delegates to `registry` / `protocol` |
 | `src/bin/kref-open.rs` | Windowless `kref:` protocol handler binary | Appends errors to `%LOCALAPPDATA%\kref\kref-open.log` |
 | `tests/parse_cli.rs` | CLI `parse` output and exit code tests | None |
-| `tests/milestone1_cli.rs` | End-to-end Milestone 1 CLI integration tests (moved root, relink, quarantine, UTF-8 members, protocol install) | Temporary directories and isolated registry keys |
+| `tests/milestone1_cli.rs` | Milestone 1 CLI integration tests (moved root, relink, quarantine, UTF-8 members, protocol install) | Temporary directories and isolated registry keys |
+| `tests/milestone2_cli.rs` | Milestone 2 CLI integration tests (`root list`, `list`, `alias retire`, `capture`, VS Code `#L`, Git `@<revision>` pinning) | Temporary directories and Git repositories |
 
 ## Verification
 
