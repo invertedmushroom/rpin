@@ -4,9 +4,8 @@ This directory contains stability and behavioral contracts for subsystem seams.
 
 ## Current Contracts
 
-- [`reference-syntax.md`](reference-syntax.md): implemented URI parsing, formatting and parse error exit codes.
-
-A separate `kref resolve` JSON contract remains planned, because external adapters depend on it.
+- [`reference-syntax.md`](reference-syntax.md): implemented URI parsing, `kref://` protocol compatibility, canonical formatting, and error exit codes.
+- [`resolve-json.md`](resolve-json.md): versioned JSON schema (`schema_version: 1`) for `kref resolve` and `kref open --dry-run`.
 
 ## How To Use
 

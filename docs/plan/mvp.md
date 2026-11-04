@@ -1,12 +1,12 @@
 # MVP: a reference that survives a moved folder
 
-- **Status:** Proposed
+- **Status:** Milestone 1 implemented (Milestones 2–4 proposed)
 - **Goal:** A `kref:` link clicked in a Logseq or Obsidian note opens the referenced file fragment. The link still works after the file's storage root moves to another drive.
 - **History:** Incorporates the design review from PR #1 (closed, 2026-11-04). This document is the single plan. Accepted decisions move into contracts as code implements them.
 
 ## Milestones
 
-1. **Working reference:** parse a reference, resolve a registered PDF, and open the PDF at the referenced page. Verified with a moved storage root.
+1. **Working reference (Implemented):** parse a reference, resolve a registered PDF, and open the PDF at the referenced page. Verified with a moved storage root.
 2. **Developer integration:** VS Code handler, Git revision pinning, line ranges, alias management.
 3. **Engineering media:** photos, video time ranges, image regions, selection sets, and later map features.
 4. **AI and collaboration:** scoped retrieval through an MCP server, AI access rules, shared registries, collaboration tools.
@@ -15,12 +15,12 @@ Milestone 1 must be usable on its own before any server, web UI, or MCP interfac
 
 ## Milestone 1 steps
 
-1. **Protocol spike:** a throwaway, windowless, per-user `kref:` handler that logs the exact argument that Windows passes to the handler. Click test links in Logseq and Obsidian. Done when the log shows whether `#`, percent-encoding, UTF-8, and quoting survive each path, and the handler is uninstalled.
-2. **Reference parser:** the normative grammar in `docs/contracts/reference-syntax.md`, a parser with table-driven tests, and `kref parse`. Done when every valid and invalid example in the contract has a passing test.
-3. **Manual registry:** `kref root add`, `kref add`, `kref alias`, and `kref resolve` over machine-local SQLite. Only explicitly registered files enter the registry. Done when `kref resolve` returns the versioned JSON result for a registered PDF.
-4. **PDF opening:** `kref open kref:okuma-svc#page=142` launches SumatraPDF with the argument list `-page 142 <path>`. Done when the same link opens the same page after only the root mapping changes.
-5. **Protocol installation:** `kref install-protocol` and `kref uninstall-protocol` register the windowless `kref-open` binary. Done when a click in Logseq and in Obsidian opens the fragment without a console window.
-6. **Explicit relink:** `kref relink <asset> <path>`. Hash-based relocation comes later.
+1. **Protocol spike (Done):** verified how Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`) pass `kref:` links to a per-user `HKCU\Software\Classes\kref` handler, documented the `kref://` and empty-path `/` canonicalization in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), and removed the spike handler.
+2. **Reference parser (Done):** normative grammar in [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md), table-driven tests in `src/reference.rs`, and `kref parse`.
+3. **Manual registry (Done):** `kref root add`, `kref add`, `kref alias`, and `kref resolve` over machine-local SQLite (`src/registry.rs`), returning the versioned JSON result (`schema_version: 1`) documented in [`docs/contracts/resolve-json.md`](../contracts/resolve-json.md).
+4. **PDF opening (Done):** `kref open kref:okuma-svc#page=142` launches `SumatraPDF` with `-page 142 <path>` (`src/opener.rs`), verified across a moved storage root in `tests/milestone1_cli.rs`.
+5. **Protocol installation (Done):** `kref install-protocol` and `kref uninstall-protocol` (`src/protocol.rs`) register the windowless `kref-open` binary (`src/bin/kref-open.rs`).
+6. **Explicit relink (Done):** `kref relink <asset> (<path> | --scan)` (`src/registry.rs`), supporting both explicit path relinking and SHA-256 root scanning with `ambiguous_relocation` detection.
 
 ## Identity model
 
@@ -41,7 +41,7 @@ Registration records size and modification time immediately and marks the SHA-25
 
 ### Relocation
 
-Hash equality proves equal content, not equal identity: two folders can hold byte-identical manuals. When exactly one confirmed candidate exists in the asset's root, `kref` can repair the location. When several candidates exist, `kref` reports `ambiguous_relocation` and changes nothing. Milestone 1 implements explicit `relink` only.
+Hash equality proves equal content, not equal identity: two folders can hold byte-identical manuals. When exactly one confirmed candidate exists in the asset's root, `kref` can repair the location. When several candidates exist, `kref` reports `ambiguous_relocation` and changes nothing.
 
 ### Registry storage
 
@@ -53,48 +53,7 @@ Each machine keeps its registry in machine-local SQLite. Live SQLite files are n
 kref:<asset>[@<revision>][/<member>...][#<fragment>]
 ```
 
-Step 2 turns this summary into the normative contract `docs/contracts/reference-syntax.md`.
-
-- **Asset:** an alias or an asset ID. Aliases and IDs never contain `/`, `@`, or `#`.
-- **Revision:** a Git commit hash. `kref` emits the full hash. Input may use an abbreviation of at least 7 hex characters, which resolution expands and rejects when ambiguous. Branch and tag names are not revisions.
-- **Member:** one or more percent-encoded UTF-8 path segments inside a folder asset. Decoding happens exactly once, and `+` is not a space. Each decoded segment must be a portable filename (see [Member names](#member-names)).
-- **Fragment:** exactly one selector:
-
-| Media | Fragment | Meaning |
-|---|---|---|
-| PDF | `page=142` | Physical page, 1-based. The `page=label:` prefix is reserved for printed page labels such as `5-12`. |
-| Text and code | `L220` or `L220-L246` | 1-based, inclusive. RFC 5147 `line=` is not accepted until a consumer needs it. |
-| Video and audio | `t=125` or `t=125,175` | Seconds, non-negative, at most 3 decimals. The end is strictly after the start. |
-| Image region | `xywh=10,20,300,200` | Pixels. Width and height are positive. |
-
-The parser rejects unknown, malformed, and combined selectors. A failed reference never opens a different location.
-
-### Member names
-
-Roots map across Windows and Linux, so a decoded member segment must be a valid filename on both. The parser rejects a segment that:
-- is empty, `.`, or `..`
-- contains a control character, `/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, or `|`. A `:` would also address an NTFS alternate data stream.
-- ends with a dot or a space. Windows silently strips these, so `a.pdf.` would open `a.pdf`.
-- is a reserved Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`), case-insensitively, with or without an extension.
-
-The resolver compares member names case-insensitively on Windows and after Unicode NFC normalization on all platforms. The resolver keeps the on-disk spelling. A file whose name fails these rules can still be registered as its own asset.
-
-### Errors
-
-Each error class has a stable kind and exit code, so adapters can branch without parsing messages:
-
-| Kind | Exit code | Stage |
-|---|---|---|
-| `invalid_reference` | 10 | parse |
-| `unsupported_fragment` | 11 | parse |
-| `unknown_asset` | 20 | resolve |
-| `unmapped_root` | 21 | resolve |
-| `missing_file` | 22 | resolve |
-| `ambiguous_relocation` | 23 | resolve |
-| `handler_unavailable` | 30 | open |
-| `policy_denied` | 31 | open |
-
-`kref resolve` returns versioned JSON containing the canonical reference, asset ID, location status, fragment, and verification state. The local CLI may print paths. A future HTTP or MCP interface treats paths as sensitive and has its own authorization boundary.
+See the normative contract [`docs/contracts/reference-syntax.md`](../contracts/reference-syntax.md).
 
 ## Policy attributes
 
@@ -117,6 +76,8 @@ A future AI interface denies access unless an explicit rule grants that operatio
 
 ## Acceptance scenarios
 
+All Milestone 1 acceptance scenarios are verified in `tests/milestone1_cli.rs` and `src/reference.rs`:
+
 | Scenario | Expected behavior |
 |---|---|
 | Storage root moves from `E:\manuals` to `F:\manuals` | The reference opens after only the root mapping changes. |
@@ -127,16 +88,9 @@ A future AI interface denies access unless an explicit rule grants that operatio
 | Input contains `..`, an encoded `/`, or a malformed fragment | Parsing fails, and no viewer launches. |
 | A quarantined program is opened | No program launches. Only reveal in file manager. |
 
-## Candidate invariants
+## Enforced invariants
 
-These invariants move into [`docs/invariants.md`](../invariants.md) when code enforces them:
-
-- `kref` never moves, renames, or writes asset files.
-- An issued alias never points to a different asset.
-- A location is stored as a root name plus a relative path, never as an absolute path.
-- A quarantined asset never reaches an opening handler.
-- Only a unique full SHA-256 match repairs a location. Size or modification-time equality never counts as verification.
-- A reference that fails to parse or resolve never launches a viewer.
+Milestone 1 invariants are promoted to and tracked in [`docs/invariants.md`](../invariants.md).
 
 ## Deferred
 
@@ -144,8 +98,8 @@ These invariants move into [`docs/invariants.md`](../invariants.md) when code en
 - **Durable code anchors:** a stored W3C `TextQuoteSelector` (quoted text, context, revision). Re-anchoring is never silent. Milestone 2 starts with revision-pinned line ranges.
 - Capture integrations, HTTP previews, full-text search and OCR, the MCP server, the Arch `xdg-mime` handler, and collaboration.
 
-## Open questions
+## Resolved spike questions & remaining open questions
 
-1. **Authority form:** do note applications rewrite `kref:x` to `kref://x`? The protocol spike decides whether the parser accepts `kref://`.
-2. **Raw characters:** do note applications percent-encode spaces and UTF-8 before invoking the handler, or pass them raw? The protocol spike decides which raw characters the parser accepts.
-3. **Printed page labels:** which PDF viewers can open a page by its label? This decides when `page=label:` is worth implementing.
+1. **Authority form (Resolved in Step 1):** Logseq's `mldoc` link formatter rewrites `[Manual](kref:okuma-svc#page=142)` to `kref://okuma-svc#page=142`, and Windows `ShellExecute` (`UrlCanonicalizeW`) turns an empty-path authority URI into `kref://okuma-svc/#page=142`. `reference::parse` accepts `kref://` (and strips a single empty root slash before `#` or end-of-string), while always emitting canonical opaque `kref:` URIs.
+2. **Raw characters (Resolved in Step 1):** Percent-encoded UTF-8 (`%C5%BEica%20A.jpg`) and `#` fragments survive Logseq and Windows `ShellExecute` intact without double-encoding.
+3. **Printed page labels (Open for Milestone 3+):** which PDF viewers can open a page by its label? This decides when `page=label:` is worth implementing.

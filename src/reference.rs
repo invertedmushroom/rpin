@@ -1,9 +1,13 @@
 //! Parse portable `kref:` references without accessing the filesystem.
 //!
 //! Wire format is documented in `docs/contracts/reference-syntax.md`.
-//! This module is intentionally dependency-free and performs no I/O.
+//! This module performs no filesystem or network I/O.
 
 use std::fmt;
+
+use serde::Serialize;
+
+const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
@@ -13,9 +17,12 @@ pub struct Reference {
     pub fragment: Option<Fragment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Fragment {
-    PdfPage(u32),
+    PdfPage {
+        page: u32,
+    },
     Lines {
         start: u32,
         end: u32,
@@ -36,20 +43,40 @@ pub enum Fragment {
 pub enum ErrorKind {
     InvalidReference,
     UnsupportedFragment,
+    UnknownAsset,
+    UnmappedRoot,
+    MissingFile,
+    AmbiguousRelocation,
+    HandlerUnavailable,
+    PolicyDenied,
 }
 
 impl ErrorKind {
+    #[must_use]
     pub const fn code(self) -> u8 {
         match self {
             Self::InvalidReference => 10,
             Self::UnsupportedFragment => 11,
+            Self::UnknownAsset => 20,
+            Self::UnmappedRoot => 21,
+            Self::MissingFile => 22,
+            Self::AmbiguousRelocation => 23,
+            Self::HandlerUnavailable => 30,
+            Self::PolicyDenied => 31,
         }
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::InvalidReference => "invalid_reference",
             Self::UnsupportedFragment => "unsupported_fragment",
+            Self::UnknownAsset => "unknown_asset",
+            Self::UnmappedRoot => "unmapped_root",
+            Self::MissingFile => "missing_file",
+            Self::AmbiguousRelocation => "ambiguous_relocation",
+            Self::HandlerUnavailable => "handler_unavailable",
+            Self::PolicyDenied => "policy_denied",
         }
     }
 }
@@ -61,14 +88,16 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    const fn invalid(detail: &'static str) -> Self {
+    #[must_use]
+    pub const fn invalid(detail: &'static str) -> Self {
         Self {
             kind: ErrorKind::InvalidReference,
             detail,
         }
     }
 
-    const fn unsupported() -> Self {
+    #[must_use]
+    pub const fn unsupported() -> Self {
         Self {
             kind: ErrorKind::UnsupportedFragment,
             detail: "unknown fragment selector",
@@ -84,16 +113,26 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parse a standalone opaque URI. The parser never guesses another URI scheme
-/// or opens an unrelated asset when input is malformed.
+/// Parse a standalone `kref:` URI.
+///
+/// Canonical `kref:` URIs are opaque (`kref:<asset>...`). Because note
+/// applications such as Logseq rewrite custom schemes to `kref://<asset>...`
+/// and Windows `ShellExecute` canonicalizes an empty authority path by
+/// inserting a single `/`, the parser accepts `kref://` on input and strips a
+/// single empty root slash immediately after `<asset>[@<revision>]`. Output
+/// formatting always emits the canonical opaque `kref:` form.
 ///
 /// # Errors
 ///
 /// Returns a typed error for invalid or unsupported URI syntax.
 pub fn parse(raw: &str) -> Result<Reference, ParseError> {
-    let body = raw
-        .strip_prefix("kref:")
-        .ok_or(ParseError::invalid("expected kref: scheme"))?;
+    let (body, authority_form) = if let Some(rest) = raw.strip_prefix("kref://") {
+        (rest, true)
+    } else if let Some(rest) = raw.strip_prefix("kref:") {
+        (rest, false)
+    } else {
+        return Err(ParseError::invalid("expected kref: scheme"));
+    };
     if body.is_empty() || raw.len() > 4096 {
         return Err(ParseError::invalid("empty or excessively long reference"));
     }
@@ -112,9 +151,12 @@ pub fn parse(raw: &str) -> Result<Reference, ParseError> {
     };
     let asset = parse_asset(asset)?;
 
+    let remaining: Vec<&str> = parts.collect();
     let mut members = Vec::new();
-    for part in parts {
-        members.push(decode_member(part)?);
+    if !(authority_form && remaining.as_slice() == [""]) {
+        for part in remaining {
+            members.push(decode_member(part)?);
+        }
     }
 
     let fragment = fragment_raw.map(parse_fragment).transpose()?;
@@ -126,7 +168,12 @@ pub fn parse(raw: &str) -> Result<Reference, ParseError> {
     })
 }
 
-fn parse_asset(raw: &str) -> Result<String, ParseError> {
+/// Validate a lowercase ASCII identifier used as an alias or storage root name.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` when the name is not `[a-z][a-z0-9_-]{0,63}`.
+pub fn parse_alias(raw: &str) -> Result<String, ParseError> {
     let bytes = raw.as_bytes();
     if bytes.first().is_some_and(u8::is_ascii_lowercase)
         && bytes.len() <= 64
@@ -134,17 +181,74 @@ fn parse_asset(raw: &str) -> Result<String, ParseError> {
             .iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
     {
-        return Ok(raw.to_owned());
+        Ok(raw.to_owned())
+    } else {
+        Err(ParseError::invalid("invalid alias or root name"))
+    }
+}
+
+/// Parse an asset alias or 26-character Crockford Base32 ID, optionally
+/// prefixed with `kref:`.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the input is not a bare asset alias or ID.
+pub fn parse_asset_ident(raw: &str) -> Result<String, ParseError> {
+    let stripped = raw.strip_prefix("kref:").unwrap_or(raw);
+    parse_asset(stripped)
+}
+
+/// Returns `true` when a canonical asset identifier is a 26-character
+/// Crockford Base32 asset ID rather than a human-readable alias.
+#[must_use]
+pub fn is_asset_id(asset: &str) -> bool {
+    asset.as_bytes().first().is_some_and(u8::is_ascii_digit)
+}
+
+/// Encode 128 random bits into a 26-character uppercase Crockford Base32 ID.
+#[must_use]
+pub fn encode_asset_id(bytes: [u8; 16]) -> String {
+    let value = u128::from_be_bytes(bytes);
+    let mut out = String::with_capacity(26);
+    let first = ((value >> 125) & 0x07) as usize;
+    out.push(char::from(CROCKFORD_ALPHABET[first]));
+    for index in 0..25 {
+        let shift = 120 - (index * 5);
+        let symbol = ((value >> shift) & 0x1F) as usize;
+        out.push(char::from(CROCKFORD_ALPHABET[symbol]));
+    }
+    out
+}
+
+/// Generate a fresh 128-bit random asset ID.
+///
+/// # Errors
+///
+/// Returns an error if the OS random number generator fails.
+pub fn generate_asset_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("failed to generate random asset ID: {e}"))?;
+    Ok(encode_asset_id(bytes))
+}
+
+/// Parse and normalize an asset identifier (either a lowercase alias or a
+/// 26-character Crockford Base32 ID).
+///
+/// # Errors
+///
+/// Returns [`ParseError`] if `raw` is neither a valid alias nor a valid
+/// 26-character Crockford Base32 ID.
+pub fn parse_asset(raw: &str) -> Result<String, ParseError> {
+    if let Ok(alias) = parse_alias(raw) {
+        return Ok(alias);
     }
 
+    let bytes = raw.as_bytes();
     // 128 random bits fit in 26 Crockford Base32 symbols; the first symbol
     // can only be 0..7 because the encoding has two unused high bits.
     if bytes.len() == 26 && matches!(bytes[0], b'0'..=b'7') {
         let uppercase = raw.to_ascii_uppercase();
-        if uppercase
-            .bytes()
-            .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
-        {
+        if uppercase.bytes().all(|c| CROCKFORD_ALPHABET.contains(&c)) {
             return Ok(uppercase);
         }
     }
@@ -198,7 +302,13 @@ fn decode_member(raw: &str) -> Result<String, ParseError> {
     Ok(member)
 }
 
-fn validate_member(name: &str) -> Result<(), ParseError> {
+/// Validate a decoded portable filename segment.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the segment is not a portable filename on
+/// both Windows and Linux.
+pub fn validate_member(name: &str) -> Result<(), ParseError> {
     if name.is_empty()
         || name.len() > 255
         || name == "."
@@ -291,7 +401,9 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         if label.starts_with("label:") {
             return Err(ParseError::unsupported());
         }
-        return Ok(Fragment::PdfPage(positive(label)?));
+        return Ok(Fragment::PdfPage {
+            page: positive(label)?,
+        });
     }
     if let Some(lines) = raw.strip_prefix('L') {
         let (start, end) = lines.split_once('-').map_or((lines, lines), |(a, b)| {
@@ -365,7 +477,7 @@ impl fmt::Display for Reference {
             write!(f, "/{}", encode_member(member))?;
         }
         match &self.fragment {
-            Some(Fragment::PdfPage(page)) => write!(f, "#page={page}")?,
+            Some(Fragment::PdfPage { page }) => write!(f, "#page={page}")?,
             Some(Fragment::Lines { start, end }) if start == end => write!(f, "#L{start}")?,
             Some(Fragment::Lines { start, end }) => write!(f, "#L{start}-L{end}")?,
             Some(Fragment::Time { start_ms, end_ms }) => {
@@ -390,18 +502,30 @@ impl fmt::Display for Reference {
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorKind, Fragment, parse};
+    use super::{ErrorKind, Fragment, encode_asset_id, generate_asset_id, parse};
 
     #[test]
     fn valid_and_canonical_examples() {
         for (input, expected) in [
             ("kref:okuma-svc#page=142", "kref:okuma-svc#page=142"),
+            ("kref://okuma-svc#page=142", "kref:okuma-svc#page=142"),
+            ("kref://okuma-svc/#page=142", "kref:okuma-svc#page=142"),
+            ("kref://okuma-svc", "kref:okuma-svc"),
+            ("kref://okuma-svc/", "kref:okuma-svc"),
             (
                 "kref:machine-17-ladder@3F2A1C7#L220-L246",
                 "kref:machine-17-ladder@3f2a1c7#L220-L246",
             ),
             (
+                "kref://machine-17-ladder@3F2A1C7/#L220-L246",
+                "kref:machine-17-ladder@3f2a1c7#L220-L246",
+            ),
+            (
                 "kref:repair-2026-10-photos/038.jpg",
+                "kref:repair-2026-10-photos/038.jpg",
+            ),
+            (
+                "kref://repair-2026-10-photos/038.jpg",
                 "kref:repair-2026-10-photos/038.jpg",
             ),
             (
@@ -417,10 +541,18 @@ mod tests {
                 "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
                 "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
             ),
+            (
+                "kref://repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+                "kref:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
+            ),
             ("kref:x/%7e%2b%252e%252e", "kref:x/~%2B%252e%252e"),
             (
                 "kref:0123456789ABCDEFGHJKMNPQRS",
                 "kref:0123456789ABCDEFGHJKMNPQRS",
+            ),
+            (
+                "kref://0123456789ABCDEFGHJKMNPQRS/#page=1",
+                "kref:0123456789ABCDEFGHJKMNPQRS#page=1",
             ),
         ] {
             let result = parse(input).unwrap_or_else(|e| panic!("{input}: {e}"));
@@ -443,6 +575,14 @@ mod tests {
 
     #[test]
     fn asset_ids_cover_the_full_128_bit_range() {
+        assert_eq!(encode_asset_id([0u8; 16]), "00000000000000000000000000");
+        assert_eq!(encode_asset_id([0xFFu8; 16]), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+        let generated = generate_asset_id().unwrap();
+        assert_eq!(
+            parse(&format!("kref:{generated}")).unwrap().asset,
+            generated
+        );
+
         for asset in [
             "00000000000000000000000000",
             "40000000000000000000000000",
@@ -531,9 +671,14 @@ mod tests {
             "file:x",
             "KREF:x",
             "kref:",
-            "kref://x",
+            "kref://",
+            "kref:///",
+            "kref://#page=1",
+            "kref:x/",
+            "kref:x/#page=1",
+            "kref://x//a",
+            "kref://x/a/",
             "kref:Upper",
-            "kref://manual",
             "kref:x/../secret",
             "kref:x#L220-L219",
             "kref:1",
