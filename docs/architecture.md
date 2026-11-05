@@ -1,23 +1,34 @@
 # Architecture Reference
 
-This document describes implemented behavior only. Proposals and unbuilt scope belong in [`docs/plan/`](plan/README.md).
+This document describes implemented behavior only. Proposals and unbuilt scope belong in [`docs/plan/`](plan/README.md). Keep exact identifiers verbatim; link to the owning document instead of restating guarantees — reference syntax and fragments: [`contracts/reference-syntax.md`](contracts/reference-syntax.md), resolution/verification/repair JSON: [`contracts/resolve-json.md`](contracts/resolve-json.md), hard constraints: [`invariants.md`](invariants.md). CLI flags are declared by `src/main.rs` and `rpin help`.
 
 ## Overview
 
-`rpin` (Rootpin) is a local-first asset registry and reference resolver divided into five core subsystems:
+`rpin` (Rootpin) is a local-first asset registry and reference resolver. Immutable 128-bit Crockford Base32 asset IDs (plus active/retired aliases) map to `(root_name, relative_path)` locations in `%LOCALAPPDATA%\rpin\registry.sqlite3` (`RPIN_DB` / `--db <path>` override). Verification is lazy SHA-256 (`"verified"` standalone/Git-pinned files vs `"folder_member"` members) plus Git `@<revision>` commit checks. Subsystems: capture and safe opening (CLI, windowless `rpin:` protocol handler `rpin-open`, Explorer context menu, [VS Code](../editors/vscode-rpin/README.md) and [SumatraPDF](../editors/sumatrapdf/README.md) capture integrations); inspection and repair (`of`, `audit`, `repair`, `relink`, `revalidate`); metadata-only portable manifests (`export` / `import`).
 
-- **Identity, storage roots, and resolution:** `rpin` crate/CLI, `rpin:` URI scheme, `%LOCALAPPDATA%\rpin\registry.sqlite3` default storage, immutable 128-bit Crockford Base32 asset IDs, active/retired aliases, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), and Git `@<revision>` commit verification.
-- **Capture and safe opening:** `rpin capture` (`--json`, `--copy`, `--markdown`, `--folder-member`, `--page`, `--lines`, `--pin-git`, optional aliases), `rpin open [--dry-run]`, windowless `rpin-open` protocol and context-menu handler (`HKCU\Software\Classes` with foreign-handler ownership verification), [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection capture, and [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture.
-- **Inspection, audit, repair, and revalidation:** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` (with old-vs-new SHA-256 and byte-size preview).
-- **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`) and transactional import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, on-disk verification/absence reporting, monotonic policy merging, and deterministic conflict detection.
+## Execution Flows
 
-### Core Subsystems
+Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `->` sync step, `=>` return/emission, `::` state read/write, `|` branch/fallback, `&` parallel.
 
-- **URI parsing and canonicalization (`src/reference.rs`):** parses opaque `rpin:` URIs as well as `rpin://` and `rpin://<asset>/` authority forms produced by Logseq and Windows `ShellExecute`, validates portable member names and typed fragments (`#page=`, `#L`, `#t=`, `#xywh=`, plus reserved `#annot=<id>`), rejects legacy `kref:` schemes, and formats canonical opaque `rpin:` URIs without filesystem access.
-- **Machine-local SQLite registry and resolver (`src/registry.rs`):** manages storage root mappings (`roots`), registered file/folder assets (`assets`), and immutable human-readable aliases (`aliases`, including `retired` state) in `%LOCALAPPDATA%\rpin\registry.sqlite3` (or `RPIN_DB` / `--db <path>`). Stores locations strictly as `(root_name, relative_path)`. Lazily computes and verifies SHA-256 for unchanging files, expands and verifies Git commit revisions (`@<revision>`) against the enclosing Git repository and working tree, validates `#Lx-Ly` line bounds, supports idempotent `capture`, and supports explicit or SHA-256-scanned relinking (`relink --scan`).
-- **Reverse lookup, read-only audit, guided repair, and explicit revalidation (`src/audit.rs`):** implements `Registry::capture_outcome()` (`rpin capture --json`), `Registry::reverse_lookup()` (`rpin of <path>`), `Registry::audit()` (`rpin audit [--json]`), `Registry::repair()` (`rpin repair [--dry-run] [<asset>]`), `Registry::revalidate()` (`rpin revalidate <asset>`), and `copy_to_clipboard()` (using `CREATE_NO_WINDOW` on Windows).
-- **Safe viewer planning and execution (`src/opener.rs`):** builds a `LaunchPlan` (`Viewer` or `RevealInFileManager`) using direct argument arrays (`std::process::Command::args`), never shell command strings. Quarantined assets are restricted to file-manager reveal (`explorer.exe /select,<path>`). Normal PDFs open in `SumatraPDF` (`-page <N> <path>` or `<path>`). Text, code, config, PLC, and CNC files open in `VS Code` (`Code.exe --reuse-window --goto <path>:<start>:1` or `--reuse-window <path>`).
-- **Windows protocol and Explorer context-menu registration (`src/protocol.rs`, `src/bin/rpin-open.rs`):** `rpin install-protocol` and `rpin uninstall-protocol` manage the per-user `HKCU\Software\Classes\rpin` protocol entry pointing to `rpin-open.exe` (`#![cfg_attr(windows, windows_subsystem = "windows")]`) after verifying ownership. `rpin install-context-menu` and `rpin uninstall-context-menu` manage per-user Windows Explorer context-menu verbs for files and folders pointing to `rpin-open.exe`. When a GUI-triggered open or capture fails, `rpin-open` logs to `%LOCALAPPDATA%\rpin\rpin-open.log` and displays a native Windows warning dialog.
+```text
+@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(explorer /select,) | Viewer(SumatraPDF -page <N> | Code --reuse-window --goto <path>:<line>:1) -> execute_launch | --dry-run => plan only
+
+@FLOW [Capture]: rpin capture <path> -> lib::capture_with_db -> parse_capture_options -> Registry::capture_outcome (idempotent; preserves quarantine/sensitivity/license) :: assets,aliases => CaptureOutcome(canonical | markdown) -> --copy? copy_to_clipboard & --json? stdout
+
+@FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | ok => AuditReport [--json]
+
+@FLOW [Repair]: rpin repair [<asset>] -> repair_single_asset -> byte-size shortlist -> unique sha256 match :: assets.relative_path | ambiguous_relocation(23) => abort, no mutation
+
+@FLOW [Revalidate]: rpin revalidate <asset> -> revalidate_outcome (old vs new sha256 + byte size) -> --dry-run => preview only | :: assets
+
+@FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
+
+@FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog
+```
+
+Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias immutability, source-asset protection) are indexed in [`invariants.md`](invariants.md).
+
+## Module & Seam Map
 
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
