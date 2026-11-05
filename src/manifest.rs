@@ -7,7 +7,9 @@
 //! never exported.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -62,7 +64,7 @@ pub enum ImportAction {
 pub enum ImportTargetStatus {
     Verified,
     DirectoryPresent,
-    PresentUnhashed,
+    PresentUnverified,
     MissingFile,
     OfflineRoot,
     UnmappedRoot,
@@ -99,7 +101,7 @@ pub struct ImportEntryReport {
     pub target_status: ImportTargetStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ImportSummaryCounts {
     pub total_entries: usize,
     pub created: usize,
@@ -107,8 +109,12 @@ pub struct ImportSummaryCounts {
     pub unchanged: usize,
     pub conflicts: usize,
     pub verified_targets: usize,
+    pub directory_present_targets: usize,
+    pub present_unverified_targets: usize,
     pub missing_targets: usize,
+    pub offline_root_targets: usize,
     pub unmapped_root_targets: usize,
+    pub hash_mismatch_targets: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -139,7 +145,7 @@ pub fn parse_root_mapping(raw: &str) -> Result<(String, String), RpinError> {
     Ok((canonical_from, canonical_to))
 }
 
-/// Deserialize and validate a [`PortableManifest`] from a JSON string.
+/// Deserialize a [`PortableManifest`] from a JSON string.
 ///
 /// # Errors
 ///
@@ -149,24 +155,116 @@ pub fn parse_manifest_json(raw: &str) -> Result<PortableManifest, RpinError> {
         .map_err(|e| RpinError::invalid(format!("invalid portable manifest JSON: {e}")))
 }
 
+/// Write a serialized manifest JSON string to `out_path` using exclusive file
+/// creation (`create_new(true)`), refusing to overwrite any existing file,
+/// directory, or symlink.
+///
+/// # Errors
+///
+/// Returns `PolicyDenied` (31) if `out_path` already exists (including a
+/// symlink or dangling symlink), or `InvalidReference` (10) on I/O failure.
+pub fn write_manifest_file(out_path: &Path, json: &str) -> Result<(), RpinError> {
+    if fs::symlink_metadata(out_path).is_ok() {
+        return Err(RpinError::policy_denied(format!(
+            "refusing to overwrite existing path '{}'",
+            out_path.display()
+        )));
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| RpinError::invalid(format!("failed to create export directory: {e}")))?;
+    }
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out_path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                RpinError::policy_denied(format!(
+                    "refusing to overwrite existing path '{}'",
+                    out_path.display()
+                ))
+            } else {
+                RpinError::invalid(format!(
+                    "failed to create manifest file '{}': {e}",
+                    out_path.display()
+                ))
+            }
+        })?;
+
+    if let Err(write_err) = file
+        .write_all(format!("{json}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(out_path);
+        return Err(RpinError::invalid(format!(
+            "failed to write manifest file '{}': {write_err}",
+            out_path.display()
+        )));
+    }
+    Ok(())
+}
+
 impl Registry {
     /// Export a metadata-only [`PortableManifest`] containing logical root
-    /// names, asset identities, aliases, relative paths, SHA-256 fingerprints,
-    /// and policy metadata.
+    /// names, asset identities, aliases, relative paths, verified SHA-256
+    /// fingerprints, and policy metadata.
     ///
-    /// When `filter_root` is `Some(root)`, only assets under `root` are
-    /// exported.
+    /// Any file asset whose lazy SHA-256 has not yet been computed is hashed
+    /// and persisted before export so exported file identities always carry a
+    /// cryptographic content fingerprint.
     ///
     /// # Errors
     ///
     /// Returns `InvalidReference` (10) if `filter_root` is not a valid root
-    /// name, or `UnmappedRoot` (21) if `filter_root` is not registered.
+    /// name, `UnmappedRoot` (21) if a required root is unmapped/offline, or
+    /// `MissingFile` (22) if an unhashed file asset cannot be verified on disk.
     pub fn export_manifest(
-        &self,
+        &mut self,
         filter_root: Option<&str>,
     ) -> Result<PortableManifest, RpinError> {
+        let (mut root_set, ids) = self.collect_export_scope(filter_root)?;
+
+        let mut assets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let record = self.load_asset(&id)?;
+            let (sha256, size_bytes) = if record.entry_kind == EntryKind::File {
+                let (sha, size) = self.ensure_file_hashed_for_export(&record)?;
+                (Some(sha), Some(size))
+            } else {
+                (None, None)
+            };
+            let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
+            root_set.insert(record.root_name.clone());
+            assets.push(PortableAssetEntry {
+                asset_id: record.asset_id,
+                entry_kind: record.entry_kind,
+                root: record.root_name,
+                relative_path: record.relative_path,
+                aliases,
+                retired_aliases,
+                sha256,
+                size_bytes,
+                policy: record.policy,
+            });
+        }
+
+        Ok(PortableManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            roots: root_set.into_iter().collect(),
+            assets,
+        })
+    }
+
+    fn collect_export_scope(
+        &self,
+        filter_root: Option<&str>,
+    ) -> Result<(BTreeSet<String>, Vec<String>), RpinError> {
         let mut root_set = BTreeSet::new();
-        let ids: Vec<String> = if let Some(root) = filter_root {
+        let ids = if let Some(root) = filter_root {
             let valid_root = parse_alias(root)?;
             if !self.is_root_registered(&valid_root)? {
                 return Err(RpinError::unmapped_root(format!(
@@ -199,30 +297,54 @@ impl Registry {
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|e| RpinError::invalid(format!("export row error: {e}")))?
         };
+        Ok((root_set, ids))
+    }
 
-        let mut assets = Vec::with_capacity(ids.len());
-        for id in ids {
-            let record = self.load_asset(&id)?;
-            let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
-            root_set.insert(record.root_name.clone());
-            assets.push(PortableAssetEntry {
-                asset_id: record.asset_id,
-                entry_kind: record.entry_kind,
-                root: record.root_name,
-                relative_path: record.relative_path,
-                aliases,
-                retired_aliases,
-                sha256: record.sha256,
-                size_bytes: record.size_bytes,
-                policy: record.policy,
-            });
+    fn ensure_file_hashed_for_export(
+        &mut self,
+        record: &AssetRecord,
+    ) -> Result<(String, u64), RpinError> {
+        if let (Some(sha), Some(size)) = (&record.sha256, record.size_bytes) {
+            return Ok((sha.clone(), size));
+        }
+        let canonical_root = self.resolve_root_dir(&record.root_name)?;
+        let target_path = join_relative(&canonical_root, &record.relative_path);
+        let meta = fs::metadata(&target_path).map_err(|_| {
+            RpinError::missing_file(format!(
+                "cannot export unhashed file asset '{}' ({}/{}): file is missing on disk",
+                record.asset_id, record.root_name, record.relative_path
+            ))
+        })?;
+        if !meta.is_file() {
+            return Err(RpinError::missing_file(format!(
+                "cannot export file asset '{}': expected regular file at {}/{}",
+                record.asset_id, record.root_name, record.relative_path
+            )));
+        }
+        if let Some(recorded_size) = record.size_bytes
+            && recorded_size != meta.len()
+        {
+            return Err(RpinError::missing_file(format!(
+                "cannot export unhashed file asset '{}': file size changed since registration",
+                record.asset_id
+            )));
+        }
+        let canonical_file = canonicalize_clean(&target_path)
+            .map_err(|_| RpinError::missing_file("failed to canonicalize export file path"))?;
+        if relative_components_within(&canonical_file, &canonical_root).is_none() {
+            return Err(RpinError::missing_file("asset escapes its storage root"));
         }
 
-        Ok(PortableManifest {
-            schema_version: MANIFEST_SCHEMA_VERSION,
-            roots: root_set.into_iter().collect(),
-            assets,
-        })
+        let (sha256, size_bytes) = compute_file_sha256(&canonical_file)?;
+        let size_db = i64::try_from(size_bytes)
+            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+        self.conn
+            .execute(
+                "UPDATE assets SET sha256 = ?1, size_bytes = ?2 WHERE asset_id = ?3",
+                params![sha256, size_db, record.asset_id],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to persist export SHA-256: {e}")))?;
+        Ok((sha256, size_bytes))
     }
 
     /// Preview (`options.dry_run = true`) or transactionally import
@@ -232,9 +354,10 @@ impl Registry {
     /// # Errors
     ///
     /// Returns `InvalidReference` (10) if the manifest fails structural/path
-    /// validation or encounters ID/location/alias/content conflicts when
-    /// `dry_run` is `false`, or `UnmappedRoot` (21) when `dry_run` is `false`
-    /// and a required target root is not mapped locally.
+    /// validation, lacks a verified `sha256` on a file entry, or encounters
+    /// ID/location/alias/content conflicts when `dry_run` is `false`, or
+    /// `UnmappedRoot` (21) when `dry_run` is `false` and a required target root
+    /// is not mapped locally.
     pub fn import_manifest(
         &mut self,
         manifest: &PortableManifest,
@@ -254,13 +377,7 @@ impl Registry {
         let mut entries = Vec::with_capacity(manifest.assets.len());
         let mut counts = ImportSummaryCounts {
             total_entries: manifest.assets.len(),
-            created: 0,
-            merged: 0,
-            unchanged: 0,
-            conflicts: 0,
-            verified_targets: 0,
-            missing_targets: 0,
-            unmapped_root_targets: 0,
+            ..ImportSummaryCounts::default()
         };
 
         for entry in &manifest.assets {
@@ -270,22 +387,7 @@ impl Registry {
             }
             let (entry_report, mut entry_conflicts) =
                 self.evaluate_import_entry(entry, &eff_root)?;
-            match entry_report.action {
-                ImportAction::Create => counts.created += 1,
-                ImportAction::Merge => counts.merged += 1,
-                ImportAction::Unchanged => counts.unchanged += 1,
-                ImportAction::Conflict => counts.conflicts += 1,
-            }
-            match entry_report.target_status {
-                ImportTargetStatus::Verified
-                | ImportTargetStatus::DirectoryPresent
-                | ImportTargetStatus::PresentUnhashed => counts.verified_targets += 1,
-                ImportTargetStatus::MissingFile | ImportTargetStatus::OfflineRoot => {
-                    counts.missing_targets += 1;
-                }
-                ImportTargetStatus::UnmappedRoot => counts.unmapped_root_targets += 1,
-                ImportTargetStatus::HashMismatch => {}
-            }
+            record_import_entry_counts(&mut counts, &entry_report);
             conflicts.append(&mut entry_conflicts);
             entries.push(entry_report);
         }
@@ -535,37 +637,24 @@ impl Registry {
             return Ok(ImportTargetStatus::DirectoryPresent);
         }
 
-        if let Some(ref expected_sha) = entry.sha256 {
-            let (actual_sha, actual_size) = compute_file_sha256(&canonical_target)?;
-            if actual_sha != *expected_sha || entry.size_bytes.is_some_and(|s| s != actual_size) {
-                conflicts.push(ImportConflict {
-                    kind: ImportConflictKind::ContentMismatch,
-                    asset_id: entry.asset_id.clone(),
-                    root: eff_root.to_owned(),
-                    relative_path: entry.relative_path.clone(),
-                    detail: format!(
-                        "on-disk file at '{}/{}' SHA-256 ({actual_sha}) differs from manifest SHA-256 ({expected_sha})",
-                        eff_root, entry.relative_path
-                    ),
-                });
-                return Ok(ImportTargetStatus::HashMismatch);
-            }
-            Ok(ImportTargetStatus::Verified)
-        } else if entry.size_bytes.is_some_and(|s| s != meta.len()) {
+        let Some(ref expected_sha) = entry.sha256 else {
+            return Ok(ImportTargetStatus::PresentUnverified);
+        };
+        let (actual_sha, actual_size) = compute_file_sha256(&canonical_target)?;
+        if actual_sha != *expected_sha || entry.size_bytes.is_some_and(|s| s != actual_size) {
             conflicts.push(ImportConflict {
                 kind: ImportConflictKind::ContentMismatch,
                 asset_id: entry.asset_id.clone(),
                 root: eff_root.to_owned(),
                 relative_path: entry.relative_path.clone(),
                 detail: format!(
-                    "on-disk file size at '{}/{}' differs from manifest size_bytes",
+                    "on-disk file at '{}/{}' SHA-256 ({actual_sha}) differs from manifest SHA-256 ({expected_sha})",
                     eff_root, entry.relative_path
                 ),
             });
-            Ok(ImportTargetStatus::HashMismatch)
-        } else {
-            Ok(ImportTargetStatus::PresentUnhashed)
+            return Ok(ImportTargetStatus::HashMismatch);
         }
+        Ok(ImportTargetStatus::Verified)
     }
 
     fn apply_import_transaction(
@@ -600,6 +689,24 @@ impl Registry {
 
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit import transaction: {e}")))
+    }
+}
+
+fn record_import_entry_counts(counts: &mut ImportSummaryCounts, entry_report: &ImportEntryReport) {
+    match entry_report.action {
+        ImportAction::Create => counts.created += 1,
+        ImportAction::Merge => counts.merged += 1,
+        ImportAction::Unchanged => counts.unchanged += 1,
+        ImportAction::Conflict => counts.conflicts += 1,
+    }
+    match entry_report.target_status {
+        ImportTargetStatus::Verified => counts.verified_targets += 1,
+        ImportTargetStatus::DirectoryPresent => counts.directory_present_targets += 1,
+        ImportTargetStatus::PresentUnverified => counts.present_unverified_targets += 1,
+        ImportTargetStatus::MissingFile => counts.missing_targets += 1,
+        ImportTargetStatus::OfflineRoot => counts.offline_root_targets += 1,
+        ImportTargetStatus::UnmappedRoot => counts.unmapped_root_targets += 1,
+        ImportTargetStatus::HashMismatch => counts.hash_mismatch_targets += 1,
     }
 }
 
@@ -758,21 +865,35 @@ fn validate_manifest_entry(entry: &PortableAssetEntry) -> Result<(), RpinError> 
     parse_alias(&entry.root)?;
     validate_portable_relative_path(&entry.relative_path)?;
 
-    if entry.entry_kind == EntryKind::Directory
-        && (entry.sha256.is_some() || entry.size_bytes.is_some())
-    {
-        return Err(RpinError::invalid(format!(
-            "directory asset '{}' cannot specify sha256 or size_bytes",
-            entry.asset_id
-        )));
-    }
-    if let Some(ref sha) = entry.sha256
-        && !is_valid_sha256(sha)
-    {
-        return Err(RpinError::invalid(format!(
-            "invalid sha256 '{}' on asset '{}'",
-            sha, entry.asset_id
-        )));
+    match entry.entry_kind {
+        EntryKind::Directory => {
+            if entry.sha256.is_some() || entry.size_bytes.is_some() {
+                return Err(RpinError::invalid(format!(
+                    "directory asset '{}' cannot specify sha256 or size_bytes",
+                    entry.asset_id
+                )));
+            }
+        }
+        EntryKind::File => {
+            let Some(ref sha) = entry.sha256 else {
+                return Err(RpinError::invalid(format!(
+                    "portable file asset '{}' must include a verified sha256 fingerprint",
+                    entry.asset_id
+                )));
+            };
+            if !is_valid_sha256(sha) {
+                return Err(RpinError::invalid(format!(
+                    "invalid sha256 '{}' on asset '{}'",
+                    sha, entry.asset_id
+                )));
+            }
+            if entry.size_bytes.is_none() {
+                return Err(RpinError::invalid(format!(
+                    "portable file asset '{}' must include size_bytes",
+                    entry.asset_id
+                )));
+            }
+        }
     }
     for alias in entry.aliases.iter().chain(entry.retired_aliases.iter()) {
         parse_alias(alias)?;

@@ -245,7 +245,10 @@ Previews (`--dry-run`) or explicitly accepts (`--json`) an updated on-disk SHA-2
 
 ## `rpin export [--root <name>] [--out <file>]` response (`schema_version: 1`)
 
-Exports a metadata-only `PortableManifest` containing logical root names, immutable asset IDs, active and retired aliases, root-relative paths, SHA-256 verification hashes, and policy metadata. No machine-local absolute paths or file bytes are exported:
+Exports a metadata-only `PortableManifest` containing logical root names, immutable asset IDs, active and retired aliases, root-relative paths, SHA-256 verification hashes, and policy metadata. No machine-local absolute paths or file bytes are exported.
+
+- Any registered `file` asset whose lazy SHA-256 has not yet been computed is verified on disk, hashed, and persisted into SQLite during `rpin export` so every exported `file` entry carries a cryptographic fingerprint (`sha256` and `size_bytes`).
+- When `--out <file>` is supplied, the output file is created exclusively (`create_new(true)` after checking `symlink_metadata`); if `<file>` already exists as a file, directory, or symlink, `rpin export` fails closed with `policy_denied` (`31`) without modifying the existing target.
 
 ```json
 {
@@ -282,14 +285,18 @@ Validates and previews (`--dry-run`) or transactionally imports a `PortableManif
   "ready": true,
   "unmapped_roots": [],
   "summary": {
-    "total_entries": 2,
-    "created": 2,
+    "total_entries": 3,
+    "created": 3,
     "merged": 0,
     "unchanged": 0,
     "conflicts": 0,
     "verified_targets": 1,
+    "directory_present_targets": 1,
+    "present_unverified_targets": 0,
     "missing_targets": 1,
-    "unmapped_root_targets": 0
+    "offline_root_targets": 0,
+    "unmapped_root_targets": 0,
+    "hash_mismatch_targets": 0
   },
   "conflicts": [],
   "entries": [
@@ -307,6 +314,8 @@ Validates and previews (`--dry-run`) or transactionally imports a `PortableManif
 }
 ```
 
+- Every `entry_kind: "file"` entry in an imported manifest must include a 64-character lowercase hex `sha256` and `size_bytes`; unhashed file entries are rejected with `invalid_reference` (`10`) so an imported asset identity can never bind to unverified local file contents on first resolution.
+- `summary.verified_targets` counts only `file` entries whose on-disk bytes matched their manifest `sha256`; existing directory assets are counted separately in `summary.directory_present_targets`.
 - `entries[].action`: `"create"`, `"merge"`, `"unchanged"`, or `"conflict"`.
 - `entries[].target_status`: `"verified"`, `"directory_present"`, `"present_unhashed"`, `"missing_file"`, `"offline_root"`, `"unmapped_root"`, or `"hash_mismatch"`.
 - `conflicts[].kind`: `"asset_id_conflict"`, `"location_conflict"`, `"alias_conflict"`, or `"content_mismatch"`.

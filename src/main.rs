@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use rpin::audit::format_audit_text;
-use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping};
+use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping, write_manifest_file};
 use rpin::registry::{Registry, RpinError};
 use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
@@ -241,16 +241,7 @@ fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| RpinError::invalid(format!("failed to serialize JSON: {e}")))?;
     if let Some(target_file) = out_file {
-        let out_path = Path::new(target_file);
-        if let Some(parent) = out_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| {
-                RpinError::invalid(format!("failed to create export directory: {e}"))
-            })?;
-        }
-        fs::write(out_path, format!("{json}\n"))
-            .map_err(|e| RpinError::invalid(format!("failed to write manifest file: {e}")))?;
+        write_manifest_file(Path::new(target_file), &json)?;
     }
     println!("{json}");
     Ok(())

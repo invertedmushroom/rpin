@@ -142,7 +142,14 @@ fn seed_machine_a(machine_a: &TestMachine, okuma_bytes: &[u8]) -> (String, PathB
 
     let plc_only = machine_a.run_json(["export", "--root", "plc"]);
     assert_eq!(plc_only["roots"], serde_json::json!(["plc"]));
-    assert_eq!(plc_only["assets"].as_array().unwrap().len(), 1);
+    let plc_assets = plc_only["assets"].as_array().unwrap();
+    assert_eq!(plc_assets.len(), 1);
+    assert_eq!(
+        plc_assets[0]["sha256"].as_str().unwrap().len(),
+        64,
+        "unhashed file asset must be hashed during export"
+    );
+    assert_eq!(plc_assets[0]["size_bytes"], 25);
 
     let manifest_path = machine_a.root().join("export").join("manifest.json");
     let exported = machine_a.run_json(["export", "--out", manifest_path.to_str().unwrap()]);
@@ -190,6 +197,21 @@ fn portable_manifest_export_and_import_across_machines_with_root_remapping_and_a
     machine_b.run_text(["root", "add", "cnc-manuals", b_manuals.to_str().unwrap()]);
     machine_b.run_text(["root", "add", "plc", b_plc.to_str().unwrap()]);
 
+    // Place a different 25-byte file at main.st on Machine B: import must reject it even though
+    // Machine A never ran `rpin resolve` before `rpin export`.
+    let b_main_st = b_plc.join("main.st");
+    fs::write(&b_main_st, b"PROGRAM Fake\nEND_PROGRAM\n").unwrap();
+    let mismatch_dry = machine_b.run_json([
+        "import",
+        "--dry-run",
+        "--map-root",
+        "manuals=cnc-manuals",
+        manifest_path.to_str().unwrap(),
+    ]);
+    assert_eq!(mismatch_dry["ready"], false);
+    assert_eq!(mismatch_dry["summary"]["hash_mismatch_targets"], 1);
+    fs::remove_file(&b_main_st).unwrap();
+
     let imported = machine_b.run_json([
         "import",
         "--map-root",
@@ -200,7 +222,9 @@ fn portable_manifest_export_and_import_across_machines_with_root_remapping_and_a
     assert_eq!(imported["ready"], true);
     assert_eq!(imported["summary"]["total_entries"], 4);
     assert_eq!(imported["summary"]["created"], 4);
-    assert_eq!(imported["summary"]["verified_targets"], 2);
+    assert_eq!(imported["summary"]["verified_targets"], 1);
+    assert_eq!(imported["summary"]["directory_present_targets"], 1);
+    assert_eq!(imported["summary"]["present_unverified_targets"], 0);
     assert_eq!(imported["summary"]["missing_targets"], 2);
 
     let resolved_active = machine_b.run_json(["resolve", "rpin:okuma-svc#page=142"]);
@@ -388,7 +412,7 @@ fn portable_manifest_import_detects_conflicts() {
 }
 
 #[test]
-fn portable_manifest_import_rejects_path_traversal() {
+fn portable_manifest_import_rejects_path_traversal_and_unhashed_file_entries() {
     let machine = TestMachine::new();
     let traversal_manifest = serde_json::json!({
         "schema_version": 1,
@@ -400,8 +424,8 @@ fn portable_manifest_import_rejects_path_traversal() {
             "relative_path": "../secret.pdf",
             "aliases": [],
             "retired_aliases": [],
-            "sha256": null,
-            "size_bytes": null,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size_bytes": 10,
             "policy": {
                 "sensitivity": "internal",
                 "license": "unrestricted",
@@ -420,4 +444,101 @@ fn portable_manifest_import_rejects_path_traversal() {
         10,
         "invalid_reference",
     );
+
+    let unhashed_manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": "3123456789ABCDEFGHJKMNPQRS",
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "okuma.pdf",
+            "aliases": [],
+            "retired_aliases": [],
+            "sha256": null,
+            "size_bytes": 10,
+            "policy": {
+                "sensitivity": "internal",
+                "license": "unrestricted",
+                "quarantine": false
+            }
+        }]
+    });
+    let unhashed_file = machine.root().join("unhashed.json");
+    fs::write(
+        &unhashed_file,
+        serde_json::to_string_pretty(&unhashed_manifest).unwrap(),
+    )
+    .unwrap();
+    let stderr = machine.run_err(
+        ["import", "--dry-run", unhashed_file.to_str().unwrap()],
+        10,
+        "invalid_reference",
+    );
+    assert!(
+        stderr.contains("verified sha256"),
+        "expected missing sha256 rejection, got: {stderr}"
+    );
+}
+
+#[test]
+fn export_refuses_to_overwrite_registered_source_files_existing_files_and_symlinks() {
+    let machine = TestMachine::new();
+    let manuals_dir = machine.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let source_pdf = manuals_dir.join("machine.pdf");
+    let source_bytes = b"%PDF-1.7 irreplaceable engineering manual";
+    fs::write(&source_pdf, source_bytes).unwrap();
+
+    machine.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    machine.run_text([
+        "add",
+        source_pdf.to_str().unwrap(),
+        "--alias",
+        "machine-manual",
+    ]);
+
+    // 1. Refuse overwriting a registered source file
+    machine.run_err(
+        ["export", "--out", source_pdf.to_str().unwrap()],
+        31,
+        "policy_denied",
+    );
+    assert_eq!(fs::read(&source_pdf).unwrap(), source_bytes);
+
+    // 2. Refuse overwriting a pre-existing output file
+    let existing_out = machine.root().join("existing-manifest.json");
+    let existing_bytes = b"{\"sentinel\":true}";
+    fs::write(&existing_out, existing_bytes).unwrap();
+    machine.run_err(
+        ["export", "--out", existing_out.to_str().unwrap()],
+        31,
+        "policy_denied",
+    );
+    assert_eq!(fs::read(&existing_out).unwrap(), existing_bytes);
+
+    // 3. Refuse overwriting a symlink or junction reparse point
+    let symlink_path = machine.root().join("symlink-out.json");
+    #[cfg(windows)]
+    let symlink_created = std::os::windows::fs::symlink_file(&source_pdf, &symlink_path).is_ok()
+        || Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                symlink_path.to_str().unwrap(),
+                manuals_dir.to_str().unwrap(),
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+    #[cfg(unix)]
+    let symlink_created = std::os::unix::fs::symlink(&source_pdf, &symlink_path).is_ok();
+
+    assert!(symlink_created, "expected symlink or junction creation");
+    machine.run_err(
+        ["export", "--out", symlink_path.to_str().unwrap()],
+        31,
+        "policy_denied",
+    );
+    assert_eq!(fs::read(&source_pdf).unwrap(), source_bytes);
 }
