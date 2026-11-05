@@ -22,6 +22,7 @@ Full technical details live in [`docs/architecture.md`](../architecture.md) and 
 - **SQLite registry & resolver (`src/registry.rs`):** `%LOCALAPPDATA%\rpin\registry.sqlite3` storing logical storage roots, immutable 128-bit Crockford Base32 asset IDs, active and retired aliases, root-relative paths, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), Git `@<revision>` commit verification, and sensitivity/license/quarantine policy.
 - **Capture & safe opening (`src/audit.rs`, `src/opener.rs`, `src/protocol.rs`, `src/bin/rpin-open.rs`):** `rpin capture` (standalone file identity by default, explicit `--folder-member`, `--json`, `--copy`, `--markdown`), `SumatraPDF` page opening and `ExternalViewers` current-page capture (`--page %p`), `VS Code` line opening and selection-capture extension (`editors/vscode-rpin/`, guarding against dirty buffers), safe Explorer reveal for quarantined/unhandled assets, and guarded per-user Windows `rpin:` protocol and Explorer context-menu installers invoking the windowless `rpin-open` binary.
 - **Inspection, audit, repair & revalidation (`src/audit.rs`):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` with old-vs-new fingerprint comparison.
+- **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`) and transactional/dry-run import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, absent-file visibility, monotonic policy merging, and deterministic conflict refusal.
 
 ---
 
@@ -63,14 +64,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 - **Mode B — Live preview (second priority, plugin-backed):** Expose one shared Rust rendering pipeline (`Resolve -> verify -> policy -> render`) so Obsidian (`rpin-preview` code block) or Logseq plugins can request cached, hash-keyed renderings that automatically flag stale or modified source documents.
 - **Policy gate:** Rendering is content disclosure—quarantined assets must never be rendered, and confidential/restricted assets require explicit authorization before exporting snapshots into a synced vault.
 
-### Stage B — Portable identities: manifest export & import (`PLANNED`)
-
-- Define metadata-only, versioned manifest export/import (`rpin export`, `rpin import [--dry-run]`) for asset IDs, active and retired aliases, logical roots, relative paths, verification hashes, and policy metadata. No file bytes or machine-local absolute paths are exported.
-- Support explicit root remapping, dry-run preview, deterministic conflict reporting, and transactional import.
-
-**Exit gate:** The same logical references can be imported on two machines with different root directories; absent files and collisions remain visible and cannot silently rebind IDs or aliases.
-
-### Stage C — Engineering media & PDF annotation openers (`PLANNED`)
+### Stage B — Engineering media & PDF annotation openers (`PLANNED`)
 
 - Open vetted video time points/ranges (`#t=s` / `#t=s,e`) with an approved player (`mpv`); document limits of seeking and stopping.
 - Open image regions (`#xywh=x,y,w,h`) with defined pixel coordinate semantics, EXIF orientation handling, and bounds validation.
@@ -78,7 +72,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 
 **Exit gate:** A video interval, image region, or verified PDF annotation opens as requested, or fails explicitly without falling back to a misleading whole-file view.
 
-### Stage D — Scoped MCP adapter (`PLANNED`)
+### Stage C — Scoped MCP adapter (`PLANNED`)
 
 - Implement a stdio MCP layer over the same Rust core; never create separate identity, parser, resolver, or opening rules.
 - Start read-only and root-scoped: list permitted assets, resolve, format links, inspect permitted registry metadata, and report audit summaries.

@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -95,7 +95,7 @@ impl fmt::Display for RpinError {
 
 impl std::error::Error for RpinError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sensitivity {
     Public,
@@ -130,7 +130,7 @@ impl Sensitivity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum License {
     Unrestricted,
@@ -162,11 +162,24 @@ impl License {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     pub sensitivity: Sensitivity,
     pub license: License,
     pub quarantine: bool,
+}
+
+impl Policy {
+    /// Merge two policies monotonically so sensitivity, license restriction,
+    /// and quarantine are never downgraded.
+    #[must_use]
+    pub fn merge_restrictive(self, other: Self) -> Self {
+        Self {
+            sensitivity: self.sensitivity.max(other.sensitivity),
+            license: self.license.max(other.license),
+            quarantine: self.quarantine || other.quarantine,
+        }
+    }
 }
 
 impl Default for Policy {
@@ -179,7 +192,7 @@ impl Default for Policy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryKind {
     File,

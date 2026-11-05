@@ -1,0 +1,423 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct TestMachine {
+    temp: TempDir,
+    db_path: PathBuf,
+}
+
+impl TestMachine {
+    fn new() -> Self {
+        let temp = TempDir::new().expect("create temp dir");
+        let db_path = temp.path().join("registry").join("rpin.sqlite3");
+        Self { temp, db_path }
+    }
+
+    fn root(&self) -> &Path {
+        self.temp.path()
+    }
+
+    fn run<I, S>(&self, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(args)
+            .env("RPIN_DB", &self.db_path)
+            .output()
+            .expect("run rpin")
+    }
+
+    fn run_text<I, S>(&self, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "expected exit 0, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr, got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("stdout must be UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    fn run_json<I, S>(&self, args: I) -> Value
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let text = self.run_text(args);
+        serde_json::from_str(&text).expect("stdout must be valid JSON")
+    }
+
+    fn run_err<I, S>(&self, args: I, expected_code: i32, expected_kind: &str) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let output = self.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "expected exit {expected_code}, stdout: {}, stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "expected empty stdout on error, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        assert!(
+            stderr.starts_with(&format!("{expected_kind}: ")),
+            "expected stderr prefix '{expected_kind}: ', got: {stderr}"
+        );
+        stderr
+    }
+}
+
+fn seed_machine_a(machine_a: &TestMachine, okuma_bytes: &[u8]) -> (String, PathBuf) {
+    let a_manuals = machine_a.root().join("drive_a").join("manuals");
+    let a_photos = a_manuals.join("photos");
+    let a_plc = machine_a.root().join("drive_a").join("plc");
+    fs::create_dir_all(&a_photos).unwrap();
+    fs::create_dir_all(&a_plc).unwrap();
+
+    let a_okuma = a_manuals.join("okuma.pdf");
+    let a_spindle = a_manuals.join("spindle.pdf");
+    let a_main_st = a_plc.join("main.st");
+    fs::write(&a_okuma, okuma_bytes).unwrap();
+    fs::write(&a_spindle, b"%PDF-1.7 quarantined vendor spindle drop").unwrap();
+    fs::write(&a_main_st, b"PROGRAM Main\nEND_PROGRAM\n").unwrap();
+
+    machine_a.run_text(["root", "add", "manuals", a_manuals.to_str().unwrap()]);
+    machine_a.run_text(["root", "add", "plc", a_plc.to_str().unwrap()]);
+
+    let okuma_ref = machine_a.run_text(["add", a_okuma.to_str().unwrap(), "--alias", "old-okuma"]);
+    let okuma_id = okuma_ref.strip_prefix("rpin:").unwrap().to_owned();
+    machine_a.run_text(["alias", &okuma_id, "okuma-svc"]);
+    machine_a.run_text(["alias", "retire", "old-okuma"]);
+    machine_a.run_json(["resolve", "rpin:okuma-svc"]);
+
+    machine_a.run_text([
+        "add",
+        a_spindle.to_str().unwrap(),
+        "--alias",
+        "spindle-drop",
+        "--sensitivity",
+        "confidential",
+        "--license",
+        "restricted",
+        "--quarantine",
+    ]);
+    machine_a.run_json(["resolve", "rpin:spindle-drop"]);
+    machine_a.run_text([
+        "add",
+        a_photos.to_str().unwrap(),
+        "--alias",
+        "repair-photos",
+    ]);
+    machine_a.run_text([
+        "add",
+        a_main_st.to_str().unwrap(),
+        "--alias",
+        "machine-17-main",
+    ]);
+
+    let plc_only = machine_a.run_json(["export", "--root", "plc"]);
+    assert_eq!(plc_only["roots"], serde_json::json!(["plc"]));
+    assert_eq!(plc_only["assets"].as_array().unwrap().len(), 1);
+
+    let manifest_path = machine_a.root().join("export").join("manifest.json");
+    let exported = machine_a.run_json(["export", "--out", manifest_path.to_str().unwrap()]);
+    assert_eq!(exported["schema_version"], 1);
+    assert_eq!(exported["roots"], serde_json::json!(["manuals", "plc"]));
+    assert_eq!(exported["assets"].as_array().unwrap().len(), 4);
+
+    let raw_manifest = fs::read_to_string(&manifest_path).unwrap();
+    assert!(
+        !raw_manifest.contains("drive_a"),
+        "manifest must never leak local filesystem paths: {raw_manifest}"
+    );
+    (okuma_id, manifest_path)
+}
+
+#[test]
+fn portable_manifest_export_and_import_across_machines_with_root_remapping_and_absent_files() {
+    let machine_a = TestMachine::new();
+    let okuma_bytes = b"%PDF-1.7 okuma osp-p300 service manual";
+    let (okuma_id, manifest_path) = seed_machine_a(&machine_a, okuma_bytes);
+
+    let machine_b = TestMachine::new();
+    let dry_unmapped = machine_b.run_json(["import", "--dry-run", manifest_path.to_str().unwrap()]);
+    assert_eq!(dry_unmapped["dry_run"], true);
+    assert_eq!(dry_unmapped["ready"], false);
+    assert_eq!(
+        dry_unmapped["unmapped_roots"],
+        serde_json::json!(["manuals", "plc"])
+    );
+    assert_eq!(dry_unmapped["summary"]["unmapped_root_targets"], 4);
+
+    machine_b.run_err(
+        ["import", manifest_path.to_str().unwrap()],
+        21,
+        "unmapped_root",
+    );
+
+    let b_manuals = machine_b.root().join("volume_b").join("cnc_docs");
+    let b_photos = b_manuals.join("photos");
+    let b_plc = machine_b.root().join("volume_b").join("plc_repos");
+    fs::create_dir_all(&b_photos).unwrap();
+    fs::create_dir_all(&b_plc).unwrap();
+    fs::write(b_manuals.join("okuma.pdf"), okuma_bytes).unwrap();
+
+    machine_b.run_text(["root", "add", "cnc-manuals", b_manuals.to_str().unwrap()]);
+    machine_b.run_text(["root", "add", "plc", b_plc.to_str().unwrap()]);
+
+    let imported = machine_b.run_json([
+        "import",
+        "--map-root",
+        "manuals=cnc-manuals",
+        manifest_path.to_str().unwrap(),
+    ]);
+    assert_eq!(imported["dry_run"], false);
+    assert_eq!(imported["ready"], true);
+    assert_eq!(imported["summary"]["total_entries"], 4);
+    assert_eq!(imported["summary"]["created"], 4);
+    assert_eq!(imported["summary"]["verified_targets"], 2);
+    assert_eq!(imported["summary"]["missing_targets"], 2);
+
+    let resolved_active = machine_b.run_json(["resolve", "rpin:okuma-svc#page=142"]);
+    assert_eq!(resolved_active["asset_id"], okuma_id);
+    assert_eq!(resolved_active["location"]["root"], "cnc-manuals");
+    assert_eq!(resolved_active["verification"]["state"], "verified");
+
+    let resolved_retired = machine_b.run_json(["resolve", "rpin:old-okuma#page=142"]);
+    assert_eq!(resolved_retired["asset_id"], okuma_id);
+    assert_eq!(resolved_retired["deprecated_alias"], true);
+
+    let audit_b = machine_b.run_json(["audit", "--json"]);
+    assert_eq!(audit_b["summary"]["ok_assets"], 2);
+    assert_eq!(audit_b["summary"]["missing_file_assets"], 2);
+
+    let reimported = machine_b.run_json([
+        "import",
+        "--map-root",
+        "manuals=cnc-manuals",
+        manifest_path.to_str().unwrap(),
+    ]);
+    assert_eq!(reimported["summary"]["unchanged"], 4);
+    assert_eq!(reimported["summary"]["created"], 0);
+}
+
+#[test]
+fn portable_manifest_import_enforces_monotonic_policy_merges() {
+    let machine = TestMachine::new();
+    let manuals_dir = machine.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let okuma_path = manuals_dir.join("okuma.pdf");
+    fs::write(&okuma_path, b"%PDF-1.7 okuma bytes").unwrap();
+
+    machine.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    let okuma_ref = machine.run_text(["add", okuma_path.to_str().unwrap(), "--alias", "okuma-svc"]);
+    let okuma_id = okuma_ref.strip_prefix("rpin:").unwrap().to_owned();
+    let resolved_okuma = machine.run_json(["resolve", "rpin:okuma-svc"]);
+    let okuma_sha = resolved_okuma["verification"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let upgrade_manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": okuma_id,
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "okuma.pdf",
+            "aliases": ["okuma-svc", "okuma-p300"],
+            "retired_aliases": [],
+            "sha256": okuma_sha,
+            "size_bytes": 20,
+            "policy": {
+                "sensitivity": "confidential",
+                "license": "restricted",
+                "quarantine": true
+            }
+        }]
+    });
+    let upgrade_file = machine.root().join("upgrade.json");
+    fs::write(
+        &upgrade_file,
+        serde_json::to_string_pretty(&upgrade_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let merged = machine.run_json(["import", upgrade_file.to_str().unwrap()]);
+    assert_eq!(merged["summary"]["merged"], 1);
+
+    let downgrade_manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": okuma_id,
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "okuma.pdf",
+            "aliases": ["okuma-svc"],
+            "retired_aliases": [],
+            "sha256": okuma_sha,
+            "size_bytes": 20,
+            "policy": {
+                "sensitivity": "public",
+                "license": "unrestricted",
+                "quarantine": false
+            }
+        }]
+    });
+    let downgrade_file = machine.root().join("downgrade.json");
+    fs::write(
+        &downgrade_file,
+        serde_json::to_string_pretty(&downgrade_manifest).unwrap(),
+    )
+    .unwrap();
+    let unchanged = machine.run_json(["import", downgrade_file.to_str().unwrap()]);
+    assert_eq!(unchanged["summary"]["unchanged"], 1);
+    let resolved_after = machine.run_json(["resolve", "rpin:okuma-p300"]);
+    assert_eq!(resolved_after["policy"]["quarantine"], true);
+    assert_eq!(resolved_after["policy"]["sensitivity"], "confidential");
+}
+
+#[test]
+fn portable_manifest_import_detects_conflicts() {
+    let machine = TestMachine::new();
+    let manuals_dir = machine.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let okuma_path = manuals_dir.join("okuma.pdf");
+    let fanuc_path = manuals_dir.join("fanuc.pdf");
+    fs::write(&okuma_path, b"%PDF-1.7 okuma bytes").unwrap();
+    fs::write(&fanuc_path, b"%PDF-1.7 fanuc bytes").unwrap();
+
+    machine.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    machine.run_text(["add", okuma_path.to_str().unwrap(), "--alias", "okuma-svc"]);
+    let resolved_okuma = machine.run_json(["resolve", "rpin:okuma-svc"]);
+    let okuma_sha = resolved_okuma["verification"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let conflict_manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [
+            {
+                "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+                "entry_kind": "file",
+                "root": "manuals",
+                "relative_path": "okuma.pdf",
+                "aliases": ["okuma-svc"],
+                "retired_aliases": [],
+                "sha256": okuma_sha,
+                "size_bytes": 20,
+                "policy": {
+                    "sensitivity": "internal",
+                    "license": "unrestricted",
+                    "quarantine": false
+                }
+            },
+            {
+                "asset_id": "1123456789ABCDEFGHJKMNPQRS",
+                "entry_kind": "file",
+                "root": "manuals",
+                "relative_path": "fanuc.pdf",
+                "aliases": ["fanuc-svc"],
+                "retired_aliases": [],
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                "size_bytes": 20,
+                "policy": {
+                    "sensitivity": "internal",
+                    "license": "unrestricted",
+                    "quarantine": false
+                }
+            }
+        ]
+    });
+    let conflict_file = machine.root().join("conflict.json");
+    fs::write(
+        &conflict_file,
+        serde_json::to_string_pretty(&conflict_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let dry_conflict = machine.run_json(["import", "--dry-run", conflict_file.to_str().unwrap()]);
+    assert_eq!(dry_conflict["ready"], false);
+    assert_eq!(dry_conflict["summary"]["conflicts"], 2);
+    let conflict_kinds: Vec<&str> = dry_conflict["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap())
+        .collect();
+    assert!(conflict_kinds.contains(&"location_conflict"));
+    assert!(conflict_kinds.contains(&"alias_conflict"));
+    assert!(conflict_kinds.contains(&"content_mismatch"));
+
+    machine.run_err(
+        ["import", conflict_file.to_str().unwrap()],
+        10,
+        "invalid_reference",
+    );
+    let assets_still_one = machine.run_json(["list"]);
+    assert_eq!(assets_still_one.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn portable_manifest_import_rejects_path_traversal() {
+    let machine = TestMachine::new();
+    let traversal_manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": "2123456789ABCDEFGHJKMNPQRS",
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "../secret.pdf",
+            "aliases": [],
+            "retired_aliases": [],
+            "sha256": null,
+            "size_bytes": null,
+            "policy": {
+                "sensitivity": "internal",
+                "license": "unrestricted",
+                "quarantine": false
+            }
+        }]
+    });
+    let traversal_file = machine.root().join("traversal.json");
+    fs::write(
+        &traversal_file,
+        serde_json::to_string_pretty(&traversal_manifest).unwrap(),
+    )
+    .unwrap();
+    machine.run_err(
+        ["import", "--dry-run", traversal_file.to_str().unwrap()],
+        10,
+        "invalid_reference",
+    );
+}

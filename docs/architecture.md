@@ -9,6 +9,7 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 - **Identity, storage roots, and resolution:** `rpin` crate/CLI, `rpin:` URI scheme, `%LOCALAPPDATA%\rpin\registry.sqlite3` default storage, immutable 128-bit Crockford Base32 asset IDs, active/retired aliases, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), and Git `@<revision>` commit verification.
 - **Capture and safe opening:** `rpin capture` (`--json`, `--copy`, `--markdown`, `--folder-member`, `--page`, `--lines`, `--pin-git`, optional aliases), `rpin open [--dry-run]`, windowless `rpin-open` protocol and context-menu handler (`HKCU\Software\Classes` with foreign-handler ownership verification), [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection capture, and [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture.
 - **Inspection, audit, repair, and revalidation:** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` (with old-vs-new SHA-256 and byte-size preview).
+- **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`) and transactional import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, on-disk verification/absence reporting, monotonic policy merging, and deterministic conflict detection.
 
 ### Core Subsystems
 
@@ -23,6 +24,7 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 | `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, canonical formatting, and error exit codes | None |
 | `src/registry.rs` | SQLite schema, root mappings, asset registration, `capture`, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, Git `@<revision>` verification, `resolve`, and `relink` | Machine-local SQLite (`roots`, `assets`, `aliases`) |
 | `src/audit.rs` | Structured `CaptureOutcome`, `of <path>` reverse lookup, read-only `audit`, guided `repair [--dry-run]`, explicit `revalidate`, and clipboard copy | Machine-local SQLite (`roots`, `assets`, `aliases`) |
+| `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`) |
 | `src/opener.rs` | Quarantine gate, `SumatraPDF` (`RPIN_SUMATRAPDF`) and `VS Code` (`RPIN_VSCODE`) discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `hide_console_window`, CLI flag helpers) | None |
@@ -34,6 +36,7 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 | `tests/registry_and_open_cli.rs` | Core registration, moved root, `relink`, quarantine, UTF-8 folder members, and protocol install tests | Temporary directories and isolated registry keys |
 | `tests/capture_and_git_cli.rs` | `root list`, `list`, `alias retire`, `capture` (standalone vs. `--folder-member`), VS Code `#L`, and Git `@<revision>` pinning tests | Temporary directories and Git repositories |
 | `tests/audit_and_repair_cli.rs` | `capture --json --copy`, windowless `rpin-open capture`, `of`, `audit [--json]`, `repair [--dry-run]`, `revalidate [--dry-run] [--json]`, and foreign protocol/context-menu protection tests | Temporary directories, clipboard file override, and isolated registry keys |
+| `tests/portable_manifest_cli.rs` | Cross-machine `export` / `import [--dry-run] [--map-root]`, absent-file visibility, monotonic policy merge, conflict refusal, and traversal containment tests | Temporary directories and isolated per-machine SQLite databases |
 
 ## Verification
 

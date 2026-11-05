@@ -51,6 +51,10 @@
   - **Invariant (`!INVARIANT`):** `install-protocol`, `uninstall-protocol`, `install-context-menu`, and `uninstall-context-menu` never overwrite or remove a Windows registry key whose existing `command` belongs to another application.
   - **Enforcement Location:** `protocol::verify_command_ownership()`.
   - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/audit_and_repair_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler`.
+- **Scope (`@MODULE`):** `src/manifest.rs`
+  - **Invariant (`!INVARIANT`):** `rpin export` emits only logical root names, relative paths, identities, hashes, and policies (never machine-local paths or file bytes). `rpin import` validates portable path containment on every segment, merges existing asset policies monotonically (never clearing `quarantine` or downgrading sensitivity/license), and aborts transactionally without writing to SQLite if any asset ID, location, alias, or on-disk content hash conflicts.
+  - **Enforcement Location:** `manifest::Registry::export_manifest()`, `manifest::Registry::import_manifest()`, `manifest::validate_manifest()`, and `registry::Policy::merge_restrictive()`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/portable_manifest_cli.rs`.
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

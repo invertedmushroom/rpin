@@ -1,0 +1,808 @@
+//! Versioned, metadata-only portable manifest export and import (`rpin export`,
+//! `rpin import [--dry-run] [--map-root <from>=<to>] <manifest>`).
+//!
+//! Portable manifests contain logical root names, immutable asset IDs, active
+//! and retired aliases, root-relative paths, SHA-256 verification fingerprints,
+//! and policy attributes. Machine-local filesystem paths and file bytes are
+//! never exported.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+
+use crate::reference::{is_asset_id, parse_alias, validate_member};
+use crate::registry::{
+    AssetRecord, EntryKind, Policy, Registry, RpinError, canonicalize_clean, compute_file_sha256,
+    join_relative, relative_components_within,
+};
+
+pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortableManifest {
+    pub schema_version: u32,
+    pub roots: Vec<String>,
+    pub assets: Vec<PortableAssetEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortableAssetEntry {
+    pub asset_id: String,
+    pub entry_kind: EntryKind,
+    pub root: String,
+    pub relative_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_aliases: Vec<String>,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub policy: Policy,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub dry_run: bool,
+    pub root_mappings: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportAction {
+    Create,
+    Merge,
+    Unchanged,
+    Conflict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportTargetStatus {
+    Verified,
+    DirectoryPresent,
+    PresentUnhashed,
+    MissingFile,
+    OfflineRoot,
+    UnmappedRoot,
+    HashMismatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportConflictKind {
+    AssetIdConflict,
+    LocationConflict,
+    AliasConflict,
+    ContentMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportConflict {
+    pub kind: ImportConflictKind,
+    pub asset_id: String,
+    pub root: String,
+    pub relative_path: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportEntryReport {
+    pub asset_id: String,
+    pub canonical_reference: String,
+    pub entry_kind: EntryKind,
+    pub source_root: String,
+    pub effective_root: String,
+    pub relative_path: String,
+    pub action: ImportAction,
+    pub target_status: ImportTargetStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportSummaryCounts {
+    pub total_entries: usize,
+    pub created: usize,
+    pub merged: usize,
+    pub unchanged: usize,
+    pub conflicts: usize,
+    pub verified_targets: usize,
+    pub missing_targets: usize,
+    pub unmapped_root_targets: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportReport {
+    pub schema_version: u32,
+    pub dry_run: bool,
+    pub ready: bool,
+    pub unmapped_roots: Vec<String>,
+    pub summary: ImportSummaryCounts,
+    pub conflicts: Vec<ImportConflict>,
+    pub entries: Vec<ImportEntryReport>,
+}
+
+/// Parse a `--map-root <from>=<to>` argument and validate both root names.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` (10) if `<from>=<to>` is malformed or either root
+/// name is invalid.
+pub fn parse_root_mapping(raw: &str) -> Result<(String, String), RpinError> {
+    let Some((from, to)) = raw.split_once('=') else {
+        return Err(RpinError::invalid(format!(
+            "expected <from>=<to> for --map-root, got '{raw}'"
+        )));
+    };
+    let canonical_from = parse_alias(from)?;
+    let canonical_to = parse_alias(to)?;
+    Ok((canonical_from, canonical_to))
+}
+
+/// Deserialize and validate a [`PortableManifest`] from a JSON string.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` (10) if JSON parsing fails.
+pub fn parse_manifest_json(raw: &str) -> Result<PortableManifest, RpinError> {
+    serde_json::from_str(raw)
+        .map_err(|e| RpinError::invalid(format!("invalid portable manifest JSON: {e}")))
+}
+
+impl Registry {
+    /// Export a metadata-only [`PortableManifest`] containing logical root
+    /// names, asset identities, aliases, relative paths, SHA-256 fingerprints,
+    /// and policy metadata.
+    ///
+    /// When `filter_root` is `Some(root)`, only assets under `root` are
+    /// exported.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` (10) if `filter_root` is not a valid root
+    /// name, or `UnmappedRoot` (21) if `filter_root` is not registered.
+    pub fn export_manifest(
+        &self,
+        filter_root: Option<&str>,
+    ) -> Result<PortableManifest, RpinError> {
+        let mut root_set = BTreeSet::new();
+        let ids: Vec<String> = if let Some(root) = filter_root {
+            let valid_root = parse_alias(root)?;
+            if !self.is_root_registered(&valid_root)? {
+                return Err(RpinError::unmapped_root(format!(
+                    "storage root '{valid_root}' is not mapped"
+                )));
+            }
+            root_set.insert(valid_root.clone());
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT asset_id FROM assets WHERE root_name = ?1 ORDER BY root_name, relative_path, asset_id",
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to prepare export query: {e}")))?;
+            let rows = stmt
+                .query_map(params![valid_root], |row| row.get::<_, String>(0))
+                .map_err(|e| RpinError::invalid(format!("failed to query exported assets: {e}")))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| RpinError::invalid(format!("export row error: {e}")))?
+        } else {
+            for r in self.list_roots()? {
+                root_set.insert(r.root);
+            }
+            let mut stmt = self
+                .conn
+                .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path, asset_id")
+                .map_err(|e| RpinError::invalid(format!("failed to prepare export query: {e}")))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| RpinError::invalid(format!("failed to query exported assets: {e}")))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| RpinError::invalid(format!("export row error: {e}")))?
+        };
+
+        let mut assets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let record = self.load_asset(&id)?;
+            let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
+            root_set.insert(record.root_name.clone());
+            assets.push(PortableAssetEntry {
+                asset_id: record.asset_id,
+                entry_kind: record.entry_kind,
+                root: record.root_name,
+                relative_path: record.relative_path,
+                aliases,
+                retired_aliases,
+                sha256: record.sha256,
+                size_bytes: record.size_bytes,
+                policy: record.policy,
+            });
+        }
+
+        Ok(PortableManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            roots: root_set.into_iter().collect(),
+            assets,
+        })
+    }
+
+    /// Preview (`options.dry_run = true`) or transactionally import
+    /// (`options.dry_run = false`) a [`PortableManifest`] into the local
+    /// registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` (10) if the manifest fails structural/path
+    /// validation or encounters ID/location/alias/content conflicts when
+    /// `dry_run` is `false`, or `UnmappedRoot` (21) when `dry_run` is `false`
+    /// and a required target root is not mapped locally.
+    pub fn import_manifest(
+        &mut self,
+        manifest: &PortableManifest,
+        options: &ImportOptions,
+    ) -> Result<ImportReport, RpinError> {
+        validate_manifest(manifest, &options.root_mappings)?;
+
+        let mut unmapped_set = BTreeSet::new();
+        for declared_root in &manifest.roots {
+            let eff = effective_root_name(declared_root, &options.root_mappings);
+            if !self.is_root_registered(&eff)? {
+                unmapped_set.insert(eff);
+            }
+        }
+
+        let mut conflicts = Vec::new();
+        let mut entries = Vec::with_capacity(manifest.assets.len());
+        let mut counts = ImportSummaryCounts {
+            total_entries: manifest.assets.len(),
+            created: 0,
+            merged: 0,
+            unchanged: 0,
+            conflicts: 0,
+            verified_targets: 0,
+            missing_targets: 0,
+            unmapped_root_targets: 0,
+        };
+
+        for entry in &manifest.assets {
+            let eff_root = effective_root_name(&entry.root, &options.root_mappings);
+            if !self.is_root_registered(&eff_root)? {
+                unmapped_set.insert(eff_root.clone());
+            }
+            let (entry_report, mut entry_conflicts) =
+                self.evaluate_import_entry(entry, &eff_root)?;
+            match entry_report.action {
+                ImportAction::Create => counts.created += 1,
+                ImportAction::Merge => counts.merged += 1,
+                ImportAction::Unchanged => counts.unchanged += 1,
+                ImportAction::Conflict => counts.conflicts += 1,
+            }
+            match entry_report.target_status {
+                ImportTargetStatus::Verified
+                | ImportTargetStatus::DirectoryPresent
+                | ImportTargetStatus::PresentUnhashed => counts.verified_targets += 1,
+                ImportTargetStatus::MissingFile | ImportTargetStatus::OfflineRoot => {
+                    counts.missing_targets += 1;
+                }
+                ImportTargetStatus::UnmappedRoot => counts.unmapped_root_targets += 1,
+                ImportTargetStatus::HashMismatch => {}
+            }
+            conflicts.append(&mut entry_conflicts);
+            entries.push(entry_report);
+        }
+
+        let unmapped_roots: Vec<String> = unmapped_set.into_iter().collect();
+        let ready = conflicts.is_empty() && unmapped_roots.is_empty();
+
+        if !options.dry_run {
+            if !conflicts.is_empty() {
+                return Err(RpinError::invalid(format!(
+                    "import aborted due to {} conflict(s); first conflict: {}",
+                    conflicts.len(),
+                    conflicts[0].detail
+                )));
+            }
+            if !unmapped_roots.is_empty() {
+                return Err(RpinError::unmapped_root(format!(
+                    "import requires mapped storage root(s): {}",
+                    unmapped_roots.join(", ")
+                )));
+            }
+            self.apply_import_transaction(manifest, &options.root_mappings)?;
+        }
+
+        Ok(ImportReport {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            dry_run: options.dry_run,
+            ready,
+            unmapped_roots,
+            summary: counts,
+            conflicts,
+            entries,
+        })
+    }
+
+    pub(crate) fn is_root_registered(&self, root_name: &str) -> Result<bool, RpinError> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM roots WHERE name = ?1",
+                params![root_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+        Ok(found.is_some())
+    }
+
+    fn evaluate_import_entry(
+        &self,
+        entry: &PortableAssetEntry,
+        eff_root: &str,
+    ) -> Result<(ImportEntryReport, Vec<ImportConflict>), RpinError> {
+        let mut entry_conflicts = Vec::new();
+        let existing_by_id = self.load_asset(&entry.asset_id).ok();
+
+        if let Some(ref existing) = existing_by_id {
+            if existing.entry_kind != entry.entry_kind
+                || existing.root_name != eff_root
+                || existing.relative_path != entry.relative_path
+            {
+                entry_conflicts.push(ImportConflict {
+                    kind: ImportConflictKind::AssetIdConflict,
+                    asset_id: entry.asset_id.clone(),
+                    root: eff_root.to_owned(),
+                    relative_path: entry.relative_path.clone(),
+                    detail: format!(
+                        "asset_id '{}' already exists at '{}/{}' ({})",
+                        entry.asset_id,
+                        existing.root_name,
+                        existing.relative_path,
+                        existing.entry_kind.as_str()
+                    ),
+                });
+            } else if let (Some(local_sha), Some(manifest_sha)) = (&existing.sha256, &entry.sha256)
+                && local_sha != manifest_sha
+            {
+                entry_conflicts.push(ImportConflict {
+                    kind: ImportConflictKind::AssetIdConflict,
+                    asset_id: entry.asset_id.clone(),
+                    root: eff_root.to_owned(),
+                    relative_path: entry.relative_path.clone(),
+                    detail: format!(
+                        "asset_id '{}' recorded SHA-256 differs from manifest SHA-256",
+                        entry.asset_id
+                    ),
+                });
+            }
+        }
+
+        if let Some(loc_owner) = self.find_asset_by_location(eff_root, &entry.relative_path)?
+            && loc_owner != entry.asset_id
+        {
+            entry_conflicts.push(ImportConflict {
+                kind: ImportConflictKind::LocationConflict,
+                asset_id: entry.asset_id.clone(),
+                root: eff_root.to_owned(),
+                relative_path: entry.relative_path.clone(),
+                detail: format!(
+                    "location '{}/{}' is already bound to asset_id '{loc_owner}'",
+                    eff_root, entry.relative_path
+                ),
+            });
+        }
+
+        for alias in entry.aliases.iter().chain(entry.retired_aliases.iter()) {
+            if let Some(alias_owner) = self.find_alias_owner(alias)?
+                && alias_owner != entry.asset_id
+            {
+                entry_conflicts.push(ImportConflict {
+                    kind: ImportConflictKind::AliasConflict,
+                    asset_id: entry.asset_id.clone(),
+                    root: eff_root.to_owned(),
+                    relative_path: entry.relative_path.clone(),
+                    detail: format!(
+                        "alias '{alias}' is already bound to a different asset_id '{alias_owner}'"
+                    ),
+                });
+            }
+        }
+
+        let target_status = self.inspect_import_target(entry, eff_root, &mut entry_conflicts)?;
+
+        let action = if !entry_conflicts.is_empty() {
+            ImportAction::Conflict
+        } else if let Some(ref existing) = existing_by_id {
+            if self.would_merge_change_existing(existing, entry)? {
+                ImportAction::Merge
+            } else {
+                ImportAction::Unchanged
+            }
+        } else {
+            ImportAction::Create
+        };
+
+        let preferred_ident = entry
+            .aliases
+            .first()
+            .or_else(|| entry.retired_aliases.first())
+            .unwrap_or(&entry.asset_id);
+
+        Ok((
+            ImportEntryReport {
+                asset_id: entry.asset_id.clone(),
+                canonical_reference: format!("rpin:{preferred_ident}"),
+                entry_kind: entry.entry_kind,
+                source_root: entry.root.clone(),
+                effective_root: eff_root.to_owned(),
+                relative_path: entry.relative_path.clone(),
+                action,
+                target_status,
+            },
+            entry_conflicts,
+        ))
+    }
+
+    fn find_alias_owner(&self, alias: &str) -> Result<Option<String>, RpinError> {
+        self.conn
+            .query_row(
+                "SELECT asset_id FROM aliases WHERE alias = ?1",
+                params![alias],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to query alias '{alias}': {e}")))
+    }
+
+    fn would_merge_change_existing(
+        &self,
+        existing: &AssetRecord,
+        entry: &PortableAssetEntry,
+    ) -> Result<bool, RpinError> {
+        let merged_policy = existing.policy.merge_restrictive(entry.policy);
+        if merged_policy != existing.policy {
+            return Ok(true);
+        }
+        if existing.sha256.is_none() && entry.sha256.is_some() {
+            return Ok(true);
+        }
+        if existing.size_bytes.is_none() && entry.size_bytes.is_some() {
+            return Ok(true);
+        }
+        let (local_active, local_retired) = self.list_aliases_split(&existing.asset_id)?;
+        for alias in &entry.aliases {
+            if !local_active.contains(alias) && !local_retired.contains(alias) {
+                return Ok(true);
+            }
+        }
+        for retired_alias in &entry.retired_aliases {
+            if !local_retired.contains(retired_alias) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn inspect_import_target(
+        &self,
+        entry: &PortableAssetEntry,
+        eff_root: &str,
+        conflicts: &mut Vec<ImportConflict>,
+    ) -> Result<ImportTargetStatus, RpinError> {
+        if !self.is_root_registered(eff_root)? {
+            return Ok(ImportTargetStatus::UnmappedRoot);
+        }
+        let Ok(canonical_root) = self.resolve_root_dir(eff_root) else {
+            return Ok(ImportTargetStatus::OfflineRoot);
+        };
+        let target_path = join_relative(&canonical_root, &entry.relative_path);
+        let Ok(meta) = fs::metadata(&target_path) else {
+            return Ok(ImportTargetStatus::MissingFile);
+        };
+        let kind_ok = match entry.entry_kind {
+            EntryKind::File => meta.is_file(),
+            EntryKind::Directory => meta.is_dir(),
+        };
+        if !kind_ok {
+            conflicts.push(ImportConflict {
+                kind: ImportConflictKind::ContentMismatch,
+                asset_id: entry.asset_id.clone(),
+                root: eff_root.to_owned(),
+                relative_path: entry.relative_path.clone(),
+                detail: format!(
+                    "on-disk entry kind at '{}/{}' does not match '{}'",
+                    eff_root,
+                    entry.relative_path,
+                    entry.entry_kind.as_str()
+                ),
+            });
+            return Ok(ImportTargetStatus::HashMismatch);
+        }
+        let Ok(canonical_target) = canonicalize_clean(&target_path) else {
+            return Ok(ImportTargetStatus::MissingFile);
+        };
+        if relative_components_within(&canonical_target, &canonical_root).is_none() {
+            conflicts.push(ImportConflict {
+                kind: ImportConflictKind::ContentMismatch,
+                asset_id: entry.asset_id.clone(),
+                root: eff_root.to_owned(),
+                relative_path: entry.relative_path.clone(),
+                detail: "on-disk target escapes its storage root".to_owned(),
+            });
+            return Ok(ImportTargetStatus::HashMismatch);
+        }
+
+        if entry.entry_kind == EntryKind::Directory {
+            return Ok(ImportTargetStatus::DirectoryPresent);
+        }
+
+        if let Some(ref expected_sha) = entry.sha256 {
+            let (actual_sha, actual_size) = compute_file_sha256(&canonical_target)?;
+            if actual_sha != *expected_sha || entry.size_bytes.is_some_and(|s| s != actual_size) {
+                conflicts.push(ImportConflict {
+                    kind: ImportConflictKind::ContentMismatch,
+                    asset_id: entry.asset_id.clone(),
+                    root: eff_root.to_owned(),
+                    relative_path: entry.relative_path.clone(),
+                    detail: format!(
+                        "on-disk file at '{}/{}' SHA-256 ({actual_sha}) differs from manifest SHA-256 ({expected_sha})",
+                        eff_root, entry.relative_path
+                    ),
+                });
+                return Ok(ImportTargetStatus::HashMismatch);
+            }
+            Ok(ImportTargetStatus::Verified)
+        } else if entry.size_bytes.is_some_and(|s| s != meta.len()) {
+            conflicts.push(ImportConflict {
+                kind: ImportConflictKind::ContentMismatch,
+                asset_id: entry.asset_id.clone(),
+                root: eff_root.to_owned(),
+                relative_path: entry.relative_path.clone(),
+                detail: format!(
+                    "on-disk file size at '{}/{}' differs from manifest size_bytes",
+                    eff_root, entry.relative_path
+                ),
+            });
+            Ok(ImportTargetStatus::HashMismatch)
+        } else {
+            Ok(ImportTargetStatus::PresentUnhashed)
+        }
+    }
+
+    fn apply_import_transaction(
+        &mut self,
+        manifest: &PortableManifest,
+        root_mappings: &BTreeMap<String, String>,
+    ) -> Result<(), RpinError> {
+        let existing_records: BTreeMap<String, AssetRecord> = manifest
+            .assets
+            .iter()
+            .filter_map(|e| {
+                self.load_asset(&e.asset_id)
+                    .ok()
+                    .map(|rec| (e.asset_id.clone(), rec))
+            })
+            .collect();
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| RpinError::invalid(format!("failed to start import transaction: {e}")))?;
+
+        for entry in &manifest.assets {
+            let eff_root = effective_root_name(&entry.root, root_mappings);
+            if let Some(existing) = existing_records.get(&entry.asset_id) {
+                merge_existing_asset_tx(&tx, existing, entry)?;
+            } else {
+                insert_imported_asset_tx(&tx, entry, &eff_root)?;
+            }
+            upsert_imported_aliases_tx(&tx, entry)?;
+        }
+
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit import transaction: {e}")))
+    }
+}
+
+fn insert_imported_asset_tx(
+    tx: &Transaction<'_>,
+    entry: &PortableAssetEntry,
+    eff_root: &str,
+) -> Result<(), RpinError> {
+    let size_db = entry
+        .size_bytes
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| RpinError::invalid("size_bytes exceeds SQLite integer range"))?;
+    tx.execute(
+        "INSERT INTO assets (
+             asset_id, entry_kind, root_name, relative_path,
+             size_bytes, mtime_ns, sha256,
+             sensitivity, license, quarantine
+         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+        params![
+            entry.asset_id,
+            entry.entry_kind.as_str(),
+            eff_root,
+            entry.relative_path,
+            size_db,
+            entry.sha256,
+            entry.policy.sensitivity.as_str(),
+            entry.policy.license.as_str(),
+            i32::from(entry.policy.quarantine),
+        ],
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to insert imported asset: {e}")))?;
+    Ok(())
+}
+
+fn merge_existing_asset_tx(
+    tx: &Transaction<'_>,
+    existing: &AssetRecord,
+    entry: &PortableAssetEntry,
+) -> Result<(), RpinError> {
+    let merged_policy = existing.policy.merge_restrictive(entry.policy);
+    let merged_sha = existing.sha256.clone().or_else(|| entry.sha256.clone());
+    let merged_size = existing.size_bytes.or(entry.size_bytes);
+    let size_db = merged_size
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| RpinError::invalid("size_bytes exceeds SQLite integer range"))?;
+    tx.execute(
+        "UPDATE assets
+         SET size_bytes = ?1, sha256 = ?2, sensitivity = ?3, license = ?4, quarantine = ?5
+         WHERE asset_id = ?6",
+        params![
+            size_db,
+            merged_sha,
+            merged_policy.sensitivity.as_str(),
+            merged_policy.license.as_str(),
+            i32::from(merged_policy.quarantine),
+            existing.asset_id,
+        ],
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to merge existing asset: {e}")))?;
+    Ok(())
+}
+
+fn upsert_imported_aliases_tx(
+    tx: &Transaction<'_>,
+    entry: &PortableAssetEntry,
+) -> Result<(), RpinError> {
+    for alias in &entry.aliases {
+        tx.execute(
+            "INSERT INTO aliases (alias, asset_id, retired)
+             VALUES (?1, ?2, 0)
+             ON CONFLICT(alias) DO NOTHING",
+            params![alias, entry.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to import alias '{alias}': {e}")))?;
+    }
+    for retired_alias in &entry.retired_aliases {
+        tx.execute(
+            "INSERT INTO aliases (alias, asset_id, retired)
+             VALUES (?1, ?2, 1)
+             ON CONFLICT(alias) DO UPDATE SET retired = 1 WHERE asset_id = excluded.asset_id",
+            params![retired_alias, entry.asset_id],
+        )
+        .map_err(|e| {
+            RpinError::invalid(format!(
+                "failed to import retired alias '{retired_alias}': {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+fn effective_root_name(source_root: &str, root_mappings: &BTreeMap<String, String>) -> String {
+    root_mappings
+        .get(source_root)
+        .cloned()
+        .unwrap_or_else(|| source_root.to_owned())
+}
+
+fn validate_manifest(
+    manifest: &PortableManifest,
+    root_mappings: &BTreeMap<String, String>,
+) -> Result<(), RpinError> {
+    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+        return Err(RpinError::invalid(format!(
+            "unsupported manifest schema_version {} (expected {MANIFEST_SCHEMA_VERSION})",
+            manifest.schema_version
+        )));
+    }
+    for root in &manifest.roots {
+        parse_alias(root)?;
+    }
+    for (from, to) in root_mappings {
+        parse_alias(from)?;
+        parse_alias(to)?;
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_locations = BTreeSet::new();
+    let mut seen_aliases = BTreeSet::new();
+
+    for entry in &manifest.assets {
+        validate_manifest_entry(entry)?;
+        let eff_root = effective_root_name(&entry.root, root_mappings);
+        if !seen_ids.insert(entry.asset_id.as_str()) {
+            return Err(RpinError::invalid(format!(
+                "duplicate asset_id '{}' in manifest",
+                entry.asset_id
+            )));
+        }
+        if !seen_locations.insert((eff_root.clone(), entry.relative_path.as_str())) {
+            return Err(RpinError::invalid(format!(
+                "duplicate location '{}/{}' in manifest",
+                eff_root, entry.relative_path
+            )));
+        }
+        for alias in entry.aliases.iter().chain(entry.retired_aliases.iter()) {
+            if !seen_aliases.insert(alias.as_str()) {
+                return Err(RpinError::invalid(format!(
+                    "duplicate alias '{alias}' in manifest"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_entry(entry: &PortableAssetEntry) -> Result<(), RpinError> {
+    if !is_asset_id(&entry.asset_id) {
+        return Err(RpinError::invalid(format!(
+            "invalid asset_id '{}' in manifest",
+            entry.asset_id
+        )));
+    }
+    parse_alias(&entry.root)?;
+    validate_portable_relative_path(&entry.relative_path)?;
+
+    if entry.entry_kind == EntryKind::Directory
+        && (entry.sha256.is_some() || entry.size_bytes.is_some())
+    {
+        return Err(RpinError::invalid(format!(
+            "directory asset '{}' cannot specify sha256 or size_bytes",
+            entry.asset_id
+        )));
+    }
+    if let Some(ref sha) = entry.sha256
+        && !is_valid_sha256(sha)
+    {
+        return Err(RpinError::invalid(format!(
+            "invalid sha256 '{}' on asset '{}'",
+            sha, entry.asset_id
+        )));
+    }
+    for alias in entry.aliases.iter().chain(entry.retired_aliases.iter()) {
+        parse_alias(alias)?;
+    }
+    Ok(())
+}
+
+fn validate_portable_relative_path(relative_path: &str) -> Result<(), RpinError> {
+    if relative_path.is_empty()
+        || relative_path.starts_with('/')
+        || relative_path.ends_with('/')
+        || relative_path.contains('\\')
+    {
+        return Err(RpinError::invalid(format!(
+            "invalid relative_path '{relative_path}' in manifest"
+        )));
+    }
+    for segment in relative_path.split('/') {
+        validate_member(segment).map_err(|_| {
+            RpinError::invalid(format!(
+                "invalid path segment '{segment}' in manifest relative_path '{relative_path}'"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+fn is_valid_sha256(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}

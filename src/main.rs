@@ -1,15 +1,17 @@
 //! `rpin` CLI entry point.
 
+use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
 use rpin::audit::format_audit_text;
+use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping};
 use rpin::registry::{Registry, RpinError};
 use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -81,6 +83,12 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         }
         [cmd, rest @ ..] if cmd == "revalidate" => {
             run_revalidate(&db_path, rest)?;
+        }
+        [cmd, rest @ ..] if cmd == "export" => {
+            run_export(&db_path, rest)?;
+        }
+        [cmd, rest @ ..] if cmd == "import" => {
+            run_import(&db_path, rest)?;
         }
         [cmd, path, rest @ ..] if cmd == "add" => {
             let options = parse_add_options(rest)?;
@@ -198,5 +206,89 @@ fn run_revalidate(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     } else {
         println!("rpin:{}", outcome.asset_id);
     }
+    Ok(())
+}
+
+fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut filter_root: Option<&str> = None;
+    let mut out_file: Option<&str> = None;
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--root" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter_root = Some(val.as_str());
+                index += 2;
+            }
+            "--out" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                out_file = Some(val.as_str());
+                index += 2;
+            }
+            other if !other.starts_with('-') && out_file.is_none() => {
+                out_file = Some(other);
+                index += 1;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+
+    let manifest = Registry::open(db_path)?.export_manifest(filter_root)?;
+    let json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| RpinError::invalid(format!("failed to serialize JSON: {e}")))?;
+    if let Some(target_file) = out_file {
+        let out_path = Path::new(target_file);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                RpinError::invalid(format!("failed to create export directory: {e}"))
+            })?;
+        }
+        fs::write(out_path, format!("{json}\n"))
+            .map_err(|e| RpinError::invalid(format!("failed to write manifest file: {e}")))?;
+    }
+    println!("{json}");
+    Ok(())
+}
+
+fn run_import(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut options = ImportOptions::default();
+    let mut manifest_file: Option<&str> = None;
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--dry-run" => {
+                options.dry_run = true;
+                index += 1;
+            }
+            "--map-root" => {
+                let Some(spec) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                let (from, to) = parse_root_mapping(spec)?;
+                options.root_mappings.insert(from, to);
+                index += 2;
+            }
+            other if !other.starts_with('-') && manifest_file.is_none() => {
+                manifest_file = Some(other);
+                index += 1;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    let Some(file_path) = manifest_file else {
+        return Err(CliFailure::Usage);
+    };
+    let raw = fs::read_to_string(file_path).map_err(|e| {
+        RpinError::missing_file(format!("failed to read manifest file '{file_path}': {e}"))
+    })?;
+    let manifest = parse_manifest_json(&raw)?;
+    let report = Registry::open(db_path)?.import_manifest(&manifest, &options)?;
+    print_json(&report)?;
     Ok(())
 }

@@ -38,6 +38,10 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 - `rpin revalidate [--dry-run] [--json] <asset>` — preview or explicitly accept an updated SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
 - `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
 
+### Portable Identities (Cross-Machine Manifests)
+- `rpin export [--root <name>] [--out <file>]` — export a metadata-only, versioned `PortableManifest` (`schema_version: 1`) containing logical roots, asset IDs, active and retired aliases, relative paths, SHA-256 hashes, and policies (never local paths or file bytes).
+- `rpin import [--dry-run] [--map-root <from>=<to>] <file>` — preview (`--dry-run`) or transactionally import a portable manifest with logical root remapping, on-disk verification and absent-file reporting, monotonic policy merging, and deterministic conflict refusal.
+
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md): implemented architecture.

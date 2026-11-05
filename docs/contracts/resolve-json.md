@@ -1,7 +1,7 @@
-# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `revalidate`, `root list`, `list`)
+# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `revalidate`, `export`, `import`, `root list`, `list`)
 
-- **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, and `src/opener.rs`.
-- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin root list`, and `rpin list`.
+- **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, `src/manifest.rs`, and `src/opener.rs`.
+- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
 ## `rpin resolve <ref>` response (`schema_version: 1`)
@@ -242,3 +242,72 @@ Previews (`--dry-run`) or explicitly accepts (`--json`) an updated on-disk SHA-2
 
 - When `--dry-run` is set, no SQLite rows are modified.
 - When neither `--dry-run` nor `--json` is passed, `rpin revalidate <asset>` updates the recorded fingerprint and prints `rpin:<asset_id>`.
+
+## `rpin export [--root <name>] [--out <file>]` response (`schema_version: 1`)
+
+Exports a metadata-only `PortableManifest` containing logical root names, immutable asset IDs, active and retired aliases, root-relative paths, SHA-256 verification hashes, and policy metadata. No machine-local absolute paths or file bytes are exported:
+
+```json
+{
+  "schema_version": 1,
+  "roots": ["manuals", "plc"],
+  "assets": [
+    {
+      "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+      "entry_kind": "file",
+      "root": "manuals",
+      "relative_path": "okuma/osp-p300.pdf",
+      "aliases": ["okuma-svc"],
+      "retired_aliases": ["old-okuma"],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 1048,
+      "policy": {
+        "sensitivity": "internal",
+        "license": "unrestricted",
+        "quarantine": false
+      }
+    }
+  ]
+}
+```
+
+## `rpin import [--dry-run] [--map-root <from>=<to>] <file>` response (`schema_version: 1`)
+
+Validates and previews (`--dry-run`) or transactionally imports a `PortableManifest` into the local registry, supporting logical root remapping (`--map-root <from>=<to>`), on-disk presence and SHA-256 checks, monotonic policy merging, and deterministic conflict reporting:
+
+```json
+{
+  "schema_version": 1,
+  "dry_run": false,
+  "ready": true,
+  "unmapped_roots": [],
+  "summary": {
+    "total_entries": 2,
+    "created": 2,
+    "merged": 0,
+    "unchanged": 0,
+    "conflicts": 0,
+    "verified_targets": 1,
+    "missing_targets": 1,
+    "unmapped_root_targets": 0
+  },
+  "conflicts": [],
+  "entries": [
+    {
+      "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+      "canonical_reference": "rpin:okuma-svc",
+      "entry_kind": "file",
+      "source_root": "manuals",
+      "effective_root": "cnc-manuals",
+      "relative_path": "okuma/osp-p300.pdf",
+      "action": "create",
+      "target_status": "verified"
+    }
+  ]
+}
+```
+
+- `entries[].action`: `"create"`, `"merge"`, `"unchanged"`, or `"conflict"`.
+- `entries[].target_status`: `"verified"`, `"directory_present"`, `"present_unhashed"`, `"missing_file"`, `"offline_root"`, `"unmapped_root"`, or `"hash_mismatch"`.
+- `conflicts[].kind`: `"asset_id_conflict"`, `"location_conflict"`, `"alias_conflict"`, or `"content_mismatch"`.
+- In `--dry-run` mode, exits `0` with `ready: false` when `conflicts` or `unmapped_roots` are non-empty so callers can inspect all issues at once. Without `--dry-run`, any conflict aborts with `invalid_reference` (`10`) and any unmapped root aborts with `unmapped_root` (`21`) without modifying SQLite.

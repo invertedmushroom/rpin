@@ -5,11 +5,13 @@
 //! - [`registry`]: machine-local SQLite asset registry and reference resolver.
 //! - [`audit`]: capture outcomes, reverse lookup (`of`), read-only `audit`,
 //!   relocation `repair`, and explicit `revalidate`.
+//! - [`manifest`]: versioned, metadata-only portable manifest export and import.
 //! - [`opener`]: safe viewer planning and process launch.
 //! - [`protocol`]: per-user Windows `rpin:` protocol and Explorer context-menu
 //!   installation.
 
 pub mod audit;
+pub mod manifest;
 pub mod opener;
 pub mod protocol;
 pub mod reference;
