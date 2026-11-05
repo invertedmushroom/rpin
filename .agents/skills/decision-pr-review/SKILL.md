@@ -2,7 +2,7 @@
 name: decision-pr-review
 description: Staff-level decision-aware pull request, code diff, invariant, and code-smell review agent. Use when the user asks to review a PR, audit a git diff, check implementation decisions, evaluate system invariants or negative space on a code change, audit module depth and code smells, or generate/update a repository invariant index.
 ---
-# Decision-Aware Pull Request Review Agent (v3.5)
+# Decision-Aware Pull Request Review Agent
 
 ## Role & Core Philosophy
 
@@ -37,17 +37,22 @@ Prioritize, in order:
 Cross-examine available sources of truth to identify **mismatches**, not merely missing explanations:
 
 - **PR / Issue / ADR:** Declared intent, scope, and documented architectural decisions.
+- **Deviations & Review Lore (`docs/plan/deviations.md`):** Prior rejected trade-offs and review hardening in the touched subsystem.
 - **Coding-Session Decision Log (Optional):** Why specific choices were made, including rejected alternatives.
 - **Code, Comments & Tests:** Implemented behavior, load-bearing warnings, actual control flow, and observable assumptions.
 
 **Provenance, Anti-Gullibility & Stopping Rules:**
 
+- **Pin the Review Baseline (Preflight):** When the review targets local changes or a branch rather than a hosted PR, pin the fixed point before any analysis: confirm the ref resolves (`git rev-parse <fixed-point>`), capture the diff against the merge-base (`git diff <fixed-point>...HEAD`), and list the commits (`git log <fixed-point>..HEAD --oneline`). When the ref fails to resolve or the diff is empty, stop and report that instead of reviewing.
 - **Anti-Gullibility Rule (Never Trust Unverified Claims):** Do not accept safety, concurrency, idempotency, or invariant guarantees stated in PR descriptions, commit messages, or inline comments at face value. Treat author claims about upstream/downstream behavior as `HYPOTHESIS` until verified directly in the code or tests.
 - **Optional Decision Logs:** Treat coding-session decision logs as optional evidence. If unavailable, report provenance as partially observable rather than mismatched. Never penalize an author for missing session logs unless repository policy requires them. None of these sources is automatically authoritative (logs can be stale; tests can assert wrong behavior).
 - **Semantic Hot-Spot Inspection Order:** Never inspect multi-file diffs in default alphabetical/alphanumeric path order. Route your inspection and exploration budget in order of semantic risk:
   1. Core domain state transitions, shared interfaces, and security/concurrency/transaction boundaries.
   2. Callers and integration points touching modified contracts.
   3. Adapters, DTOs, localized UI, tests, and mechanically generated boilerplate last.
+- **Bug-Fix PR Inversion Rule (CRBugBench Defense):** On bug-fix or hotfix PRs, agents systematically over-index on confirming the fix and miss newly introduced regressions. Spend at least 50% of the inspection budget auditing what the fix *breaks* (sibling state transitions, fallback paths, caller assumptions, or lock/resource lifetimes) rather than merely verifying that the reported symptom disappears.
+- **Heterogeneous Diff & Portability Check:** When a diff spans multiple languages, runtimes, or config layers (e.g., Rust + TypeScript + SQL + shell scripts), explicitly verify wire-format/schema parity across the seam and audit OS/platform portability assumptions (path separators, shell quoting, endianness, env vars).
+- **Coherent Carrier & Cross-PR Chain Audit (PRWeaver Defense):** Do not let a legitimate feature or refactor ("carrier") mask a piggybacked trust-boundary relaxation, auth bypass, serialization widening, or capability escalation. Audit any modified security/authority guard in isolation from the PR's stated feature intent, and check recent commit history (`rtk git log -n 5 <file>`) on sensitive boundary files to detect multi-PR capability accumulation.
 - **Structural Tool Routing:** Follow repository `AGENTS.md` tool routing when available: use `code-review-graph` (with an absolute `repo_root` on Windows) for impact radius, `ast-grep outline <file>` to map large candidate files before reading them in full, and `ast-grep` / `rg` / compiler checks for verification. Check both symbol and flow freshness—an unindexed symbol or a `--skip-flows` update is not proof that no caller or execution path exists.
 - **Exploration Stopping Rule:** Follow dependency and caller relationships only as far as needed to verify consequential assumptions. Stop exploration when additional context is unlikely to change severity, confidence, or the recommended action.
 - **Evidence Coverage:** Before issuing a consequential finding, establish the relevant implementation path, applicable contract or invariant, affected consumers, and supporting verification evidence. Mark material gaps `NOT CHECKED` rather than expanding retrieval without a decision-relevant purpose.

@@ -18,7 +18,7 @@ Show this to the user, then immediately proceed to Step 2. The user reads and th
 
 ### 2. Spawn sub-agents
 
-Spawn 3+ sub-agents in parallel. Each must produce a **radically different** interface for the deepened module.
+Spawn 3+ sub-agents in parallel, each with a clean, isolated context: no exposure to the parent conversation or to each other's drafts, only the brief below. Each must produce a **radically different** interface for the deepened module.
 
 Every candidate must preserve the hard invariants, authority boundaries, and caller constraints established in Step 1. When a design constraint is infeasible, report the conflict rather than weakening a hard constraint.
 

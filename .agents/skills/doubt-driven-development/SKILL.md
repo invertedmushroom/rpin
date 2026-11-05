@@ -178,6 +178,9 @@ For each finding, classify in this **precedence order** (first matching class wi
 
 A fresh reviewer can be wrong because it lacks context. Don't defer just because it's "fresh."
 
+**Executable Probe Enforcement Between Cycles (CMCTS / GroundedPRM Rule):**
+Never run two consecutive verbal doubt cycles on a claim or finding that can be tested mechanically. When Cycle 1 surfaces a disputed behavioral, type, concurrency, or boundary assumption, write and run a focused mechanical probe (unit test, `ast-grep` check, compiler check, or reproduction script) before Cycle 2, and append the verified probe output to `CONTRACT` for the next cycle.
+
 ### Step 5: STOP — Bounded loop, not recursion
 
 Stop when:
