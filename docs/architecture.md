@@ -2,12 +2,13 @@
 
 This document describes implemented behavior only. Proposals and unbuilt scope belong in [`docs/plan/`](plan/README.md).
 
-## Current state (Milestones P0, P1, & P2)
+## Overview
 
-`rpin` (Rootpin) implements:
-- **P0 (Clean Rename & Reset):** `rpin` crate/CLI, `rpin-open` windowless protocol handler, `rpin:` URI scheme, `%LOCALAPPDATA%\rpin\registry.sqlite3` default storage, foreign protocol handler ownership verification, and safe removal.
-- **P1 (Capture & Reopen Without Friction):** `rpin capture` with `--json`, `--copy` (clipboard), `--markdown`, `--folder-member` (explicit folder-member addressing; standalone file identity by default), `--page`, `--lines`, `--pin-git`, optional aliases, per-user Windows Explorer context-menu registration (`install-context-menu` / `uninstall-context-menu` invoking the windowless `rpin-open` binary), the [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection-capture extension, and the [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture integration.
-- **P2 (Inspect, Audit, Repair, and Revalidate):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` (with old-vs-new SHA-256 and byte-size preview).
+`rpin` (Rootpin) is a local-first asset registry and reference resolver divided into five core subsystems:
+
+- **Identity, storage roots, and resolution:** `rpin` crate/CLI, `rpin:` URI scheme, `%LOCALAPPDATA%\rpin\registry.sqlite3` default storage, immutable 128-bit Crockford Base32 asset IDs, active/retired aliases, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), and Git `@<revision>` commit verification.
+- **Capture and safe opening:** `rpin capture` (`--json`, `--copy`, `--markdown`, `--folder-member`, `--page`, `--lines`, `--pin-git`, optional aliases), `rpin open [--dry-run]`, windowless `rpin-open` protocol and context-menu handler (`HKCU\Software\Classes` with foreign-handler ownership verification), [`editors/vscode-rpin/`](../editors/vscode-rpin/README.md) VS Code selection capture, and [`editors/sumatrapdf/`](../editors/sumatrapdf/README.md) `SumatraPDF` current-page capture.
+- **Inspection, audit, repair, and revalidation:** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` (with old-vs-new SHA-256 and byte-size preview).
 
 ### Core Subsystems
 
@@ -30,9 +31,9 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 | `editors/vscode-rpin/` | VS Code extension for `Copy Reference to Selection` and `Copy Git-Pinned Reference to Selection` | Invokes `rpin capture --lines ... --json` |
 | `editors/sumatrapdf/` | `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) | Invokes `rpin-open capture "%1" --page %p [--markdown] --copy` |
 | `tests/parse_cli.rs` | CLI `parse` output and exit code tests | None |
-| `tests/milestone1_cli.rs` | Core resolution, moved root, relink, quarantine, UTF-8 members, and protocol install tests | Temporary directories and isolated registry keys |
-| `tests/milestone2_cli.rs` | `root list`, `list`, `alias retire`, `capture`, VS Code `#L`, and Git `@<revision>` pinning tests | Temporary directories and Git repositories |
-| `tests/p1_p2_audit_cli.rs` | P0/P1/P2 CLI integration tests (`capture --json --copy`, windowless `rpin-open capture`, `of`, `audit [--json]`, `repair [--dry-run]`, `revalidate`, foreign protocol & context-menu protection) | Temporary directories, clipboard file override, and isolated registry keys |
+| `tests/registry_and_open_cli.rs` | Core registration, moved root, `relink`, quarantine, UTF-8 folder members, and protocol install tests | Temporary directories and isolated registry keys |
+| `tests/capture_and_git_cli.rs` | `root list`, `list`, `alias retire`, `capture` (standalone vs. `--folder-member`), VS Code `#L`, and Git `@<revision>` pinning tests | Temporary directories and Git repositories |
+| `tests/audit_and_repair_cli.rs` | `capture --json --copy`, windowless `rpin-open capture`, `of`, `audit [--json]`, `repair [--dry-run]`, `revalidate [--dry-run] [--json]`, and foreign protocol/context-menu protection tests | Temporary directories, clipboard file override, and isolated registry keys |
 
 ## Verification
 

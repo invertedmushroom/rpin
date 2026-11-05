@@ -1,8 +1,7 @@
 # Product Vision — Durable Asset References
 
-> **Status:** Direction and design exploration (P0–P2 implemented in `rpin`; P3–P5 planned)  
-> **Updated:** 2026-11-04  
-> **Suggested repository path:** `docs/plan/product-vision.md`  
+> **Status:** Direction and design exploration (core reference, capture, opening, audit, and repair implemented in `rpin`; preview rendering, portable manifests, engineering media, and MCP planned)  
+> **Updated:** 2026-11-05  
 > **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
 > **Execution plan:** [`product-roadmap.md`](product-roadmap.md)
 

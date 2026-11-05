@@ -296,8 +296,8 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
     ]);
     assert_eq!(open_plan["action"], "reveal_in_file_manager");
 
-    // Opening a `.jpg` with `#xywh=...` returns `handler_unavailable` (30) in Milestone 1
-    // because no image-region viewer handler is registered yet.
+    // Opening a `.jpg` with `#xywh=...` returns `handler_unavailable` (30)
+    // until an image-region viewer handler is registered.
     env.run_err(
         [
             "open",

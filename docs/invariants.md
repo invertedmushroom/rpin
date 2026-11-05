@@ -14,43 +14,43 @@
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`, `src/opener.rs`
   - **Invariant (`!INVARIANT`):** `SOURCE_ASSET_PROTECTION` — The reference core (identity, locations, verification, selectors, resolution, opening, and audit) never modifies, moves, or deletes source assets on disk; registry metadata mutations (`add`, `capture`, `alias`, `relink`, `repair`, `revalidate`) touch only the SQLite metadata database.
   - **Enforcement Location:** `registry::Registry` and `audit` (`fs::metadata`, `fs::read_dir`, `File::open` in `compute_file_sha256` and `validate_line_fragment`).
-  - **Canonical Source:** [`docs/adr/0001-os-level-reference-service.md`](adr/0001-os-level-reference-service.md); [`docs/plan/annot.md`](plan/annot.md); `tests/milestone1_cli.rs`; `tests/milestone2_cli.rs`; `tests/p1_p2_audit_cli.rs`.
+  - **Canonical Source:** [`docs/adr/0001-os-level-reference-service.md`](adr/0001-os-level-reference-service.md); [`docs/plan/annot.md`](plan/annot.md); `tests/registry_and_open_cli.rs`; `tests/capture_and_git_cli.rs`; `tests/audit_and_repair_cli.rs`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** An issued alias never points to a different asset; retiring an alias (`rpin alias retire`) marks it `retired = 1`, resolves it with `deprecated_alias: true`, and permanently blocks reassignment.
   - **Enforcement Location:** `registry::Registry::add_alias()`, `registry::Registry::retire_alias()`, `bind_alias_tx()`, and `aliases.alias PRIMARY KEY` in SQLite schema.
-  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/milestone1_cli.rs::aliases_are_immutable_and_idempotent_for_same_asset`; `tests/milestone2_cli.rs::root_list_asset_list_and_alias_retirement_work_end_to_end`.
+  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/registry_and_open_cli.rs::aliases_are_immutable_and_idempotent_for_same_asset`; `tests/capture_and_git_cli.rs::root_list_asset_list_and_alias_retirement_work_end_to_end`.
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`
   - **Invariant (`!INVARIANT`):** Re-adding or capturing an already-registered asset without explicit policy flags preserves its existing `quarantine`, `sensitivity`, and `license` attributes and never silently un-quarantines an asset. Capturing a file by default registers or reuses a standalone file asset (`EntryKind::File`) with its own recorded SHA-256 fingerprint even when an enclosing directory asset exists (unless `--folder-member` is explicitly requested), and resolving or reverse-looking-up an unpinned folder member reports `"folder_member"` verification status rather than `"verified"`.
   - **Enforcement Location:** `registry::Registry::add_asset()`, `registry::Registry::resolve_directory_asset()`, `audit::Registry::capture_outcome()`, and `audit::Registry::reverse_lookup()`.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/milestone1_cli.rs::folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback`; `tests/milestone2_cli.rs::capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback`; `tests/capture_and_git_cli.rs::capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** An asset location in `assets` is stored only as a logical root name plus a root-relative path (`relative_path`), never as an absolute path or parent traversal.
   - **Enforcement Location:** `registry::Registry::map_path_to_root()`, `relative_components_within()`, and SQLite `CHECK` constraints on `assets.relative_path`.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/milestone1_cli.rs::reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open`.
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`
   - **Invariant (`!INVARIANT`):** Only a unique full SHA-256 match repairs a missing file location during `relink --scan` or `repair`; size equality only shortlists candidates, and multiple SHA-256 matches abort with `ambiguous_relocation` (`23`) without modifying stored state.
   - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::repair_single_asset()`.
-  - **Canonical Source:** [`docs/plan/mvp.md`](plan/mvp.md); `tests/milestone1_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/p1_p2_audit_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** A `@<revision>` prefix resolves strictly against Git commit object IDs inside the asset's storage root (never branch or tag names), rejects ambiguous commit prefixes with `invalid_reference` (10), and fails with `missing_file` (22) when the working-tree file does not match the committed blob.
   - **Enforcement Location:** `registry::verify_git_revision()` and `registry::locate_enclosing_git_repo()`.
-  - **Canonical Source:** [`docs/plan/mvp.md`](plan/mvp.md); `tests/milestone2_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/lib.rs`
   - **Invariant (`!INVARIANT`):** A quarantined asset never reaches an opening handler (`SumatraPDF` or `VS Code`); it is only revealed in the file manager.
   - **Enforcement Location:** `opener::plan_launch()` quarantine guard before any handler branch.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/milestone1_cli.rs::quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/registry.rs`, `src/lib.rs`
   - **Invariant (`!INVARIANT`):** A reference that fails to parse or resolve, has an out-of-bounds `#L` line range, or carries an unsupported fragment for its handler never launches a viewer or falls back to opening the whole file.
   - **Enforcement Location:** `rpin::open_with_db()` (`reference::parse` -> `Registry::resolve` -> `opener::plan_launch` -> `opener::execute_launch`).
-  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/milestone1_cli.rs`; `tests/milestone2_cli.rs`.
+  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/registry_and_open_cli.rs`; `tests/capture_and_git_cli.rs`.
 - **Scope (`@MODULE`):** `src/audit.rs`
   - **Invariant (`!INVARIANT`):** `rpin audit` is strictly read-only and never misreports an offline/unmounted storage root as a deleted or missing file (`status: "offline_root"` vs `"missing_file"`).
   - **Enforcement Location:** `audit::Registry::audit()` and `audit::Registry::audit_single_asset()`.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits`.
+  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/audit_and_repair_cli.rs::reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits`.
 - **Scope (`@MODULE`):** `src/protocol.rs`
   - **Invariant (`!INVARIANT`):** `install-protocol`, `uninstall-protocol`, `install-context-menu`, and `uninstall-context-menu` never overwrite or remove a Windows registry key whose existing `command` belongs to another application.
   - **Enforcement Location:** `protocol::verify_command_ownership()`.
-  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/p1_p2_audit_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler`.
+  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/audit_and_repair_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler`.
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

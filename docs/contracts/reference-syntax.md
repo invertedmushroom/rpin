@@ -2,7 +2,7 @@
 
 - **Status:** Implemented for parsing and canonical formatting in `src/reference.rs`.
 - **Scope:** `rpin parse` validates syntax only; it never accesses a registry, filesystem, or opening handler.
-- **Compatibility:** Verified against Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`) via the Milestone 1 protocol spike.
+- **Compatibility:** Verified against Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`).
 
 ## Grammar
 
@@ -22,7 +22,7 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 
 - Scheme: canonical output is always the opaque URI `rpin:` (lowercase). Input also accepts `rpin://` because Logseq's `mldoc` parser (`string_of_url`) rewrites `[label](rpin:okuma-svc#page=142)` to `rpin://okuma-svc#page=142`, and Windows `ShellExecute` (`UrlCanonicalizeW`) canonicalizes an authority URI with an empty path to `rpin://okuma-svc/#page=142` (or `rpin://okuma-svc/`). When `rpin://` is present and no member segments follow, a single empty root slash before `#` or end-of-string is stripped during parsing. In opaque `rpin:` URIs, trailing or empty slashes (`rpin:x/`, `rpin:x/#page=1`) remain invalid.
 - Asset alias: 1–64 ASCII characters, `[a-z][a-z0-9_-]{0,63}`. Once assigned in the registry, an alias is immutable and never reassigned to a different asset.
-- Asset ID: exactly 26 Crockford Base32 characters encoding 128 bits. First symbol is `0`–`7`; remaining symbols are from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. Input may be lowercase; output is uppercase. An asset ID is not a content hash.
+- Asset ID: 128 random bits encoded as 26 Crockford Base32 characters (`130` bits of capacity; two unused high bits constrain the first symbol to `0`–`7`, with remaining symbols from `0123456789ABCDEFGHJKMNPQRSTVWXYZ`). Input may be lowercase; output is uppercase. An asset ID carries no time ordering and is not a content hash.
 - Revision: `@` followed by 7–64 ASCII hexadecimal characters, canonicalized to lowercase. Full immutable Git commit IDs should be emitted by capture/resolution; the parser cannot establish whether a short revision is unambiguous.
 - Members: slash-separated, nonempty filename segments after the asset and optional revision. Do not use `.` or `..`. Member text is percent-encoded per UTF-8 byte when the byte is not in `[A-Za-z0-9._~-]`. Hex letters in output encoding are uppercase. Percent-decoding happens once; a raw `+` is rejected, and a percent-encoded `%2B` is a literal plus.
 - Fragment: optional, exactly one of the selectors in the table below. Repeated `#`, combined selectors, and empty fragments are rejected.

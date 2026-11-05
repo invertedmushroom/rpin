@@ -13,27 +13,30 @@ rpin:training-video#t=125,175            a time range in a video
 
 A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report. When a user clicks the reference, `rpin` resolves the reference to the file's current location and opens the appropriate program (`SumatraPDF`, `VS Code`, a media player, or the file manager) at the referenced fragment.
 
-## Status
+## Capabilities
 
-Milestones `P0`, `P1`, and `P2` (along with the original Milestones 1 & 2) are implemented:
-
+### Identity, Roots & Resolution
 - `rpin parse <ref>` — validate and canonicalize an `rpin:` (or `rpin://`) reference.
 - `rpin root add <name> <path>` / `rpin root list` — map or inspect local storage roots.
 - `rpin add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine]` — register a file or folder asset under a configured storage root.
-- `rpin capture <path> [--alias <alias>] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy]` — idempotently register or reuse a file or enclosing folder asset, emit a canonical reference, Markdown link, or structured JSON, and optionally copy to the clipboard.
-- `rpin of <path>` — reverse-lookup an on-disk file or folder to inspect its registered asset ID, aliases, policy, and verification state (`verified`, `unhashed`, `hash_mismatch`, or `directory`).
-- `rpin list` — list registered assets, aliases, verification hashes, and policies as JSON.
 - `rpin alias <asset> <alias>` / `rpin alias retire <alias>` — assign or retire an immutable alias.
-- `rpin resolve <ref>` — resolve a reference to its local path, fragment, policy, and SHA-256 or Git commit verification status (`schema_version: 1` JSON).
+- `rpin list` — list registered assets, aliases, verification hashes, and policies as JSON.
+- `rpin resolve <ref>` — resolve a reference to its local path, fragment, policy, and verification status (`verified`, `folder_member`, or `directory`, `schema_version: 1` JSON).
+
+### Capture & Opening
+- `rpin capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy]` — idempotently register or reuse a standalone file asset (or address an enclosing folder asset with `--folder-member`), emit a canonical reference, Markdown link, or structured JSON, and optionally copy to the clipboard.
 - `rpin open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in `SumatraPDF`, open code/text/PLC files at `#Lx-Ly` in `VS Code`, or reveal quarantined/unhandled files in the file manager.
-- `rpin audit [--json]` — read-only health check across all roots and assets, distinguishing offline storage roots from missing files and in-place hash mismatches.
-- `rpin repair [--dry-run] [<asset>]` — scan online roots for SHA-256 relocation candidates, listing ambiguous candidates or applying unique relocations.
-- `rpin revalidate <asset>` — explicitly accept a new SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
-- `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
 - `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
 - `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer context-menu verbs (`Copy Reference`, `Copy Markdown Link`, `Copy Folder Reference`, and `Copy Folder Markdown Link`) invoking the windowless `rpin-open` binary.
 - [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) — VS Code extension providing `Rootpin: Copy Reference to Selection` and `Rootpin: Copy Git-Pinned Reference to Selection`.
 - [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) — `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) with a single shortcut inside the PDF viewer.
+
+### Inspection, Audit & Recovery
+- `rpin of <path>` — reverse-lookup an on-disk file or folder to inspect its registered asset ID, aliases, policy, and live verification state (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`).
+- `rpin audit [--json]` — read-only health check across all roots and assets, distinguishing offline storage roots from missing files and in-place hash mismatches.
+- `rpin repair [--dry-run] [<asset>]` — scan online roots for SHA-256 relocation candidates, listing ambiguous candidates or applying unique relocations.
+- `rpin revalidate [--dry-run] [--json] <asset>` — preview or explicitly accept an updated SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
+- `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
 
 ## Documentation
 
@@ -41,4 +44,4 @@ Milestones `P0`, `P1`, and `P2` (along with the original Milestones 1 & 2) are i
 - [`docs/invariants.md`](docs/invariants.md): system invariants and load-bearing rationale.
 - [`docs/contracts/`](docs/contracts/README.md): behavioral contracts across seams (`reference-syntax.md`, `resolve-json.md`).
 - [`docs/adr/`](docs/adr/README.md): architectural decision records.
-- [`docs/plan/`](docs/plan/README.md): product vision, roadmap, PDF annotation design note, and MVP plan (`product-vision.md`, `product-roadmap.md`, `annot.md`, `mvp.md`).
+- [`docs/plan/`](docs/plan/README.md): product vision, roadmap, and PDF annotation design note (`product-vision.md`, `product-roadmap.md`, `annot.md`).

@@ -14,8 +14,8 @@ PDFs can contain highlights, comments, sticky notes, drawings, stamps, and other
 This supports references such as:
 
 ```text
-<app>:machine-manual#page=142
-<app>:machine-manual#annot=abc123
+rpin:machine-manual#page=142
+rpin:machine-manual#annot=abc123
 ```
 
 *(Note: `#annot=<id>` is reserved in `src/reference.rs` so malformed annotation IDs return `invalid_reference` (10) and valid annotation selectors return `unsupported_fragment` (11) until an annotation-capable viewer or picker is wired up.)*
