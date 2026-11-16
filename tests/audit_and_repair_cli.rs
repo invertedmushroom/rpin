@@ -640,3 +640,24 @@ fn descriptive_metadata_supports_root_tags_frontmatter_curation_and_filtered_lis
         serde_json::json!(["manual", "okuma", "spindle"])
     );
 }
+
+#[test]
+fn frontmatter_extraction_survives_multibyte_character_split_at_read_window_edge() {
+    let temp = TempDir::new().expect("create temp dir");
+    let md_path = temp.path().join("boundary.md");
+
+    // Frontmatter at the top, then padding so that the 4096-byte read window
+    // cuts a multi-byte UTF-8 character ('€', 3 bytes) in half.
+    let frontmatter = "---\ntitle: Boundary Doc\ntags: [edge]\n---\n";
+    let mut content = String::from(frontmatter);
+    while content.len() < 4095 {
+        content.push('x');
+    }
+    content.push('€');
+    assert!(content.len() > 4096);
+    fs::write(&md_path, &content).expect("write markdown file");
+
+    let (title, tags) = rpin::registry::extract_markdown_frontmatter(&md_path);
+    assert_eq!(title.as_deref(), Some("Boundary Doc"));
+    assert_eq!(tags, vec!["edge".to_owned()]);
+}

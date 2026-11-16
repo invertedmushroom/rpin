@@ -1677,15 +1677,18 @@ pub fn extract_markdown_frontmatter(path: &Path) -> (Option<String>, Vec<String>
     if !is_md {
         return (None, Vec::new());
     }
-    let Ok(mut file) = File::open(path) else {
+    let Ok(file) = File::open(path) else {
         return (None, Vec::new());
     };
-    let mut buf = vec![0_u8; 4096];
-    let Ok(n) = file.read(&mut buf) else {
+    let mut buf = Vec::with_capacity(4096);
+    if file.take(4096).read_to_end(&mut buf).is_err() {
         return (None, Vec::new());
-    };
-    let Ok(text) = std::str::from_utf8(&buf[..n]) else {
-        return (None, Vec::new());
+    }
+    // Decode the longest valid UTF-8 prefix so a 4 KB window that ends in the
+    // middle of a multi-byte character still yields the frontmatter above it.
+    let text = match std::str::from_utf8(&buf) {
+        Ok(text) => text,
+        Err(partial) => std::str::from_utf8(&buf[..partial.valid_up_to()]).unwrap_or(""),
     };
     parse_yaml_frontmatter_block(text)
 }
