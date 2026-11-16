@@ -548,3 +548,95 @@ fn policy_command_tightens_sensitivity_license_and_quarantine_and_refuses_downgr
     let launch_plan = env.run_json(["open", "--dry-run", "rpin:vendor-pdf#page=1"]);
     assert_eq!(launch_plan["action"], "reveal_in_file_manager");
 }
+
+#[test]
+fn descriptive_metadata_supports_root_tags_frontmatter_curation_and_filtered_list() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let sheet_md = manuals_dir.join("atc-alarm-501.md");
+    fs::write(
+        &sheet_md,
+        b"---\ntitle: \"Okuma ATC Alarm 501 Cheatsheet\"\ntags: [Okuma, atc]\n---\n# Step 14\nCheck ARM_HOME\n",
+    )
+    .unwrap();
+    let okuma_pdf = manuals_dir.join("osp-p300.pdf");
+    fs::write(&okuma_pdf, b"%PDF-1.7 okuma osp-p300").unwrap();
+
+    // 1. Register root with default inherited tags (`cheatpaths` pattern).
+    env.run_text([
+        "root",
+        "add",
+        "manuals",
+        manuals_dir.to_str().unwrap(),
+        "--tag",
+        "cnc;manual",
+    ]);
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots[0]["tags"], serde_json::json!(["cnc", "manual"]));
+
+    // 2. Capturing the `.md` file automatically extracts YAML frontmatter `title` and `tags`
+    // and merges them with the root's inherited tags.
+    let cap_md = env.run_json([
+        "capture",
+        sheet_md.to_str().unwrap(),
+        "--alias",
+        "atc-501",
+        "--lines",
+        "5-6",
+        "--json",
+    ]);
+    assert_eq!(cap_md["title"], "Okuma ATC Alarm 501 Cheatsheet");
+    assert_eq!(
+        cap_md["markdown_link"],
+        "[Okuma ATC Alarm 501 Cheatsheet](rpin:atc-501#L5-L6)"
+    );
+    assert_eq!(
+        cap_md["tags"],
+        serde_json::json!(["atc", "cnc", "manual", "okuma"])
+    );
+    assert!(cap_md["captured_at"].as_u64().unwrap() > 0);
+
+    // 3. Register the PDF and curate its metadata post-capture via `rpin meta`.
+    env.run_text(["add", okuma_pdf.to_str().unwrap(), "--alias", "okuma-svc"]);
+    let curated = env.run_json([
+        "meta",
+        "okuma-svc",
+        "--title",
+        "Okuma OSP-P300 Maintenance Manual",
+        "--notes",
+        "Scanned from Machine #17 electrical cabinet binder",
+        "--tag",
+        "okuma,spindle",
+        "--untag",
+        "cnc",
+        "--json",
+    ]);
+    assert_eq!(curated["changed"], true);
+    assert_eq!(curated["title"], "Okuma OSP-P300 Maintenance Manual");
+    assert_eq!(
+        curated["notes"],
+        "Scanned from Machine #17 electrical cabinet binder"
+    );
+    assert_eq!(
+        curated["tags"],
+        serde_json::json!(["manual", "okuma", "spindle"])
+    );
+
+    // 4. Filter `rpin list` by `--tag` and `--query`.
+    let spindle_only = env.run_json(["list", "--tag", "spindle"]);
+    assert_eq!(spindle_only.as_array().unwrap().len(), 1);
+    assert_eq!(spindle_only[0]["canonical_reference"], "rpin:okuma-svc");
+
+    let cabinet_query = env.run_json(["list", "--root", "manuals", "--query", "cabinet"]);
+    assert_eq!(cabinet_query.as_array().unwrap().len(), 1);
+    assert_eq!(cabinet_query[0]["canonical_reference"], "rpin:okuma-svc");
+
+    // 5. `resolve` and `of` surface the curated metadata.
+    let resolved = env.run_json(["resolve", "rpin:okuma-svc"]);
+    assert_eq!(resolved["title"], "Okuma OSP-P300 Maintenance Manual");
+    assert_eq!(
+        resolved["tags"],
+        serde_json::json!(["manual", "okuma", "spindle"])
+    );
+}

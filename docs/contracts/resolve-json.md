@@ -349,6 +349,29 @@ Monotonically tightens the sensitivity (`public` -> `internal` -> `confidential`
 
 - When `--json` is omitted, `rpin policy` updates the asset policy and prints `rpin:<asset_id>`.
 
+## `rpin meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json]` response (`schema_version: 1`)
+
+Curates optional typed descriptive metadata (`title`, `notes`, and normalized lowercase `tags` in `asset_tags`) on a registered asset without touching the source file on disk. Descriptive fields (`title`, `notes`, `tags`, `captured_at`) are also emitted when present on `rpin resolve`, `rpin list`, `rpin of`, `rpin capture --json`, and `rpin export`:
+
+```json
+{
+  "schema_version": 1,
+  "changed": true,
+  "canonical_reference": "rpin:okuma-svc",
+  "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+  "title": "Okuma OSP-P300 Maintenance Manual",
+  "notes": "Scanned from Machine #17 electrical cabinet binder",
+  "tags": ["manual", "okuma", "spindle"],
+  "captured_at": 1793851200
+}
+```
+
+- `title` must be a non-empty single-line string without control characters; when present on a standalone file asset, `rpin capture --markdown` uses `[<title>](rpin:...)` as the Markdown link label.
+- `tags` are normalized to lowercase ASCII (`a-z`, `0-9`, `-`, `_`, `.`, `/`) and accept comma- or semicolon-separated lists (`--tag "okuma,spindle"` or `--tag "cnc;manual"`).
+- `rpin root add <name> <path> [--tag <tag>]...` attaches default tags to a storage root so newly registered assets under that root inherit them automatically.
+- When registering a `.md` / `.markdown` file, `rpin` performs a read-only check of the top YAML frontmatter block (`---\ntitle: ...\ntags: [...]\n---`) to populate initial `title` and `tags`.
+- `rpin list [--root <name>] [--tag <tag>]... [--query <text>]` filters the asset list by root, required tags, and case-insensitive substring across `asset_id`, `aliases`, `relative_path`, `title`, `notes`, and `tags`.
+
 ## `rpin export [--root <name>] [--out <file>]` response (`schema_version: 1`)
 
 Exports a metadata-only `PortableManifest` containing logical root names, immutable asset IDs, active and retired aliases, root-relative paths, SHA-256 verification hashes, and policy metadata. No machine-local absolute paths or file bytes are exported.

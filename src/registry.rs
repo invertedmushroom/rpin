@@ -223,6 +223,9 @@ pub struct AddOptions {
     pub sensitivity: Option<Sensitivity>,
     pub license: Option<License>,
     pub quarantine: Option<bool>,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl AddOptions {
@@ -239,6 +242,13 @@ impl AddOptions {
             quarantine: self.quarantine.unwrap_or(base.quarantine),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    pub root: Option<String>,
+    pub tags: Vec<String>,
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,6 +270,8 @@ pub struct RootSummary {
     pub root: String,
     pub local_path: String,
     pub exists: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -275,6 +287,14 @@ pub struct AssetSummary {
     pub sha256: Option<String>,
     pub size_bytes: Option<u64>,
     pub policy: Policy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +307,10 @@ pub struct AssetRecord {
     pub mtime_ns: Option<i64>,
     pub sha256: Option<String>,
     pub policy: Policy,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub tags: Vec<String>,
+    pub captured_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -329,6 +353,14 @@ pub struct Resolution {
     pub location: LocationResolution,
     pub verification: VerificationResolution,
     pub policy: Policy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
     pub fragment: Option<Fragment>,
 }
 
@@ -396,6 +428,11 @@ impl Registry {
                  name TEXT PRIMARY KEY,
                  local_path TEXT NOT NULL
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS root_tags (
+                 root_name TEXT NOT NULL REFERENCES roots(name) ON DELETE CASCADE,
+                 tag TEXT NOT NULL CHECK (length(tag) > 0),
+                 PRIMARY KEY (root_name, tag)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS assets (
                  asset_id TEXT PRIMARY KEY,
                  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('file', 'directory')),
@@ -412,15 +449,24 @@ impl Registry {
                  sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public', 'internal', 'confidential')),
                  license TEXT NOT NULL CHECK (license IN ('unrestricted', 'restricted')),
                  quarantine INTEGER NOT NULL CHECK (quarantine IN (0, 1)),
+                 title TEXT,
+                 notes TEXT,
+                 captured_at INTEGER,
                  UNIQUE(root_name, relative_path)
              ) STRICT;
              CREATE TABLE IF NOT EXISTS aliases (
                  alias TEXT PRIMARY KEY,
                  asset_id TEXT NOT NULL REFERENCES assets(asset_id),
                  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS asset_tags (
+                 asset_id TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+                 tag TEXT NOT NULL CHECK (length(tag) > 0),
+                 PRIMARY KEY (asset_id, tag)
              ) STRICT;",
         )
         .map_err(|e| RpinError::invalid(format!("failed to initialize registry schema: {e}")))?;
+        ensure_metadata_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -471,7 +517,24 @@ impl Registry {
     /// Returns `InvalidReference` for an invalid root name, or `MissingFile`
     /// if `path` is not an existing directory.
     pub fn set_root(&mut self, name: &str, path: &Path) -> Result<PathBuf, RpinError> {
+        self.set_root_with_tags(name, path, &[])
+    }
+
+    /// Register or update a named machine-local storage root and attach default
+    /// inherited tags (`rpin root add <name> <path> [--tag <tag>]...`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` for an invalid root name or tag, or
+    /// `MissingFile` if `path` is not an existing directory.
+    pub fn set_root_with_tags(
+        &mut self,
+        name: &str,
+        path: &Path,
+        tags: &[String],
+    ) -> Result<PathBuf, RpinError> {
         let root_name = parse_alias(name)?;
+        let normalized_tags = normalize_tags(tags)?;
         let metadata = fs::metadata(path).map_err(|_| {
             RpinError::missing_file(format!(
                 "storage root directory not found: {}",
@@ -488,13 +551,25 @@ impl Registry {
             RpinError::missing_file(format!("failed to canonicalize storage root: {e}"))
         })?;
         let canonical_str = canonical.to_string_lossy().into_owned();
-        self.conn
-            .execute(
-                "INSERT INTO roots (name, local_path) VALUES (?1, ?2)
-                 ON CONFLICT(name) DO UPDATE SET local_path = excluded.local_path",
-                params![root_name, canonical_str],
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| RpinError::invalid(format!("failed to start root transaction: {e}")))?;
+        tx.execute(
+            "INSERT INTO roots (name, local_path) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET local_path = excluded.local_path",
+            params![root_name, canonical_str],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to save storage root: {e}")))?;
+        for tag in &normalized_tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO root_tags (root_name, tag) VALUES (?1, ?2)",
+                params![root_name, tag],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to save storage root: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to save root tag '{tag}': {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit storage root: {e}")))?;
         Ok(canonical)
     }
 
@@ -519,10 +594,12 @@ impl Registry {
             let (root, local_path) =
                 row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
             let exists = Path::new(&local_path).is_dir();
+            let tags = self.list_root_tags(&root)?;
             roots.push(RootSummary {
                 root,
                 local_path,
                 exists,
+                tags,
             });
         }
         Ok(roots)
@@ -534,6 +611,49 @@ impl Registry {
     ///
     /// Returns an error if the database query fails.
     pub fn list_assets(&self) -> Result<Vec<AssetSummary>, RpinError> {
+        self.list_assets_filtered(&ListFilter::default())
+    }
+
+    /// List registered assets matching the optional root, tag, and substring
+    /// query filter (`rpin list [--root <name>] [--tag <tag>]... [--query <text>]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` if a filter root or tag is syntactically
+    /// invalid, or if the database query fails.
+    pub fn list_assets_filtered(
+        &self,
+        filter: &ListFilter,
+    ) -> Result<Vec<AssetSummary>, RpinError> {
+        let root_filter = filter.root.as_deref().map(parse_alias).transpose()?;
+        let required_tags = normalize_tags(&filter.tags)?;
+        let query_lower = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
+        self.list_assets_filtered(&ListFilter::default())
+    }
+
+    /// List registered assets matching the optional root, tag, and substring
+    /// query filter (`rpin list [--root <name>] [--tag <tag>]... [--query <text>]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` if a filter root or tag is syntactically
+    /// invalid, or if the database query fails.
+    pub fn list_assets_filtered(&self, filter: &ListFilter) -> Result<Vec<AssetSummary>, RpinError> {
+        let root_filter = filter.root.as_deref().map(parse_alias).transpose()?;
+        let required_tags = normalize_tags(&filter.tags)?;
+        let query_lower = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
         let mut stmt = self
             .conn
             .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path")
@@ -547,7 +667,20 @@ impl Registry {
         let mut summaries = Vec::with_capacity(ids.len());
         for id in ids {
             let record = self.load_asset(&id)?;
+            if let Some(ref root_expected) = root_filter
+                && &record.root_name != root_expected
+            {
+                continue;
+            }
+            if !required_tags.iter().all(|req| record.tags.contains(req)) {
+                continue;
+            }
             let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
+            if let Some(ref needle) = query_lower
+                && !asset_matches_query(&record, &aliases, &retired_aliases, needle)
+            {
+                continue;
+            }
             let preferred = aliases
                 .first()
                 .or_else(|| retired_aliases.first())
@@ -563,6 +696,10 @@ impl Registry {
                 sha256: record.sha256,
                 size_bytes: record.size_bytes,
                 policy: record.policy,
+                title: record.title,
+                notes: record.notes,
+                tags: record.tags,
+                captured_at: record.captured_at,
             });
         }
         Ok(summaries)
@@ -587,6 +724,9 @@ impl Registry {
         options: &AddOptions,
     ) -> Result<AssetRecord, RpinError> {
         let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
+        let validated_title = options.title.as_deref().map(validate_title).transpose()?;
+        let validated_notes = options.notes.as_deref().map(validate_notes).transpose()?;
+        let explicit_tags = normalize_tags(&options.tags)?;
         let metadata = fs::metadata(path).map_err(|_| {
             RpinError::missing_file(format!("asset path does not exist: {}", path.display()))
         })?;
@@ -604,6 +744,13 @@ impl Registry {
             RpinError::missing_file(format!("failed to canonicalize asset path: {e}"))
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
+        let root_default_tags = self.list_root_tags(&root_name)?;
+        let (fm_title, fm_tags) = if entry_kind == EntryKind::File {
+            extract_markdown_frontmatter(&canonical_target)
+        } else {
+            (None, Vec::new())
+        };
+        let all_new_tags = merge_tag_lists(&root_default_tags, &fm_tags, &explicit_tags);
 
         let size_bytes = (entry_kind == EntryKind::File).then_some(metadata.len());
         let mtime_ns = (entry_kind == EntryKind::File)
@@ -621,71 +768,30 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to start transaction: {e}")))?;
 
         let asset_id = if let Some(existing) = existing_record {
-            if let Some(ref alias) = validated_alias {
-                bind_alias_tx(&tx, &existing.asset_id, alias)?;
-            }
-            if options.has_explicit_policy() {
-                let updated = options.resolved_policy(existing.policy);
-                tx.execute(
-                    "UPDATE assets
-                     SET sensitivity = ?1, license = ?2, quarantine = ?3
-                     WHERE asset_id = ?4",
-                    params![
-                        updated.sensitivity.as_str(),
-                        updated.license.as_str(),
-                        i32::from(updated.quarantine),
-                        existing.asset_id
-                    ],
-                )
-                .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
-            }
+            apply_existing_asset_updates_tx(
+                &tx,
+                &existing,
+                validated_alias.as_deref(),
+                options,
+                validated_title.as_deref().or(fm_title.as_deref()),
+                validated_notes.as_deref(),
+                &all_new_tags,
+            )?;
             existing.asset_id
         } else {
-            if let Some(ref alias) = validated_alias {
-                let owner: Option<String> = tx
-                    .query_row(
-                        "SELECT asset_id FROM aliases WHERE alias = ?1",
-                        params![alias],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| RpinError::invalid(format!("failed to check alias: {e}")))?;
-                if owner.is_some() {
-                    return Err(RpinError::invalid(
-                        "alias has already been issued to another asset",
-                    ));
-                }
-            }
-            let new_id = generate_asset_id().map_err(RpinError::invalid)?;
-            let size_db = size_bytes
-                .map(i64::try_from)
-                .transpose()
-                .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-            let policy = options.resolved_policy(Policy::default());
-            tx.execute(
-                "INSERT INTO assets (
-                    asset_id, entry_kind, root_name, relative_path,
-                    size_bytes, mtime_ns, sha256,
-                    sensitivity, license, quarantine
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
-                params![
-                    new_id,
-                    entry_kind.as_str(),
-                    root_name,
-                    relative_path,
-                    size_db,
-                    mtime_ns,
-                    policy.sensitivity.as_str(),
-                    policy.license.as_str(),
-                    i32::from(policy.quarantine),
-                ],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to insert asset: {e}")))?;
-
-            if let Some(ref alias) = validated_alias {
-                bind_alias_tx(&tx, &new_id, alias)?;
-            }
-            new_id
+            insert_new_asset_tx(
+                &tx,
+                entry_kind,
+                &root_name,
+                &relative_path,
+                size_bytes,
+                mtime_ns,
+                validated_alias.as_deref(),
+                options,
+                validated_title.as_deref().or(fm_title.as_deref()),
+                validated_notes.as_deref(),
+                &all_new_tags,
+            )?
         };
 
         tx.commit()
@@ -1076,6 +1182,10 @@ impl Registry {
                 revision: resolved_revision,
             },
             policy: record.policy,
+            title: record.title,
+            notes: record.notes,
+            tags: record.tags,
+            captured_at: record.captured_at,
             fragment: reference.fragment.clone(),
         })
     }
@@ -1152,6 +1262,10 @@ impl Registry {
             },
             verification,
             policy: record.policy,
+            title: record.title,
+            notes: record.notes,
+            tags: record.tags,
+            captured_at: record.captured_at,
             fragment: reference.fragment.clone(),
         })
     }
@@ -1178,12 +1292,14 @@ impl Registry {
                     RpinError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
                 })?
         };
+        let tags = self.list_asset_tags(&asset_id)?;
 
         self.conn
             .query_row(
                 "SELECT asset_id, entry_kind, root_name, relative_path,
                         size_bytes, mtime_ns, sha256,
-                        sensitivity, license, quarantine
+                        sensitivity, license, quarantine,
+                        title, notes, captured_at
                  FROM assets
                  WHERE asset_id = ?1",
                 params![asset_id],
@@ -1204,6 +1320,9 @@ impl Registry {
                         sensitivity_raw,
                         license_raw,
                         quarantine_int != 0,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<i64>>(12)?,
                     ))
                 },
             )
@@ -1222,11 +1341,19 @@ impl Registry {
                     sens_raw,
                     lic_raw,
                     quarantine,
+                    title,
+                    notes,
+                    captured_at_db,
                 )| {
                     let size_bytes = size_db
                         .map(u64::try_from)
                         .transpose()
                         .map_err(|_| RpinError::invalid("negative size_bytes in registry"))?;
+                    let captured_at = captured_at_db
+                        .filter(|v| *v > 0)
+                        .map(u64::try_from)
+                        .transpose()
+                        .map_err(|_| RpinError::invalid("negative captured_at in registry"))?;
                     Ok(AssetRecord {
                         asset_id: id,
                         entry_kind: EntryKind::from_db(&kind_raw)?,
@@ -1240,9 +1367,35 @@ impl Registry {
                             license: License::parse_str(&lic_raw)?,
                             quarantine,
                         },
+                        title,
+                        notes,
+                        tags,
+                        captured_at,
                     })
                 },
             )
+    }
+
+    pub(crate) fn list_root_tags(&self, root_name: &str) -> Result<Vec<String>, RpinError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tag FROM root_tags WHERE root_name = ?1 ORDER BY tag")
+            .map_err(|e| RpinError::invalid(format!("failed to query root tags: {e}")))?;
+        stmt.query_map(params![root_name], |row| row.get::<_, String>(0))
+            .map_err(|e| RpinError::invalid(format!("failed to read root tags: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| RpinError::invalid(format!("root tag row error: {e}")))
+    }
+
+    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<String>, RpinError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY tag")
+            .map_err(|e| RpinError::invalid(format!("failed to query asset tags: {e}")))?;
+        stmt.query_map(params![asset_id], |row| row.get::<_, String>(0))
+            .map_err(|e| RpinError::invalid(format!("failed to read asset tags: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| RpinError::invalid(format!("asset tag row error: {e}")))
     }
 
     pub(crate) fn find_asset_by_location(
@@ -1399,6 +1552,699 @@ impl Registry {
             ))
         })
     }
+}
+
+fn ensure_metadata_columns(conn: &Connection) -> Result<(), RpinError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(assets)")
+        .map_err(|e| RpinError::invalid(format!("failed to inspect assets table: {e}")))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| RpinError::invalid(format!("failed to read assets columns: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| RpinError::invalid(format!("column row error: {e}")))?;
+    for (col, ty) in [
+        ("title", "TEXT"),
+        ("notes", "TEXT"),
+        ("captured_at", "INTEGER"),
+    ] {
+        if !cols.iter().any(|existing| existing == col) {
+            conn.execute_batch(&format!("ALTER TABLE assets ADD COLUMN {col} {ty};"))
+                .map_err(|e| RpinError::invalid(format!("failed to add column '{col}': {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate and trim a single-line asset display title.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the title is empty after trimming or contains
+/// newline characters.
+pub fn validate_title(raw: &str) -> Result<String, RpinError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpinError::invalid("title must not be empty"));
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.chars().any(char::is_control) {
+        return Err(RpinError::invalid(
+            "title must be a single line without control characters",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate and trim asset provenance/context notes.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the notes string is empty after trimming.
+pub fn validate_notes(raw: &str) -> Result<String, RpinError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpinError::invalid("notes must not be empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate and normalize a single tag token to lowercase ASCII (`a-z`, `0-9`,
+/// `-`, `_`, `.`, `/`).
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the tag is empty, longer than 64 characters,
+/// starts/ends with punctuation, or contains unsupported characters.
+pub fn parse_tag(raw: &str) -> Result<String, RpinError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized.len() > 64 {
+        return Err(RpinError::invalid(
+            "tag must be 1..=64 characters after trimming",
+        ));
+    }
+    let bytes = normalized.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' must start and end with an ASCII letter or digit"
+        )));
+    }
+    if normalized.contains("..") || normalized.contains("//") {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' must not contain '..' or '//'"
+        )));
+    }
+    if !bytes.iter().all(|b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b'/')
+    }) {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' contains unsupported characters (allowed: a-z, 0-9, -, _, ., /)"
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Parse a tag argument that may contain a single tag or a comma/semicolon-separated
+/// list of tags (e.g. `okuma` or `plc;okuma,atc`).
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if no tags are present or any tag is invalid.
+pub fn parse_tag_list(raw: &str) -> Result<Vec<String>, RpinError> {
+    let parts: Vec<&str> = raw
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(RpinError::invalid("tag value must not be empty"));
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let tag = parse_tag(part)?;
+        if !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn normalize_tags(raw_tags: &[String]) -> Result<Vec<String>, RpinError> {
+    let mut set = std::collections::BTreeSet::new();
+    for raw in raw_tags {
+        for tag in parse_tag_list(raw)? {
+            set.insert(tag);
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+fn merge_tag_lists(a: &[String], b: &[String], c: &[String]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in a.iter().chain(b.iter()).chain(c.iter()) {
+        set.insert(item.clone());
+    }
+    set.into_iter().collect()
+}
+
+/// Read-only extraction of `title` and `tags` from Markdown YAML frontmatter
+/// (`---\ntitle: ...\ntags: [a, b]\n---`) at the top of `.md` / `.markdown` files.
+#[must_use]
+pub fn extract_markdown_frontmatter(path: &Path) -> (Option<String>, Vec<String>) {
+    let is_md = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+    if !is_md {
+        return (None, Vec::new());
+    }
+    let Ok(mut file) = File::open(path) else {
+        return (None, Vec::new());
+    };
+    let mut buf = vec![0_u8; 4096];
+    let Ok(n) = file.read(&mut buf) else {
+        return (None, Vec::new());
+    };
+    let Ok(text) = std::str::from_utf8(&buf[..n]) else {
+        return (None, Vec::new());
+    };
+    parse_yaml_frontmatter_block(text)
+}
+
+fn parse_yaml_frontmatter_block(text: &str) -> (Option<String>, Vec<String>) {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = stripped.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, Vec::new());
+    }
+    let mut title: Option<String> = None;
+    let mut tags = std::collections::BTreeSet::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            return (title, tags.into_iter().collect());
+        }
+        if let Some(rest) = trimmed.strip_prefix("title:") {
+            let unquoted = rest.trim().trim_matches(['"', '\'']);
+            if let Ok(valid) = validate_title(unquoted) {
+                title = Some(valid);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("tags:") {
+            let bracket_trimmed = rest.trim().trim_start_matches('[').trim_end_matches(']');
+            for token in bracket_trimmed.split([',', ';']) {
+                let candidate = token.trim().trim_matches(['"', '\'']);
+                if let Ok(valid_tag) = parse_tag(candidate) {
+                    tags.insert(valid_tag);
+                }
+            }
+        }
+    }
+    (None, Vec::new())
+}
+
+fn asset_matches_query(
+    record: &AssetRecord,
+    aliases: &[String],
+    retired_aliases: &[String],
+    needle_lower: &str,
+) -> bool {
+    record.asset_id.to_lowercase().contains(needle_lower)
+        || record.root_name.to_lowercase().contains(needle_lower)
+        || record.relative_path.to_lowercase().contains(needle_lower)
+        || aliases
+            .iter()
+            .any(|a| a.to_lowercase().contains(needle_lower))
+        || retired_aliases
+            .iter()
+            .any(|a| a.to_lowercase().contains(needle_lower))
+        || record
+            .title
+            .as_ref()
+            .is_some_and(|t| t.to_lowercase().contains(needle_lower))
+        || record
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.to_lowercase().contains(needle_lower))
+        || record.tags.iter().any(|t| t.contains(needle_lower))
+}
+
+pub(crate) fn current_unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn apply_existing_asset_updates_tx(
+    tx: &rusqlite::Transaction<'_>,
+    existing: &AssetRecord,
+    validated_alias: Option<&str>,
+    options: &AddOptions,
+    new_title: Option<&str>,
+    new_notes: Option<&str>,
+    new_tags: &[String],
+) -> Result<(), RpinError> {
+    if let Some(alias) = validated_alias {
+        bind_alias_tx(tx, &existing.asset_id, alias)?;
+    }
+    if options.has_explicit_policy() {
+        let updated = options.resolved_policy(existing.policy);
+        tx.execute(
+            "UPDATE assets
+             SET sensitivity = ?1, license = ?2, quarantine = ?3
+             WHERE asset_id = ?4",
+            params![
+                updated.sensitivity.as_str(),
+                updated.license.as_str(),
+                i32::from(updated.quarantine),
+                existing.asset_id
+            ],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+    }
+    if let Some(title) = new_title
+        && (options.title.is_some() || existing.title.is_none())
+    {
+        tx.execute(
+            "UPDATE assets SET title = ?1 WHERE asset_id = ?2",
+            params![title, existing.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset title: {e}")))?;
+    }
+    if let Some(notes) = new_notes {
+        tx.execute(
+            "UPDATE assets SET notes = ?1 WHERE asset_id = ?2",
+            params![notes, existing.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset notes: {e}")))?;
+    }
+    for tag in new_tags {
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+            params![existing.asset_id, tag],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_new_asset_tx(
+    tx: &rusqlite::Transaction<'_>,
+    entry_kind: EntryKind,
+    root_name: &str,
+    relative_path: &str,
+    size_bytes: Option<u64>,
+    mtime_ns: Option<i64>,
+    validated_alias: Option<&str>,
+    options: &AddOptions,
+    title: Option<&str>,
+    notes: Option<&str>,
+    tags: &[String],
+) -> Result<String, RpinError> {
+    if let Some(alias) = validated_alias {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT asset_id FROM aliases WHERE alias = ?1",
+                params![alias],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to check alias: {e}")))?;
+        if owner.is_some() {
+            return Err(RpinError::invalid(
+                "alias has already been issued to another asset",
+            ));
+        }
+    }
+    let new_id = generate_asset_id().map_err(RpinError::invalid)?;
+    let size_db = size_bytes
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+    let policy = options.resolved_policy(Policy::default());
+    let captured_at = current_unix_seconds();
+    tx.execute(
+        "INSERT INTO assets (
+            asset_id, entry_kind, root_name, relative_path,
+            size_bytes, mtime_ns, sha256,
+            sensitivity, license, quarantine,
+            title, notes, captured_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            new_id,
+            entry_kind.as_str(),
+            root_name,
+            relative_path,
+            size_db,
+            mtime_ns,
+            policy.sensitivity.as_str(),
+            policy.license.as_str(),
+            i32::from(policy.quarantine),
+            title,
+            notes,
+            captured_at,
+        ],
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to insert asset: {e}")))?;
+
+    if let Some(alias) = validated_alias {
+        bind_alias_tx(tx, &new_id, alias)?;
+    }
+    for tag in tags {
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+            params![new_id, tag],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+    }
+    Ok(new_id)
+}
+
+fn ensure_metadata_columns(conn: &Connection) -> Result<(), RpinError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(assets)")
+        .map_err(|e| RpinError::invalid(format!("failed to inspect assets table: {e}")))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| RpinError::invalid(format!("failed to read assets columns: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| RpinError::invalid(format!("column row error: {e}")))?;
+    for (col, ty) in [
+        ("title", "TEXT"),
+        ("notes", "TEXT"),
+        ("captured_at", "INTEGER"),
+    ] {
+        if !cols.iter().any(|existing| existing == col) {
+            conn.execute_batch(&format!("ALTER TABLE assets ADD COLUMN {col} {ty};"))
+                .map_err(|e| RpinError::invalid(format!("failed to add column '{col}': {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate and trim a single-line asset display title.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the title is empty after trimming or contains
+/// newline characters.
+pub fn validate_title(raw: &str) -> Result<String, RpinError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpinError::invalid("title must not be empty"));
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.chars().any(char::is_control) {
+        return Err(RpinError::invalid(
+            "title must be a single line without control characters",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate and trim asset provenance/context notes.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the notes string is empty after trimming.
+pub fn validate_notes(raw: &str) -> Result<String, RpinError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpinError::invalid("notes must not be empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validate and normalize a single tag token to lowercase ASCII (`a-z`, `0-9`,
+/// `-`, `_`, `.`, `/`).
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if the tag is empty, longer than 64 characters,
+/// starts/ends with punctuation, or contains unsupported characters.
+pub fn parse_tag(raw: &str) -> Result<String, RpinError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized.len() > 64 {
+        return Err(RpinError::invalid(
+            "tag must be 1..=64 characters after trimming",
+        ));
+    }
+    let bytes = normalized.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' must start and end with an ASCII letter or digit"
+        )));
+    }
+    if normalized.contains("..") || normalized.contains("//") {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' must not contain '..' or '//'"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+    {
+        return Err(RpinError::invalid(format!(
+            "tag '{raw}' contains unsupported characters (allowed: a-z, 0-9, -, _, ., /)"
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Parse a tag argument that may contain a single tag or a comma/semicolon-separated
+/// list of tags (e.g. `okuma` or `plc;okuma,atc`).
+///
+/// # Errors
+///
+/// Returns `InvalidReference` if no tags are present or any tag is invalid.
+pub fn parse_tag_list(raw: &str) -> Result<Vec<String>, RpinError> {
+    let parts: Vec<&str> = raw
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(RpinError::invalid("tag value must not be empty"));
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let tag = parse_tag(part)?;
+        if !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn normalize_tags(raw_tags: &[String]) -> Result<Vec<String>, RpinError> {
+    let mut set = std::collections::BTreeSet::new();
+    for raw in raw_tags {
+        for tag in parse_tag_list(raw)? {
+            set.insert(tag);
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+fn merge_tag_lists(a: &[String], b: &[String], c: &[String]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in a.iter().chain(b.iter()).chain(c.iter()) {
+        set.insert(item.clone());
+    }
+    set.into_iter().collect()
+}
+
+/// Read-only extraction of `title` and `tags` from Markdown YAML frontmatter
+/// (`---\ntitle: ...\ntags: [a, b]\n---`) at the top of `.md` / `.markdown` files.
+#[must_use]
+pub fn extract_markdown_frontmatter(path: &Path) -> (Option<String>, Vec<String>) {
+    let is_md = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+    if !is_md {
+        return (None, Vec::new());
+    }
+    let Ok(mut file) = File::open(path) else {
+        return (None, Vec::new());
+    };
+    let mut buf = vec![0_u8; 4096];
+    let Ok(n) = file.read(&mut buf) else {
+        return (None, Vec::new());
+    };
+    let Ok(text) = std::str::from_utf8(&buf[..n]) else {
+        return (None, Vec::new());
+    };
+    parse_yaml_frontmatter_block(text)
+}
+
+fn parse_yaml_frontmatter_block(text: &str) -> (Option<String>, Vec<String>) {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = stripped.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, Vec::new());
+    }
+    let mut title: Option<String> = None;
+    let mut tags = std::collections::BTreeSet::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            return (title, tags.into_iter().collect());
+        }
+        if let Some(rest) = trimmed.strip_prefix("title:") {
+            let unquoted = rest.trim().trim_matches(['"', '\'']);
+            if let Ok(valid) = validate_title(unquoted) {
+                title = Some(valid);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("tags:") {
+            let bracket_trimmed = rest.trim().trim_start_matches('[').trim_end_matches(']');
+            for token in bracket_trimmed.split([',', ';']) {
+                let candidate = token.trim().trim_matches(['"', '\'']);
+                if let Ok(valid_tag) = parse_tag(candidate) {
+                    tags.insert(valid_tag);
+                }
+            }
+        }
+    }
+    (None, Vec::new())
+}
+
+fn asset_matches_query(
+    record: &AssetRecord,
+    aliases: &[String],
+    retired_aliases: &[String],
+    needle_lower: &str,
+) -> bool {
+    record.asset_id.to_lowercase().contains(needle_lower)
+        || record.root_name.to_lowercase().contains(needle_lower)
+        || record.relative_path.to_lowercase().contains(needle_lower)
+        || aliases.iter().any(|a| a.to_lowercase().contains(needle_lower))
+        || retired_aliases
+            .iter()
+            .any(|a| a.to_lowercase().contains(needle_lower))
+        || record
+            .title
+            .as_ref()
+            .is_some_and(|t| t.to_lowercase().contains(needle_lower))
+        || record
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.to_lowercase().contains(needle_lower))
+        || record.tags.iter().any(|t| t.contains(needle_lower))
+}
+
+pub(crate) fn current_unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn apply_existing_asset_updates_tx(
+    tx: &rusqlite::Transaction<'_>,
+    existing: &AssetRecord,
+    validated_alias: Option<&str>,
+    options: &AddOptions,
+    new_title: Option<&str>,
+    new_notes: Option<&str>,
+    new_tags: &[String],
+) -> Result<(), RpinError> {
+    if let Some(alias) = validated_alias {
+        bind_alias_tx(tx, &existing.asset_id, alias)?;
+    }
+    if options.has_explicit_policy() {
+        let updated = options.resolved_policy(existing.policy);
+        tx.execute(
+            "UPDATE assets
+             SET sensitivity = ?1, license = ?2, quarantine = ?3
+             WHERE asset_id = ?4",
+            params![
+                updated.sensitivity.as_str(),
+                updated.license.as_str(),
+                i32::from(updated.quarantine),
+                existing.asset_id
+            ],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+    }
+    if let Some(title) = new_title
+        && (options.title.is_some() || existing.title.is_none())
+    {
+        tx.execute(
+            "UPDATE assets SET title = ?1 WHERE asset_id = ?2",
+            params![title, existing.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset title: {e}")))?;
+    }
+    if let Some(notes) = new_notes {
+        tx.execute(
+            "UPDATE assets SET notes = ?1 WHERE asset_id = ?2",
+            params![notes, existing.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset notes: {e}")))?;
+    }
+    for tag in new_tags {
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+            params![existing.asset_id, tag],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_new_asset_tx(
+    tx: &rusqlite::Transaction<'_>,
+    entry_kind: EntryKind,
+    root_name: &str,
+    relative_path: &str,
+    size_bytes: Option<u64>,
+    mtime_ns: Option<i64>,
+    validated_alias: Option<&str>,
+    options: &AddOptions,
+    title: Option<&str>,
+    notes: Option<&str>,
+    tags: &[String],
+) -> Result<String, RpinError> {
+    if let Some(alias) = validated_alias {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT asset_id FROM aliases WHERE alias = ?1",
+                params![alias],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to check alias: {e}")))?;
+        if owner.is_some() {
+            return Err(RpinError::invalid(
+                "alias has already been issued to another asset",
+            ));
+        }
+    }
+    let new_id = generate_asset_id().map_err(RpinError::invalid)?;
+    let size_db = size_bytes
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+    let policy = options.resolved_policy(Policy::default());
+    let captured_at = current_unix_seconds();
+    tx.execute(
+        "INSERT INTO assets (
+            asset_id, entry_kind, root_name, relative_path,
+            size_bytes, mtime_ns, sha256,
+            sensitivity, license, quarantine,
+            title, notes, captured_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            new_id,
+            entry_kind.as_str(),
+            root_name,
+            relative_path,
+            size_db,
+            mtime_ns,
+            policy.sensitivity.as_str(),
+            policy.license.as_str(),
+            i32::from(policy.quarantine),
+            title,
+            notes,
+            captured_at,
+        ],
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to insert asset: {e}")))?;
+
+    if let Some(alias) = validated_alias {
+        bind_alias_tx(tx, &new_id, alias)?;
+    }
+    for tag in tags {
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+            params![new_id, tag],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+    }
+    Ok(new_id)
 }
 
 fn bind_alias_tx(

@@ -15,8 +15,8 @@ use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
     AssetRecord, CaptureOptions, CaptureRevision, EntryKind, License, Policy, Registry, RpinError,
     Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
-    relative_components_within, resolve_git_head, scan_directory_for_hash, validate_file_fragment,
-    verify_git_revision,
+    normalize_tags, relative_components_within, resolve_git_head, scan_directory_for_hash,
+    validate_file_fragment, validate_notes, validate_title, verify_git_revision,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +33,14 @@ pub struct CaptureOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     pub fragment: Option<Fragment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
     pub created: bool,
 }
 
@@ -78,6 +86,14 @@ pub struct ReverseLookup {
     pub resolved_path: String,
     pub verification: LiveVerification,
     pub policy: Policy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -217,6 +233,40 @@ pub struct PolicyOutcome {
     pub policy: Policy,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetaUpdate {
+    pub title: Option<Option<String>>,
+    pub notes: Option<Option<String>>,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+}
+
+impl MetaUpdate {
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.title.is_some()
+            || self.notes.is_some()
+            || !self.add_tags.is_empty()
+            || !self.remove_tags.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MetaOutcome {
+    pub schema_version: u32,
+    pub changed: bool,
+    pub canonical_reference: String,
+    pub asset_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
+}
+
 impl Registry {
     /// Capture a structured [`CaptureOutcome`] for `path`, validating any
     /// requested Git revision or fragment selector before writing to the
@@ -275,36 +325,17 @@ impl Registry {
         }
         validate_file_fragment(&canonical_target, options.fragment.as_ref())?;
 
-        let exact_existing = self.find_asset_by_location(&root_name, &relative_path)?;
-        let (asset_id, members, created) = if options.folder_member {
-            if options.add.alias.is_some() || options.add.has_explicit_policy() {
-                return Err(RpinError::invalid(
-                    "--folder-member cannot be combined with --alias or file policy flags",
-                ));
-            }
-            if let Some((dir_id, member_parts)) =
-                self.find_enclosing_directory_asset(&root_name, &relative_path)?
-            {
-                (dir_id, member_parts, false)
-            } else {
-                return Err(RpinError::invalid(
-                    "--folder-member requires an enclosing registered directory asset",
-                ));
-            }
-        } else {
-            let was_new = exact_existing.is_none();
-            let record = self.add_asset(path, &options.add)?;
-            (record.asset_id, Vec::new(), was_new)
-        };
+        let (record, members, created) =
+            self.resolve_or_register_capture_target(path, &root_name, &relative_path, options)?;
 
         let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
             parse_alias(explicit_alias)?
         } else {
-            let (active_aliases, _) = self.list_aliases_split(&asset_id)?;
+            let (active_aliases, _) = self.list_aliases_split(&record.asset_id)?;
             active_aliases
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| asset_id.clone())
+                .unwrap_or_else(|| record.asset_id.clone())
         };
 
         let reference = Reference {
@@ -314,25 +345,69 @@ impl Registry {
             fragment: options.fragment.clone(),
         };
         let canonical_reference = reference.to_string();
-        let label = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&reference.asset);
+        let label = if members.is_empty()
+            && let Some(ref title) = record.title
+        {
+            title.as_str()
+        } else {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&reference.asset)
+        };
         let markdown_link = format!("[{label}]({canonical_reference})");
 
         Ok(CaptureOutcome {
             schema_version: 1,
             canonical_reference,
             markdown_link,
-            asset_id,
+            asset_id: record.asset_id,
             entry_kind,
             root: root_name,
             relative_path,
             members,
             revision,
             fragment: options.fragment.clone(),
+            title: record.title,
+            notes: record.notes,
+            tags: record.tags,
+            captured_at: record.captured_at,
             created,
         })
+    }
+
+    fn resolve_or_register_capture_target(
+        &mut self,
+        path: &Path,
+        root_name: &str,
+        relative_path: &str,
+        options: &CaptureOptions,
+    ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
+        let exact_existing = self.find_asset_by_location(root_name, relative_path)?;
+        if options.folder_member {
+            if options.add.alias.is_some()
+                || options.add.has_explicit_policy()
+                || options.add.title.is_some()
+                || options.add.notes.is_some()
+                || !options.add.tags.is_empty()
+            {
+                return Err(RpinError::invalid(
+                    "--folder-member cannot be combined with --alias, policy, or metadata flags",
+                ));
+            }
+            if let Some((dir_id, member_parts)) =
+                self.find_enclosing_directory_asset(root_name, relative_path)?
+            {
+                Ok((self.load_asset(&dir_id)?, member_parts, false))
+            } else {
+                Err(RpinError::invalid(
+                    "--folder-member requires an enclosing registered directory asset",
+                ))
+            }
+        } else {
+            let was_new = exact_existing.is_none();
+            let rec = self.add_asset(path, &options.add)?;
+            Ok((rec, Vec::new(), was_new))
+        }
     }
 
     /// Perform a read-only reverse lookup for `path` (`rpin of <path>`),
@@ -437,6 +512,10 @@ impl Registry {
             resolved_path: canonical_target.to_string_lossy().into_owned(),
             verification,
             policy: record.policy,
+            title: record.title,
+            notes: record.notes,
+            tags: record.tags,
+            captured_at: record.captured_at,
         })
     }
 
@@ -923,6 +1002,84 @@ impl Registry {
             asset_id: record.asset_id,
             previous_policy: record.policy,
             policy: new_policy,
+        })
+    }
+
+    /// Update descriptive metadata (`title`, `notes`, `tags`) on a registered
+    /// asset (`rpin meta <asset> ...`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `UnknownAsset` (20) if `asset` is not registered, or
+    /// `InvalidReference` (10) if no metadata flags are supplied or any title,
+    /// notes, or tag value is invalid.
+    pub fn update_metadata(
+        &mut self,
+        asset: &str,
+        update: &MetaUpdate,
+    ) -> Result<MetaOutcome, RpinError> {
+        if !update.has_any() {
+            return Err(RpinError::invalid(
+                "rpin meta requires at least one of --title, --clear-title, --notes, --clear-notes, --tag, or --untag",
+            ));
+        }
+        let record = self.load_asset(asset)?;
+        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+
+        let new_title = match &update.title {
+            Some(Some(raw)) => Some(validate_title(raw)?),
+            Some(None) => None,
+            None => record.title.clone(),
+        };
+        let new_notes = match &update.notes {
+            Some(Some(raw)) => Some(validate_notes(raw)?),
+            Some(None) => None,
+            None => record.notes.clone(),
+        };
+        let add_tags = normalize_tags(&update.add_tags)?;
+        let remove_tags = normalize_tags(&update.remove_tags)?;
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| RpinError::invalid(format!("failed to start meta transaction: {e}")))?;
+        tx.execute(
+            "UPDATE assets SET title = ?1, notes = ?2 WHERE asset_id = ?3",
+            params![new_title, new_notes, record.asset_id],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to update asset metadata: {e}")))?;
+
+        for tag in &add_tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+                params![record.asset_id, tag],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to add tag '{tag}': {e}")))?;
+        }
+        for tag in &remove_tags {
+            tx.execute(
+                "DELETE FROM asset_tags WHERE asset_id = ?1 AND tag = ?2",
+                params![record.asset_id, tag],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to remove tag '{tag}': {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit asset metadata: {e}")))?;
+
+        let updated = self.load_asset(&record.asset_id)?;
+        let changed = updated.title != record.title
+            || updated.notes != record.notes
+            || updated.tags != record.tags;
+
+        Ok(MetaOutcome {
+            schema_version: 1,
+            changed,
+            canonical_reference,
+            asset_id: updated.asset_id,
+            title: updated.title,
+            notes: updated.notes,
+            tags: updated.tags,
+            captured_at: updated.captured_at,
         })
     }
 }

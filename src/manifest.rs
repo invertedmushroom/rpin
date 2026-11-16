@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::reference::{is_asset_id, parse_alias, validate_member};
 use crate::registry::{
     AssetRecord, EntryKind, Policy, Registry, RpinError, canonicalize_clean, compute_file_sha256,
-    join_relative, relative_components_within,
+    current_unix_seconds, join_relative, normalize_tags, parse_tag, relative_components_within,
+    validate_notes, validate_title,
 };
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -42,6 +43,14 @@ pub struct PortableAssetEntry {
     pub sha256: Option<String>,
     pub size_bytes: Option<u64>,
     pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -249,6 +258,10 @@ impl Registry {
                 sha256,
                 size_bytes,
                 policy: record.policy,
+                title: record.title,
+                notes: record.notes,
+                tags: record.tags,
+                captured_at: record.captured_at,
             });
         }
 
@@ -570,6 +583,19 @@ impl Registry {
         if existing.size_bytes.is_none() && entry.size_bytes.is_some() {
             return Ok(true);
         }
+        if existing.title.is_none() && entry.title.is_some() {
+            return Ok(true);
+        }
+        if existing.notes.is_none() && entry.notes.is_some() {
+            return Ok(true);
+        }
+        let normalized_entry_tags = normalize_tags(&entry.tags)?;
+        if normalized_entry_tags
+            .iter()
+            .any(|t| !existing.tags.contains(t))
+        {
+            return Ok(true);
+        }
         let (local_active, local_retired) = self.list_aliases_split(&existing.asset_id)?;
         for alias in &entry.aliases {
             if !local_active.contains(alias) && !local_retired.contains(alias) {
@@ -720,12 +746,20 @@ fn insert_imported_asset_tx(
         .map(i64::try_from)
         .transpose()
         .map_err(|_| RpinError::invalid("size_bytes exceeds SQLite integer range"))?;
+    let title = entry.title.as_deref().map(validate_title).transpose()?;
+    let notes = entry.notes.as_deref().map(validate_notes).transpose()?;
+    let captured_at = entry
+        .captured_at
+        .filter(|v| *v > 0)
+        .and_then(|v| i64::try_from(v).ok())
+        .unwrap_or_else(current_unix_seconds);
     tx.execute(
         "INSERT INTO assets (
              asset_id, entry_kind, root_name, relative_path,
              size_bytes, mtime_ns, sha256,
-             sensitivity, license, quarantine
-         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+             sensitivity, license, quarantine,
+             title, notes, captured_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             entry.asset_id,
             entry.entry_kind.as_str(),
@@ -736,9 +770,13 @@ fn insert_imported_asset_tx(
             entry.policy.sensitivity.as_str(),
             entry.policy.license.as_str(),
             i32::from(entry.policy.quarantine),
+            title,
+            notes,
+            captured_at,
         ],
     )
     .map_err(|e| RpinError::invalid(format!("failed to insert imported asset: {e}")))?;
+    upsert_imported_tags_tx(tx, &entry.asset_id, &entry.tags)?;
     Ok(())
 }
 
@@ -754,20 +792,51 @@ fn merge_existing_asset_tx(
         .map(i64::try_from)
         .transpose()
         .map_err(|_| RpinError::invalid("size_bytes exceeds SQLite integer range"))?;
+    let entry_title = entry.title.as_deref().map(validate_title).transpose()?;
+    let entry_notes = entry.notes.as_deref().map(validate_notes).transpose()?;
+    let merged_title = existing.title.clone().or(entry_title);
+    let merged_notes = existing.notes.clone().or(entry_notes);
+    let merged_captured_at = match (existing.captured_at, entry.captured_at) {
+        (Some(a), Some(b)) if a > 0 && b > 0 => Some(a.min(b)),
+        (Some(a), _) if a > 0 => Some(a),
+        (_, Some(b)) if b > 0 => Some(b),
+        _ => None,
+    }
+    .and_then(|v| i64::try_from(v).ok());
     tx.execute(
         "UPDATE assets
-         SET size_bytes = ?1, sha256 = ?2, sensitivity = ?3, license = ?4, quarantine = ?5
-         WHERE asset_id = ?6",
+         SET size_bytes = ?1, sha256 = ?2, sensitivity = ?3, license = ?4, quarantine = ?5,
+             title = ?6, notes = ?7, captured_at = ?8
+         WHERE asset_id = ?9",
         params![
             size_db,
             merged_sha,
             merged_policy.sensitivity.as_str(),
             merged_policy.license.as_str(),
             i32::from(merged_policy.quarantine),
+            merged_title,
+            merged_notes,
+            merged_captured_at,
             existing.asset_id,
         ],
     )
     .map_err(|e| RpinError::invalid(format!("failed to merge existing asset: {e}")))?;
+    upsert_imported_tags_tx(tx, &existing.asset_id, &entry.tags)?;
+    Ok(())
+}
+
+fn upsert_imported_tags_tx(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+    raw_tags: &[String],
+) -> Result<(), RpinError> {
+    for tag in normalize_tags(raw_tags)? {
+        tx.execute(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
+            params![asset_id, tag],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to import tag '{tag}': {e}")))?;
+    }
     Ok(())
 }
 
@@ -897,6 +966,15 @@ fn validate_manifest_entry(entry: &PortableAssetEntry) -> Result<(), RpinError> 
     }
     for alias in entry.aliases.iter().chain(entry.retired_aliases.iter()) {
         parse_alias(alias)?;
+    }
+    if let Some(ref title) = entry.title {
+        validate_title(title)?;
+    }
+    if let Some(ref notes) = entry.notes {
+        validate_notes(notes)?;
+    }
+    for tag in &entry.tags {
+        parse_tag(tag)?;
     }
     Ok(())
 }

@@ -114,6 +114,53 @@ fn next_flag_value<'a>(
         .ok_or_else(|| RpinError::invalid(format!("missing value after {flag_name}")))
 }
 
+fn parse_common_add_flag(
+    options: &mut AddOptions,
+    flags: &[String],
+    index: &mut usize,
+) -> Result<bool, RpinError> {
+    let flag = flags[*index].as_str();
+    match flag {
+        "--alias" => {
+            options.alias = Some(next_flag_value(flags, *index, flag)?.to_owned());
+            *index += 2;
+        }
+        "--sensitivity" => {
+            options.sensitivity = Some(Sensitivity::parse_str(next_flag_value(
+                flags, *index, flag,
+            )?)?);
+            *index += 2;
+        }
+        "--license" => {
+            options.license = Some(License::parse_str(next_flag_value(flags, *index, flag)?)?);
+            *index += 2;
+        }
+        "--quarantine" => {
+            options.quarantine = Some(true);
+            *index += 1;
+        }
+        "--title" => {
+            options.title = Some(registry::validate_title(next_flag_value(
+                flags, *index, flag,
+            )?)?);
+            *index += 2;
+        }
+        "--notes" => {
+            options.notes = Some(registry::validate_notes(next_flag_value(
+                flags, *index, flag,
+            )?)?);
+            *index += 2;
+        }
+        "--tag" | "--tags" => {
+            let parsed = registry::parse_tag_list(next_flag_value(flags, *index, flag)?)?;
+            options.tags.extend(parsed);
+            *index += 2;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Parse `--add` command flags following `rpin add <path>`.
 ///
 /// # Errors
@@ -123,31 +170,11 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, RpinError> {
     let mut options = AddOptions::default();
     let mut index = 0;
     while index < flags.len() {
-        let flag = flags[index].as_str();
-        match flag {
-            "--alias" => {
-                options.alias = Some(next_flag_value(flags, index, flag)?.to_owned());
-                index += 2;
-            }
-            "--sensitivity" => {
-                options.sensitivity = Some(Sensitivity::parse_str(next_flag_value(
-                    flags, index, flag,
-                )?)?);
-                index += 2;
-            }
-            "--license" => {
-                options.license = Some(License::parse_str(next_flag_value(flags, index, flag)?)?);
-                index += 2;
-            }
-            "--quarantine" => {
-                options.quarantine = Some(true);
-                index += 1;
-            }
-            other => {
-                return Err(RpinError::invalid(format!(
-                    "unrecognized option for rpin add: '{other}'"
-                )));
-            }
+        if !parse_common_add_flag(&mut options, flags, &mut index)? {
+            let other = &flags[index];
+            return Err(RpinError::invalid(format!(
+                "unrecognized option for rpin add: '{other}'"
+            )));
         }
     }
     Ok(options)
@@ -166,27 +193,11 @@ pub fn parse_capture_options(
     let mut out_flags = CaptureOutputFlags::default();
     let mut index = 0;
     while index < flags.len() {
+        if parse_common_add_flag(&mut options.add, flags, &mut index)? {
+            continue;
+        }
         let flag = flags[index].as_str();
         match flag {
-            "--alias" => {
-                options.add.alias = Some(next_flag_value(flags, index, flag)?.to_owned());
-                index += 2;
-            }
-            "--sensitivity" => {
-                options.add.sensitivity = Some(Sensitivity::parse_str(next_flag_value(
-                    flags, index, flag,
-                )?)?);
-                index += 2;
-            }
-            "--license" => {
-                options.add.license =
-                    Some(License::parse_str(next_flag_value(flags, index, flag)?)?);
-                index += 2;
-            }
-            "--quarantine" => {
-                options.add.quarantine = Some(true);
-                index += 1;
-            }
             "--folder-member" => {
                 options.folder_member = true;
                 index += 1;

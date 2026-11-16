@@ -4,14 +4,17 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use rpin::audit::{PolicyUpdate, format_audit_text};
+use rpin::audit::{MetaUpdate, PolicyUpdate, format_audit_text};
 use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping, write_manifest_file};
-use rpin::registry::{BatchResolveEntry, License, Registry, RpinError, Sensitivity};
+use rpin::registry::{
+    BatchResolveEntry, License, ListFilter, Registry, RpinError, Sensitivity, parse_tag_list,
+    validate_notes, validate_title,
+};
 use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,27 +67,21 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd, raw] if cmd == "parse" => {
             println!("{}", reference::parse(raw).map_err(RpinError::from)?);
         }
-        [cmd, sub, name, path] if cmd == "root" && sub == "add" => {
-            let canonical = Registry::open(&db_path)?.set_root(name, Path::new(path))?;
-            println!("{name} -> {}", canonical.display());
+        [cmd, sub, name, path, rest @ ..] if cmd == "root" && sub == "add" => {
+            run_root_add(&db_path, name, Path::new(path), rest)?;
         }
         [cmd, sub] if cmd == "root" && sub == "list" => {
             print_json(&Registry::open(&db_path)?.list_roots()?)?;
         }
-        [cmd] if cmd == "list" => {
-            print_json(&Registry::open(&db_path)?.list_assets()?)?;
-        }
+        [cmd, rest @ ..] if cmd == "list" => run_list(&db_path, rest)?,
         [cmd, path] if cmd == "of" => {
             print_json(&Registry::open(&db_path)?.reverse_lookup(Path::new(path))?)?;
         }
-        [cmd, rest @ ..] if cmd == "audit" => {
-            run_audit(&db_path, rest)?;
-        }
-        [cmd, rest @ ..] if cmd == "repair" => {
-            run_repair(&db_path, rest)?;
-        }
+        [cmd, rest @ ..] if cmd == "audit" => run_audit(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "repair" => run_repair(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "revalidate" => run_revalidate(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "policy" => run_policy(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "meta" => run_meta(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "export" => run_export(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "import" => run_import(&db_path, rest)?,
         [cmd, path, rest @ ..] if cmd == "add" => {
@@ -104,18 +101,8 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
                 Registry::open(&db_path)?.add_alias(asset, alias)?
             );
         }
-        [cmd, asset, target] if cmd == "relink" => {
-            let mut registry = Registry::open(&db_path)?;
-            let record = if target == "--scan" {
-                registry.relink_scan(asset)?
-            } else {
-                registry.relink(asset, Path::new(target))?
-            };
-            println!("rpin:{}", record.asset_id);
-        }
-        [cmd, rest @ ..] if cmd == "resolve" => {
-            run_resolve(&db_path, rest)?;
-        }
+        [cmd, asset, target] if cmd == "relink" => run_relink(&db_path, asset, target)?,
+        [cmd, rest @ ..] if cmd == "resolve" => run_resolve(&db_path, rest)?,
         [cmd, raw] if cmd == "open" => {
             open_with_db(&db_path, raw, false)?;
         }
@@ -123,19 +110,149 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             let raw = if a == "--dry-run" { b } else { a };
             print_json(&open_with_db(&db_path, raw, true)?)?;
         }
-        [cmd] if cmd == "install-protocol" => {
-            println!("{}", protocol::install_protocol()?);
-        }
-        [cmd] if cmd == "uninstall-protocol" => {
-            protocol::uninstall_protocol()?;
-        }
-        [cmd] if cmd == "install-context-menu" => {
-            print_json(&protocol::install_context_menu()?)?;
-        }
-        [cmd] if cmd == "uninstall-context-menu" => {
-            protocol::uninstall_context_menu()?;
-        }
+        [cmd] if cmd == "install-protocol" => println!("{}", protocol::install_protocol()?),
+        [cmd] if cmd == "uninstall-protocol" => protocol::uninstall_protocol()?,
+        [cmd] if cmd == "install-context-menu" => print_json(&protocol::install_context_menu()?)?,
+        [cmd] if cmd == "uninstall-context-menu" => protocol::uninstall_context_menu()?,
         _ => return Err(CliFailure::Usage),
+    }
+    Ok(())
+}
+
+fn run_relink(db_path: &Path, asset: &str, target: &str) -> Result<(), RpinError> {
+    let mut registry = Registry::open(db_path)?;
+    let record = if target == "--scan" {
+        registry.relink_scan(asset)?
+    } else {
+        registry.relink(asset, Path::new(target))?
+    };
+    println!("rpin:{}", record.asset_id);
+    Ok(())
+}
+
+fn run_root_add(
+    db_path: &Path,
+    name: &str,
+    path: &Path,
+    rest: &[String],
+) -> Result<(), CliFailure> {
+    let mut tags = Vec::new();
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--tag" | "--tags" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                tags.extend(parse_tag_list(val)?);
+                index += 2;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    let canonical = Registry::open(db_path)?.set_root_with_tags(name, path, &tags)?;
+    println!("{name} -> {}", canonical.display());
+    Ok(())
+}
+
+fn run_list(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut filter = ListFilter::default();
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--root" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter.root = Some(val.clone());
+                index += 2;
+            }
+            "--tag" | "--tags" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter.tags.extend(parse_tag_list(val)?);
+                index += 2;
+            }
+            "--query" | "-q" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter.query = Some(val.clone());
+                index += 2;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    print_json(&Registry::open(db_path)?.list_assets_filtered(&filter)?)?;
+    Ok(())
+}
+
+fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut update = MetaUpdate::default();
+    let mut json = false;
+    let mut target: Option<&str> = None;
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--title" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.title = Some(Some(validate_title(val)?));
+                index += 2;
+            }
+            "--clear-title" => {
+                update.title = Some(None);
+                index += 1;
+            }
+            "--notes" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.notes = Some(Some(validate_notes(val)?));
+                index += 2;
+            }
+            "--clear-notes" => {
+                update.notes = Some(None);
+                index += 1;
+            }
+            "--tag" | "--tags" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.add_tags.extend(parse_tag_list(val)?);
+                index += 2;
+            }
+            "--untag" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.remove_tags.extend(parse_tag_list(val)?);
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            other if !other.starts_with('-') && target.is_none() => {
+                target = Some(other);
+                index += 1;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    let Some(asset) = target else {
+        return Err(CliFailure::Usage);
+    };
+    if !update.has_any() {
+        return Err(CliFailure::Usage);
+    }
+    let outcome = Registry::open(db_path)?.update_metadata(asset, &update)?;
+    if json {
+        print_json(&outcome)?;
+    } else {
+        println!("rpin:{}", outcome.asset_id);
     }
     Ok(())
 }
