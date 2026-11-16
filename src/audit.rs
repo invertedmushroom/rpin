@@ -13,8 +13,8 @@ use serde::Serialize;
 
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
-    AssetRecord, CaptureOptions, CaptureRevision, EntryKind, Policy, Registry, RpinError,
-    canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
+    AssetRecord, CaptureOptions, CaptureRevision, EntryKind, License, Policy, Registry, RpinError,
+    Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
     relative_components_within, resolve_git_head, scan_directory_for_hash, validate_file_fragment,
     verify_git_revision,
 };
@@ -191,6 +191,30 @@ pub struct RevalidateOutcome {
     pub new_sha256: String,
     pub previous_size_bytes: Option<u64>,
     pub new_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolicyUpdate {
+    pub sensitivity: Option<Sensitivity>,
+    pub license: Option<License>,
+    pub quarantine: bool,
+}
+
+impl PolicyUpdate {
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.sensitivity.is_some() || self.license.is_some() || self.quarantine
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PolicyOutcome {
+    pub schema_version: u32,
+    pub changed: bool,
+    pub canonical_reference: String,
+    pub asset_id: String,
+    pub previous_policy: Policy,
+    pub policy: Policy,
 }
 
 impl Registry {
@@ -825,6 +849,81 @@ impl Registry {
     pub fn revalidate(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
         let outcome = self.revalidate_outcome(asset, false)?;
         self.load_asset(&outcome.asset_id)
+    }
+
+    /// Monotonically tighten the policy of a registered asset
+    /// (`rpin policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `UnknownAsset` (20) if `asset` is not registered,
+    /// `InvalidReference` (10) if no policy flags are supplied, or
+    /// `PolicyDenied` (31) if a requested sensitivity or license value would
+    /// downgrade the asset's existing policy.
+    pub fn update_policy(
+        &mut self,
+        asset: &str,
+        update: &PolicyUpdate,
+    ) -> Result<PolicyOutcome, RpinError> {
+        if !update.has_any() {
+            return Err(RpinError::invalid(
+                "rpin policy requires at least one of --sensitivity, --license, or --quarantine",
+            ));
+        }
+        let record = self.load_asset(asset)?;
+        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+
+        if let Some(requested_sensitivity) = update.sensitivity
+            && requested_sensitivity < record.policy.sensitivity
+        {
+            return Err(RpinError::policy_denied(format!(
+                "cannot downgrade sensitivity for '{}' from '{}' to '{}'",
+                canonical_reference,
+                record.policy.sensitivity.as_str(),
+                requested_sensitivity.as_str()
+            )));
+        }
+
+        if let Some(requested_license) = update.license
+            && requested_license < record.policy.license
+        {
+            return Err(RpinError::policy_denied(format!(
+                "cannot downgrade license for '{}' from '{}' to '{}'",
+                canonical_reference,
+                record.policy.license.as_str(),
+                requested_license.as_str()
+            )));
+        }
+
+        let new_policy = Policy {
+            sensitivity: update.sensitivity.unwrap_or(record.policy.sensitivity),
+            license: update.license.unwrap_or(record.policy.license),
+            quarantine: record.policy.quarantine || update.quarantine,
+        };
+        let changed = new_policy != record.policy;
+
+        if changed {
+            self.conn
+                .execute(
+                    "UPDATE assets SET sensitivity = ?1, license = ?2, quarantine = ?3 WHERE asset_id = ?4",
+                    params![
+                        new_policy.sensitivity.as_str(),
+                        new_policy.license.as_str(),
+                        i64::from(new_policy.quarantine),
+                        record.asset_id
+                    ],
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+        }
+
+        Ok(PolicyOutcome {
+            schema_version: 1,
+            changed,
+            canonical_reference,
+            asset_id: record.asset_id,
+            previous_policy: record.policy,
+            policy: new_policy,
+        })
     }
 }
 

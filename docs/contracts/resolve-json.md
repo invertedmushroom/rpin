@@ -324,6 +324,31 @@ Previews (`--dry-run`) or explicitly accepts (`--json`) an updated on-disk SHA-2
 - When `--dry-run` is set, no SQLite rows are modified.
 - When neither `--dry-run` nor `--json` is passed, `rpin revalidate <asset>` updates the recorded fingerprint and prints `rpin:<asset_id>`.
 
+## `rpin policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json]` response (`schema_version: 1`)
+
+Monotonically tightens the sensitivity (`public` -> `internal` -> `confidential`), license (`unrestricted` -> `restricted`), or quarantine status of a registered asset after initial registration or capture. Any requested downgrade of `sensitivity` or `license` fails closed with `policy_denied` (`31`):
+
+```json
+{
+  "schema_version": 1,
+  "changed": true,
+  "canonical_reference": "rpin:vendor-pdf",
+  "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+  "previous_policy": {
+    "sensitivity": "internal",
+    "license": "unrestricted",
+    "quarantine": false
+  },
+  "policy": {
+    "sensitivity": "confidential",
+    "license": "restricted",
+    "quarantine": true
+  }
+}
+```
+
+- When `--json` is omitted, `rpin policy` updates the asset policy and prints `rpin:<asset_id>`.
+
 ## `rpin export [--root <name>] [--out <file>]` response (`schema_version: 1`)
 
 Exports a metadata-only `PortableManifest` containing logical root names, immutable asset IDs, active and retired aliases, root-relative paths, SHA-256 verification hashes, and policy metadata. No machine-local absolute paths or file bytes are exported.

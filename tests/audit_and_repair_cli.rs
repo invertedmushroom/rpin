@@ -490,3 +490,61 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         .args(["delete", &classes_root, "/f"])
         .output();
 }
+
+#[test]
+fn policy_command_tightens_sensitivity_license_and_quarantine_and_refuses_downgrades() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let vendor_pdf = manuals_dir.join("vendor-drop.pdf");
+    fs::write(&vendor_pdf, b"%PDF-1.7 untrusted vendor file").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    let added = env.run_text(["add", vendor_pdf.to_str().unwrap(), "--alias", "vendor-pdf"]);
+
+    // Default policy on `rpin add` is `internal`, `unrestricted`, `quarantine: false`.
+    // Trying to downgrade `internal` -> `public` must fail closed with `policy_denied` (31).
+    env.run_err(
+        ["policy", "vendor-pdf", "--sensitivity", "public"],
+        31,
+        "policy_denied",
+    );
+
+    // Tighten to `confidential`, `restricted`, and `quarantine` after capture.
+    let updated = env.run_json([
+        "policy",
+        "vendor-pdf",
+        "--sensitivity",
+        "confidential",
+        "--license",
+        "restricted",
+        "--quarantine",
+        "--json",
+    ]);
+    assert_eq!(updated["schema_version"], 1);
+    assert_eq!(updated["changed"], true);
+    assert_eq!(updated["canonical_reference"], "rpin:vendor-pdf");
+    assert_eq!(updated["previous_policy"]["sensitivity"], "internal");
+    assert_eq!(updated["previous_policy"]["license"], "unrestricted");
+    assert_eq!(updated["previous_policy"]["quarantine"], false);
+    assert_eq!(updated["policy"]["sensitivity"], "confidential");
+    assert_eq!(updated["policy"]["license"], "restricted");
+    assert_eq!(updated["policy"]["quarantine"], true);
+
+    // Re-running with the same policy is idempotent (`changed: false`) and text mode returns `rpin:<asset_id>`.
+    let repeat_json = env.run_json(["policy", "vendor-pdf", "--quarantine", "--json"]);
+    assert_eq!(repeat_json["changed"], false);
+    let repeat_text = env.run_text(["policy", "vendor-pdf", "--quarantine"]);
+    assert_eq!(repeat_text, added);
+
+    // Attempting to downgrade `license` from `restricted` -> `unrestricted` fails with `policy_denied` (31).
+    env.run_err(
+        ["policy", "vendor-pdf", "--license", "unrestricted"],
+        31,
+        "policy_denied",
+    );
+
+    // Opening the newly quarantined PDF must only reveal in Explorer and never launch SumatraPDF.
+    let launch_plan = env.run_json(["open", "--dry-run", "rpin:vendor-pdf#page=1"]);
+    assert_eq!(launch_plan["action"], "reveal_in_file_manager");
+}

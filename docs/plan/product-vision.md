@@ -1,7 +1,7 @@
 # Product Vision — Durable Asset References
 
-> **Status:** Direction and design exploration (core reference, capture, opening, audit, repair, and portable manifests implemented in `rpin`; preview rendering, engineering media, and MCP planned)  
-> **Updated:** 2026-11-05  
+> **Status:** Direction and design exploration (core reference, capture, opening, engineering media `#t=` / `#xywh=`, audit, repair, policy tightening, and portable manifests implemented in `rpin`; PDF annotation openers, preview rendering, descriptive metadata, and MCP planned)  
+> **Updated:** 2026-11-16  
 > **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
 > **Execution plan:** [`product-roadmap.md`](product-roadmap.md)
 
@@ -80,10 +80,10 @@ Our advantage must be **trusted and convenient deep links**, not merely a novel 
 
 These ideas remain intentionally outside the immediate release. Promote one to the roadmap only with a concrete user workflow and a testable exit condition.
 
-### Engineering media & shared preview rendering
+### PDF annotation openers & shared preview rendering
 
-- Video time points and intervals opened with a predictable, approved player.
-- Image crops with explicit coordinate conventions and orientation handling.
+*(Note: Video time intervals `#t=` via `mpv` and EXIF-aware image regions `#xywh=` via `RPIN_IMAGE_VIEWER` are now implemented in the core baseline.)*
+
 - **PDF annotation references:** Discover and resolve annotations embedded in PDFs or exposed by supported external annotation systems. Prefer stable annotation identifiers and validate them against document revisions. Navigate to the precise annotation where supported; never silently substitute another annotation or merely open the page while reporting exact success. Annotation authoring and modification are separate optional capabilities.
 - **Shared PDF/annotation preview & snapshot-on-copy rendering (`Resolve -> verify -> policy -> render`):**
   - **Mode A (Snapshot on copy):** Render a referenced PDF page, selected region, or contextual crop around an annotation into a PNG image (to the clipboard or a note attachment) alongside the durable `rpin:` reference (`![Highlighted tolerance](assets/rpin-tolerance.png)` + `[Open original](rpin:machine-manual#page=142)`). The image provides immediate visual context across any application without plugins while the `rpin:` URI remains the authoritative link to the read-only source PDF.
@@ -96,24 +96,25 @@ These ideas remain intentionally outside the immediate release. Promote one to t
 - **Level 2 — Lightweight adapter:** Small application plugin or companion used only where an application restricts custom URI schemes via an allowlist (e.g., `Logseq` desktop protocol allowlist) or needs in-app selection capture.
 - **Level 3 — Rich integration:** Optional application plugin for live embedded previews (`rpin-preview`), annotation navigation, and evidence pickers, delegating all identity, verification, and rendering to the shared Rust core.
 
-### Evidence sets and relationships
+### Descriptive metadata, evidence sets, and relationships
 
+- **Typed descriptive metadata (`title`, `notes`, normalized `tags`, `captured_at`):** Keep `asset_id` and `aliases` strictly as resolution keys while storing human-readable display titles, provenance notes, normalized tags, and capture timestamps in SQLite and portable manifests. Populate automatically where possible (PDF `/Title`, Git/file metadata, root defaults) and allow explicit post-capture enrichment without slowing down one-click capture.
 - Ordered, named sets of references plus optional captions: one troubleshooting report can cite a manual page, Git-pinned code block, photo region, and video interval without duplicating assets.
 - Export of those sets to Markdown or other report-friendly formats, respecting sensitivity policies.
 - Backlinks, where-used reports, and small relationship graphs **only for references actually known to the system**; no claim to search every note on disk.
 
 ### Semantic anchors and revision drift
 
-- **Document revision policy:** Distinguish exact-revision references from references to evolving documents, with explicit revalidation requirements.
+- **Document revision policy:** Distinguish exact-revision references from references to evolving documents, with explicit revalidation requirements (`rpin revalidate`).
 - Document section or text-quote anchors in addition to physical page numbers.
 - Detect changed revisions or ambiguous text matches and request user review rather than silently choosing a replacement.
 - Establish explicit behavior for citations whose content moved, was edited, or no longer exists.
 
-### Portability and multi-machine use
+### Shared registries and collaboration beyond portable manifests
 
-- Metadata-only portable manifests; logical root names and machine-specific mappings.
-- Deterministic import conflict reports; aliases and retired states preserved where supported.
-- Later shared registries or collaboration **only** with a separate identity, security, provenance, and concurrent-update design.
+*(Note: Metadata-only `PortableManifest` export/import (`rpin export` / `rpin import`) with logical root remapping, SHA-256 verification, and deterministic conflict reporting is now implemented in the core baseline.)*
+
+- Later shared registries or multi-user collaboration **only** with a separate identity, security, provenance, and concurrent-update design.
 - Portability is not file synchronization: referenced files still need to exist on each machine or accessible storage.
 
 ### Safe AI / MCP integration

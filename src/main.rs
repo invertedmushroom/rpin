@@ -4,14 +4,14 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use rpin::audit::format_audit_text;
+use rpin::audit::{PolicyUpdate, format_audit_text};
 use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping, write_manifest_file};
-use rpin::registry::{BatchResolveEntry, Registry, RpinError};
+use rpin::registry::{BatchResolveEntry, License, Registry, RpinError, Sensitivity};
 use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -83,15 +83,10 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd, rest @ ..] if cmd == "repair" => {
             run_repair(&db_path, rest)?;
         }
-        [cmd, rest @ ..] if cmd == "revalidate" => {
-            run_revalidate(&db_path, rest)?;
-        }
-        [cmd, rest @ ..] if cmd == "export" => {
-            run_export(&db_path, rest)?;
-        }
-        [cmd, rest @ ..] if cmd == "import" => {
-            run_import(&db_path, rest)?;
-        }
+        [cmd, rest @ ..] if cmd == "revalidate" => run_revalidate(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "policy" => run_policy(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "export" => run_export(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "import" => run_import(&db_path, rest)?,
         [cmd, path, rest @ ..] if cmd == "add" => {
             let options = parse_add_options(rest)?;
             let record = Registry::open(&db_path)?.add_asset(Path::new(path), &options)?;
@@ -234,6 +229,57 @@ fn run_revalidate(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     };
     let outcome = Registry::open(db_path)?.revalidate_outcome(asset, dry_run)?;
     if dry_run || json {
+        print_json(&outcome)?;
+    } else {
+        println!("rpin:{}", outcome.asset_id);
+    }
+    Ok(())
+}
+
+fn run_policy(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut update = PolicyUpdate::default();
+    let mut json = false;
+    let mut target: Option<&str> = None;
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--sensitivity" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.sensitivity = Some(Sensitivity::parse_str(val)?);
+                index += 2;
+            }
+            "--license" => {
+                let Some(val) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                update.license = Some(License::parse_str(val)?);
+                index += 2;
+            }
+            "--quarantine" => {
+                update.quarantine = true;
+                index += 1;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            other if !other.starts_with('-') && target.is_none() => {
+                target = Some(other);
+                index += 1;
+            }
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    let Some(asset) = target else {
+        return Err(CliFailure::Usage);
+    };
+    if !update.has_any() {
+        return Err(CliFailure::Usage);
+    }
+    let outcome = Registry::open(db_path)?.update_policy(asset, &update)?;
+    if json {
         print_json(&outcome)?;
     } else {
         println!("rpin:{}", outcome.asset_id);

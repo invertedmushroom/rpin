@@ -1,7 +1,7 @@
 # Product Roadmap — Durable Asset References
 
 > **Status:** Active development plan  
-> **Updated:** 2026-11-05  
+> **Updated:** 2026-11-16  
 > **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
 > **Companion:** [`product-vision.md`](product-vision.md)  
 > **Implemented architecture:** [`../architecture.md`](../architecture.md)
@@ -21,8 +21,8 @@ Full technical details live in [`docs/architecture.md`](../architecture.md) and 
 - **Reference parser & canonicalization (`src/reference.rs`):** parses opaque `rpin:` and authority `rpin://` URIs with PDF page (`#page=N`), line range (`#Lx` / `#Lx-Ly`), W3C Media Fragments URI 1.0 video time (`#t=[npt:]s` / `#t=[npt:]s,e`, supporting seconds and `mm:ss` / `hh:mm:ss` NPT forms), W3C Media Fragments URI 1.0 image region (`#xywh=[pixel:]x,y,w,h`), and reserved `#annot=<id>` fragment syntax.
 - **SQLite registry, single & batch resolver (`src/registry.rs`):** `%LOCALAPPDATA%\rpin\registry.sqlite3` storing logical storage roots, immutable 128-bit Crockford Base32 asset IDs, active and retired aliases, root-relative paths, deterministic IANA `mime` classification, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), Git `@<revision>` commit verification, EXIF-aware `#xywh=` image region bounds validation, sensitivity/license/quarantine policy, and single/batch `rpin resolve [--json] [--batch] <ref>...`.
 - **Capture & safe opening (`src/audit.rs`, `src/opener.rs`, `src/protocol.rs`, `src/bin/rpin-open.rs`):** `rpin capture` (standalone file identity by default, explicit `--folder-member`, `--json`, `--copy`, `--markdown`), `SumatraPDF` page opening and `ExternalViewers` current-page capture (`--page %p`), `VS Code` line opening and selection-capture extension (`editors/vscode-rpin/`, guarding against dirty buffers), `mpv` video/audio `#t=` timestamp/interval playback (`RPIN_MPV`), `RPIN_IMAGE_VIEWER` `#xywh=` image-region opening, safe Explorer reveal for quarantined/unhandled assets, and guarded per-user Windows `rpin:` protocol and Explorer context-menu installers invoking the windowless `rpin-open` binary.
-- **Inspection, audit, repair & revalidation (`src/audit.rs`):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` with old-vs-new fingerprint comparison.
-- **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`) and transactional/dry-run import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, absent-file visibility, monotonic policy merging, and deterministic conflict refusal.
+- **Inspection, audit, repair, revalidation & policy tightening (`src/audit.rs`):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` with old-vs-new fingerprint comparison, and post-capture monotonic policy tightening (`rpin policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json]`).
+- **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`, hashing pending file entries and refusing to overwrite existing files) and transactional/dry-run import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, absent-file visibility, monotonic policy merging, and deterministic conflict refusal.
 
 ---
 
@@ -71,7 +71,17 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 
 **Exit gate:** A verified PDF annotation opens as requested, or fails explicitly without falling back to a misleading whole-file view.
 
-### Stage C — Scoped MCP adapter (`PLANNED`)
+### Stage C — Typed descriptive metadata (`PLANNED`)
+
+Keep `asset_id` and `aliases` strictly as resolution keys while adding optional typed descriptive columns in SQLite (`title`, `notes`, normalized `tags` + `asset_tags`, and `captured_at`) and `PortableManifest`:
+
+- **Population sources (zero friction during capture):**
+  1. **Automatic capture defaults:** Record `captured_at` automatically at registration; derive initial `title` from embedded document metadata (such as PDF `/Title`) or normalized filename stem so `capture --markdown` produces `[Okuma OSP-P300 Service Manual (p. 142)](rpin:...)` without prompting.
+  2. **Root/directory conventions:** Optional root-level default tags or path-segment tag inference when registering under structured engineering roots.
+  3. **Inline CLI flags on `add` / `capture`:** Optional `--title "..."`, `--tag <name>`, and `--notes "..."` flags for scripts and CLI power users.
+  4. **Post-capture curation (`rpin meta <asset>`):** Dedicated CLI command to set/update `title`, `notes`, or `--tag` / `--untag` after capture (and in portable manifests with union merge for tags).
+
+### Stage D — Scoped MCP adapter (`PLANNED`)
 
 - Implement a stdio MCP layer over the same Rust core; never create separate identity, parser, resolver, or opening rules.
 - Start read-only and root-scoped: list permitted assets, resolve (including batch resolution), format links, inspect permitted registry metadata, and report audit summaries.
