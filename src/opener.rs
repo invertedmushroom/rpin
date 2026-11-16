@@ -613,8 +613,10 @@ pub fn validate_image_region_fragment(
     Ok(())
 }
 
-/// Inspect the header of a raster image (PNG, GIF, BMP, WebP, or JPEG with EXIF
+/// Inspect the header of a raster image (PNG, GIF, BMP, or JPEG with EXIF
 /// orientation `1..=8`) to determine its display `(width, height)` in pixels.
+/// Other raster formats (e.g., WebP, TIFF) are not probed; callers skip
+/// bounds validation when dimensions are unavailable.
 #[must_use]
 pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     let mut file = File::open(path).ok()?;
