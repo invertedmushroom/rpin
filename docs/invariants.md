@@ -40,9 +40,9 @@
   - **Enforcement Location:** `opener::plan_launch()` quarantine guard before any handler branch.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/registry.rs`, `src/lib.rs`
-  - **Invariant (`!INVARIANT`):** A reference that fails to parse or resolve, has an out-of-bounds `#L` line range, or carries an unsupported fragment for its handler never launches a viewer or falls back to opening the whole file.
-  - **Enforcement Location:** `rpin::open_with_db()` (`reference::parse` -> `Registry::resolve` -> `opener::plan_launch` -> `opener::execute_launch`).
-  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); `tests/registry_and_open_cli.rs`; `tests/capture_and_git_cli.rs`.
+  - **Invariant (`!INVARIANT`):** A reference that fails to parse or resolve, has an out-of-bounds `#L` line range or `#xywh=` image region (including after JPEG EXIF orientation `5..=8` dimension transposition), or carries an unsupported fragment for its handler never launches a viewer or falls back to opening the whole file.
+  - **Enforcement Location:** `rpin::open_with_db()` (`reference::parse` -> `Registry::resolve` -> `validate_file_fragment` -> `opener::plan_launch` -> `opener::execute_launch`).
+  - **Canonical Source:** [`docs/contracts/reference-syntax.md`](contracts/reference-syntax.md); [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs`; `tests/capture_and_git_cli.rs`.
 - **Scope (`@MODULE`):** `src/audit.rs`
   - **Invariant (`!INVARIANT`):** `rpin audit` is strictly read-only and never misreports an offline/unmounted storage root as a deleted or missing file (`status: "offline_root"` vs `"missing_file"`).
   - **Enforcement Location:** `audit::Registry::audit()` and `audit::Registry::audit_single_asset()`.

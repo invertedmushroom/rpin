@@ -358,16 +358,59 @@ fn digits(raw: &str) -> Result<u32, ParseError> {
         .map_err(|_| ParseError::invalid("integer out of range"))
 }
 
+fn parse_npt_seconds(whole: &str) -> Result<u64, ParseError> {
+    let parts: Vec<&str> = whole.split(':').collect();
+    match parts.as_slice() {
+        [sec] => {
+            if sec.is_empty() || !sec.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(ParseError::invalid("invalid timestamp"));
+            }
+            sec.parse()
+                .map_err(|_| ParseError::invalid("timestamp out of range"))
+        }
+        [mm, ss] => {
+            let mins = parse_sexagesimal_pair(mm)?;
+            let secs = parse_sexagesimal_pair(ss)?;
+            Ok(mins * 60 + secs)
+        }
+        [hh, mm, ss] => {
+            if hh.is_empty() || !hh.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(ParseError::invalid("invalid timestamp"));
+            }
+            let hours: u64 = hh
+                .parse()
+                .map_err(|_| ParseError::invalid("timestamp out of range"))?;
+            let mins = parse_sexagesimal_pair(mm)?;
+            let secs = parse_sexagesimal_pair(ss)?;
+            hours
+                .checked_mul(3600)
+                .and_then(|h| h.checked_add(mins * 60 + secs))
+                .ok_or(ParseError::invalid("timestamp out of range"))
+        }
+        _ => Err(ParseError::invalid("invalid timestamp")),
+    }
+}
+
+fn parse_sexagesimal_pair(raw: &str) -> Result<u64, ParseError> {
+    if raw.len() != 2 || !raw.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(ParseError::invalid("invalid timestamp"));
+    }
+    let value: u64 = raw
+        .parse()
+        .map_err(|_| ParseError::invalid("invalid timestamp"))?;
+    if value >= 60 {
+        return Err(ParseError::invalid(
+            "minutes and seconds in NPT timestamp must be < 60",
+        ));
+    }
+    Ok(value)
+}
+
 fn milliseconds(raw: &str) -> Result<u64, ParseError> {
     let (whole, fraction) = raw
         .split_once('.')
         .map_or((raw, None), |(a, b)| (a, Some(b)));
-    if whole.is_empty() || !whole.bytes().all(|c| c.is_ascii_digit()) {
-        return Err(ParseError::invalid("invalid timestamp"));
-    }
-    let seconds: u64 = whole
-        .parse()
-        .map_err(|_| ParseError::invalid("timestamp out of range"))?;
+    let seconds = parse_npt_seconds(whole)?;
     let base = seconds
         .checked_mul(1000)
         .ok_or(ParseError::invalid("timestamp out of range"))?;
@@ -428,6 +471,10 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         return Ok(Fragment::Lines { start, end });
     }
     if let Some(time) = raw.strip_prefix("t=") {
+        if time.starts_with("smpte") || time.starts_with("clock:") {
+            return Err(ParseError::unsupported());
+        }
+        let time = time.strip_prefix("npt:").unwrap_or(time);
         let (start, end) = time
             .split_once(',')
             .map_or((time, None), |(a, b)| (a, Some(b)));
@@ -439,6 +486,10 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         return Ok(Fragment::Time { start_ms, end_ms });
     }
     if let Some(region) = raw.strip_prefix("xywh=") {
+        if region.starts_with("percent:") || region.starts_with("pct:") {
+            return Err(ParseError::unsupported());
+        }
+        let region = region.strip_prefix("pixel:").unwrap_or(region);
         let values = region.split(',').collect::<Vec<_>>();
         if values.len() != 4 {
             return Err(ParseError::invalid(
@@ -468,7 +519,9 @@ fn encode_member(name: &str) -> String {
     output
 }
 
-fn time_text(ms: u64) -> String {
+/// Format a timestamp in milliseconds as canonical W3C Normal Play Time seconds.
+#[must_use]
+pub fn time_text(ms: u64) -> String {
     let (seconds, fraction) = (ms / 1000, ms % 1000);
     if fraction == 0 {
         return seconds.to_string();
@@ -546,7 +599,14 @@ mod tests {
             ("rpin:x#L8", "rpin:x#L8"),
             ("rpin:x#L8-L8", "rpin:x#L8"),
             ("rpin:x#t=001.230,2.3", "rpin:x#t=1.23,2.3"),
+            ("rpin:x#t=npt:125,175", "rpin:x#t=125,175"),
+            ("rpin:x#t=02:14,02:28", "rpin:x#t=134,148"),
+            ("rpin:x#t=npt:01:02:03.5,01:05:00", "rpin:x#t=3723.5,3900"),
             ("rpin:x#xywh=10,20,300,200", "rpin:x#xywh=10,20,300,200"),
+            (
+                "rpin:x#xywh=pixel:10,20,300,200",
+                "rpin:x#xywh=10,20,300,200",
+            ),
             ("rpin:x/a%20b/%C5%BE.jpg", "rpin:x/a%20b/%C5%BE.jpg"),
             (
                 "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200",
@@ -725,6 +785,8 @@ mod tests {
             "rpin:x#t=-1",
             "rpin:x#t=1.1234",
             "rpin:x#t=2,2",
+            "rpin:x#t=02:60",
+            "rpin:x#t=2:14",
             "rpin:x#xywh=1,2,0,4",
             "rpin:x#xywh=1,2,3",
             "rpin:x#annot=",
@@ -744,6 +806,10 @@ mod tests {
             "rpin:x#line=0,4",
             "rpin:x#page=label:5-12",
             "rpin:x#annot=abc123",
+            "rpin:x#xywh=percent:10,20,30,40",
+            "rpin:x#xywh=pct:10,20,30,40",
+            "rpin:x#t=smpte:00:01:00:00",
+            "rpin:x#t=clock:2026-11-16T00:00:00Z",
         ] {
             assert_eq!(
                 parse(input).unwrap_err().kind,

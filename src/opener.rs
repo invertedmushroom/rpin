@@ -7,12 +7,14 @@
 //!    file in the file manager rather than delegating to the OS default handler.
 
 use std::env;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use crate::reference::Fragment;
+use crate::reference::{Fragment, time_text};
 use crate::registry::{EntryKind, Resolution, RpinError, canonicalize_clean};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,45 +49,19 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, RpinError> {
     }
 
     if resolution.entry_kind == EntryKind::File && is_pdf_path(resolved_path) {
-        let sumatra = locate_sumatrapdf()?;
-        let args = match &resolution.fragment {
-            None => vec![resolved_path.clone()],
-            Some(Fragment::PdfPage { page }) => {
-                vec!["-page".to_owned(), page.to_string(), resolved_path.clone()]
-            }
-            Some(_) => {
-                return Err(RpinError::unsupported(
-                    "PDF handler only supports #page=N fragments",
-                ));
-            }
-        };
-        return Ok(LaunchPlan::Viewer {
-            handler: "sumatrapdf",
-            program: sumatra,
-            args,
-        });
+        return plan_pdf_launch(resolved_path, resolution.fragment.as_ref());
     }
 
     if resolution.entry_kind == EntryKind::File && is_text_or_code_path(resolved_path) {
-        let vscode = locate_vscode()?;
-        let args = match &resolution.fragment {
-            None => vec!["--reuse-window".to_owned(), resolved_path.clone()],
-            Some(Fragment::Lines { start, .. }) => vec![
-                "--reuse-window".to_owned(),
-                "--goto".to_owned(),
-                format!("{resolved_path}:{start}:1"),
-            ],
-            Some(_) => {
-                return Err(RpinError::unsupported(
-                    "text/code handler only supports #L line fragments",
-                ));
-            }
-        };
-        return Ok(LaunchPlan::Viewer {
-            handler: "vscode",
-            program: vscode,
-            args,
-        });
+        return plan_vscode_launch(resolved_path, resolution.fragment.as_ref());
+    }
+
+    if resolution.entry_kind == EntryKind::File && is_video_or_audio_path(resolved_path) {
+        return plan_media_launch(resolved_path, resolution.fragment.as_ref());
+    }
+
+    if resolution.entry_kind == EntryKind::File && is_image_path(resolved_path) {
+        return plan_image_launch(resolved_path, resolution.fragment.as_ref());
     }
 
     if resolution.fragment.is_some() {
@@ -95,6 +71,142 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, RpinError> {
     }
 
     plan_file_manager_reveal(resolved_path)
+}
+
+fn plan_pdf_launch(
+    resolved_path: &str,
+    fragment: Option<&Fragment>,
+) -> Result<LaunchPlan, RpinError> {
+    let sumatra = locate_sumatrapdf()?;
+    let args = match fragment {
+        None => vec![resolved_path.to_owned()],
+        Some(Fragment::PdfPage { page }) => {
+            vec![
+                "-page".to_owned(),
+                page.to_string(),
+                resolved_path.to_owned(),
+            ]
+        }
+        Some(_) => {
+            return Err(RpinError::unsupported(
+                "PDF handler only supports #page=N fragments",
+            ));
+        }
+    };
+    Ok(LaunchPlan::Viewer {
+        handler: "sumatrapdf",
+        program: sumatra,
+        args,
+    })
+}
+
+fn plan_vscode_launch(
+    resolved_path: &str,
+    fragment: Option<&Fragment>,
+) -> Result<LaunchPlan, RpinError> {
+    let vscode = locate_vscode()?;
+    let args = match fragment {
+        None => vec!["--reuse-window".to_owned(), resolved_path.to_owned()],
+        Some(Fragment::Lines { start, .. }) => vec![
+            "--reuse-window".to_owned(),
+            "--goto".to_owned(),
+            format!("{resolved_path}:{start}:1"),
+        ],
+        Some(_) => {
+            return Err(RpinError::unsupported(
+                "text/code handler only supports #L line fragments",
+            ));
+        }
+    };
+    Ok(LaunchPlan::Viewer {
+        handler: "vscode",
+        program: vscode,
+        args,
+    })
+}
+
+fn plan_media_launch(
+    resolved_path: &str,
+    fragment: Option<&Fragment>,
+) -> Result<LaunchPlan, RpinError> {
+    match fragment {
+        None => {
+            if env::var_os("RPIN_MPV").is_some() {
+                let mpv = locate_mpv()?;
+                Ok(LaunchPlan::Viewer {
+                    handler: "mpv",
+                    program: mpv,
+                    args: vec![resolved_path.to_owned()],
+                })
+            } else if let Ok(mpv) = locate_mpv() {
+                Ok(LaunchPlan::Viewer {
+                    handler: "mpv",
+                    program: mpv,
+                    args: vec![resolved_path.to_owned()],
+                })
+            } else {
+                plan_file_manager_reveal(resolved_path)
+            }
+        }
+        Some(Fragment::Time { start_ms, end_ms }) => {
+            let mpv = locate_mpv()?;
+            let mut args = vec![format!("--start={}", time_text(*start_ms))];
+            if let Some(end) = end_ms {
+                args.push(format!("--end={}", time_text(*end)));
+            } else {
+                args.push("--pause".to_owned());
+            }
+            args.push(resolved_path.to_owned());
+            Ok(LaunchPlan::Viewer {
+                handler: "mpv",
+                program: mpv,
+                args,
+            })
+        }
+        Some(_) => Err(RpinError::unsupported(
+            "video/audio handler only supports #t= time fragments",
+        )),
+    }
+}
+
+fn plan_image_launch(
+    resolved_path: &str,
+    fragment: Option<&Fragment>,
+) -> Result<LaunchPlan, RpinError> {
+    match fragment {
+        None => {
+            if env::var_os("RPIN_IMAGE_VIEWER").is_some() {
+                let viewer = locate_image_viewer()?;
+                Ok(LaunchPlan::Viewer {
+                    handler: "image_viewer",
+                    program: viewer,
+                    args: vec![resolved_path.to_owned()],
+                })
+            } else {
+                plan_file_manager_reveal(resolved_path)
+            }
+        }
+        Some(Fragment::ImageRegion {
+            x,
+            y,
+            width,
+            height,
+        }) => {
+            validate_image_region_fragment(Path::new(resolved_path), *x, *y, *width, *height)?;
+            let viewer = locate_image_viewer()?;
+            Ok(LaunchPlan::Viewer {
+                handler: "image_viewer",
+                program: viewer,
+                args: vec![
+                    format!("--xywh={x},{y},{width},{height}"),
+                    resolved_path.to_owned(),
+                ],
+            })
+        }
+        Some(_) => Err(RpinError::unsupported(
+            "image handler only supports #xywh= region fragments",
+        )),
+    }
 }
 
 /// Execute a validated `LaunchPlan` using a direct argument array.
@@ -128,13 +240,75 @@ pub fn execute_launch(plan: &LaunchPlan) -> Result<(), RpinError> {
         })
 }
 
-fn is_pdf_path(path: &str) -> bool {
+/// Determine the deterministic IANA media type for a resolved target.
+#[must_use]
+pub fn detect_mime_type(entry_kind: EntryKind, path: &str) -> &'static str {
+    if entry_kind == EntryKind::Directory {
+        return "inode/directory";
+    }
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return "application/octet-stream";
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "md" => "text/markdown",
+        "json" | "jsonc" => "application/json",
+        "toml" => "application/toml",
+        "yaml" | "yml" => "application/yaml",
+        "xml" => "application/xml",
+        "html" | "htm" => "text/html",
+        "css" | "scss" => "text/css",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => "text/javascript",
+        _ if is_text_or_code_path(path) => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+pub(crate) fn is_pdf_path(path: &str) -> bool {
     Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-fn is_text_or_code_path(path: &str) -> bool {
+pub(crate) fn is_video_or_audio_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "wav" | "ogg" | "flac"
+    )
+}
+
+pub(crate) fn is_image_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+    )
+}
+
+pub(crate) fn is_text_or_code_path(path: &str) -> bool {
     let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -322,6 +496,251 @@ pub fn locate_vscode() -> Result<PathBuf, RpinError> {
     Err(RpinError::handler_unavailable(
         "VS Code executable was not found; install VS Code or set RPIN_VSCODE",
     ))
+}
+
+/// Locate the `mpv` executable for video/audio `#t=` playback.
+///
+/// If `RPIN_MPV` is set in the environment, only that path is checked.
+///
+/// # Errors
+///
+/// Returns `HandlerUnavailable` (30) when `mpv` cannot be found.
+pub fn locate_mpv() -> Result<PathBuf, RpinError> {
+    if let Some(override_path) = env::var_os("RPIN_MPV") {
+        let candidate = PathBuf::from(override_path);
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+        return Err(RpinError::handler_unavailable(format!(
+            "configured RPIN_MPV was not found at '{}'",
+            candidate.display()
+        )));
+    }
+
+    let mut candidates = Vec::new();
+    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = env::var_os(var)
+            && !base.is_empty()
+        {
+            candidates.push(PathBuf::from(&base).join("mpv").join("mpv.exe"));
+            candidates.push(
+                PathBuf::from(base)
+                    .join("Programs")
+                    .join("mpv")
+                    .join("mpv.exe"),
+            );
+        }
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            candidates.push(dir.join(if cfg!(windows) { "mpv.exe" } else { "mpv" }));
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+    }
+
+    Err(RpinError::handler_unavailable(
+        "mpv executable was not found; install mpv or set RPIN_MPV",
+    ))
+}
+
+/// Locate the configured image-region viewer (`RPIN_IMAGE_VIEWER`).
+///
+/// # Errors
+///
+/// Returns `HandlerUnavailable` (30) when `RPIN_IMAGE_VIEWER` is unset or not found.
+pub fn locate_image_viewer() -> Result<PathBuf, RpinError> {
+    if let Some(override_path) = env::var_os("RPIN_IMAGE_VIEWER") {
+        let candidate = PathBuf::from(override_path);
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+        return Err(RpinError::handler_unavailable(format!(
+            "configured RPIN_IMAGE_VIEWER was not found at '{}'",
+            candidate.display()
+        )));
+    }
+    Err(RpinError::handler_unavailable(
+        "no image-region viewer configured; set RPIN_IMAGE_VIEWER",
+    ))
+}
+
+/// Validate that an `#xywh=x,y,width,height` fragment targets an image-compatible
+/// file and does not exceed its oriented pixel bounds when image header
+/// metadata is present.
+///
+/// # Errors
+///
+/// Returns `UnsupportedFragment` (11) if `path` is a PDF, text/code, or
+/// video/audio file, or `InvalidReference` (10) if `x + width` or `y + height`
+/// exceeds the image's pixel dimensions.
+pub fn validate_image_region_fragment(
+    path: &Path,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), RpinError> {
+    let path_str = path.to_string_lossy();
+    if is_pdf_path(&path_str) {
+        return Err(RpinError::unsupported(
+            "PDF assets only support #page=N fragments",
+        ));
+    }
+    if is_text_or_code_path(&path_str) {
+        return Err(RpinError::unsupported(
+            "text/code assets only support #L line fragments",
+        ));
+    }
+    if is_video_or_audio_path(&path_str) {
+        return Err(RpinError::unsupported(
+            "video/audio assets only support #t= time fragments",
+        ));
+    }
+    if let Some((img_w, img_h)) = read_image_dimensions(path) {
+        let right = u64::from(x) + u64::from(width);
+        let bottom = u64::from(y) + u64::from(height);
+        if right > u64::from(img_w) || bottom > u64::from(img_h) {
+            return Err(RpinError::invalid(format!(
+                "image region xywh={x},{y},{width},{height} exceeds image dimensions ({img_w}x{img_h})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Inspect the header of a raster image (PNG, GIF, BMP, WebP, or JPEG with EXIF
+/// orientation `1..=8`) to determine its display `(width, height)` in pixels.
+#[must_use]
+pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = vec![0u8; 65536];
+    let n = file.read(&mut buf).ok()?;
+    let bytes = &buf[..n];
+
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if bytes.len() >= 26 && bytes.starts_with(b"BM") {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if bytes.starts_with(b"\xFF\xD8") {
+        return parse_jpeg_dimensions(bytes);
+    }
+    None
+}
+
+fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut pos = 2usize;
+    let mut orientation = 1u16;
+    let mut dims: Option<(u32, u32)> = None;
+    while pos + 1 < bytes.len() {
+        if bytes[pos] != 0xFF {
+            pos += 1;
+            continue;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if matches!(marker, 0xD8 | 0x01 | 0xD0..=0xD7) {
+            continue;
+        }
+        if matches!(marker, 0xD9 | 0xDA) || pos + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            break;
+        }
+        let payload = &bytes[pos + 2..pos + seg_len];
+        if marker == 0xE1
+            && let Some(exif_orient) = parse_exif_orientation(payload)
+        {
+            orientation = exif_orient;
+        } else if matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        ) && payload.len() >= 5
+        {
+            let h = u32::from(u16::from_be_bytes([payload[1], payload[2]]));
+            let w = u32::from(u16::from_be_bytes([payload[3], payload[4]]));
+            if w > 0 && h > 0 {
+                dims = Some((w, h));
+                break;
+            }
+        }
+        pos += seg_len;
+    }
+    let (w, h) = dims?;
+    if matches!(orientation, 5..=8) {
+        Some((h, w))
+    } else {
+        Some((w, h))
+    }
+}
+
+fn parse_exif_orientation(app1: &[u8]) -> Option<u16> {
+    let tiff = app1.strip_prefix(b"Exif\0\0")?;
+    if tiff.len() < 8 {
+        return None;
+    }
+    let little = match &tiff[0..4] {
+        b"II\x2A\x00" => true,
+        b"MM\x00\x2A" => false,
+        _ => return None,
+    };
+    let read_u16 = |b: &[u8]| -> u16 {
+        if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let read_u32 = |b: &[u8]| -> u32 {
+        if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    let ifd_offset = usize::try_from(read_u32(&tiff[4..8])).ok()?;
+    if ifd_offset + 2 > tiff.len() {
+        return None;
+    }
+    let count = usize::from(read_u16(&tiff[ifd_offset..ifd_offset + 2]));
+    let entries_start = ifd_offset + 2;
+    for i in 0..count {
+        let entry_pos = entries_start + i * 12;
+        if entry_pos + 12 > tiff.len() {
+            break;
+        }
+        let tag = read_u16(&tiff[entry_pos..entry_pos + 2]);
+        if tag == 0x0112 {
+            let value = read_u16(&tiff[entry_pos + 8..entry_pos + 10]);
+            if (1..=8).contains(&value) {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, RpinError> {

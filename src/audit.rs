@@ -15,7 +15,7 @@ use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
     AssetRecord, CaptureOptions, CaptureRevision, EntryKind, Policy, Registry, RpinError,
     canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
-    relative_components_within, resolve_git_head, scan_directory_for_hash, validate_line_fragment,
+    relative_components_within, resolve_git_head, scan_directory_for_hash, validate_file_fragment,
     verify_git_revision,
 };
 
@@ -244,14 +244,12 @@ impl Registry {
             None
         };
 
-        if let Some(Fragment::Lines { start, end }) = &options.fragment {
-            if entry_kind != EntryKind::File {
-                return Err(RpinError::invalid(
-                    "line range fragment requires a regular file target",
-                ));
-            }
-            validate_line_fragment(&canonical_target, *start, *end)?;
+        if options.fragment.is_some() && entry_kind != EntryKind::File {
+            return Err(RpinError::invalid(
+                "fragment selector requires a regular file target",
+            ));
         }
+        validate_file_fragment(&canonical_target, options.fragment.as_ref())?;
 
         let exact_existing = self.find_asset_by_location(&root_name, &relative_path)?;
         let (asset_id, members, created) = if options.folder_member {

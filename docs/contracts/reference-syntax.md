@@ -30,19 +30,25 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 
 ## Fragment selectors
 
-| Selector | Interpretation | Conditions |
-| --- | --- | --- |
-| `page=N` | Physical PDF page (1-based) | Positive `u32` |
-| `Lx` | Single line | Positive `u32` |
-| `Lx-Ly` | Inclusive 1-based line range | Positive `u32`, `y >= x`; both numbers have an `L` prefix |
-| `t=s` | Start timestamp in seconds | Non-negative decimal, at most 3 fractional digits |
-| `t=s,e` | Bounded time range | End greater than start |
-| `xywh=x,y,w,h` | Image region in pixels | Non-negative `x` and `y`, positive `w` and `h`, all `u32` |
-| `annot=<id>` *(reserved)* | PDF or registry annotation identifier | 1–128 ASCII characters in `[A-Za-z0-9._-]`; valid syntax returns `unsupported_fragment` (`11`) until annotation resolution is implemented |
+| Selector | Standard alignment | Interpretation | Conditions |
+| --- | --- | --- | --- |
+| `page=N` | RFC 8118 / PDF Open Parameters | Physical PDF page (1-based) | Positive `u32` (printed publication page/section belongs in Markdown link text) |
+| `Lx` | RFC 5147-aligned line selector | Single line | Positive `u32` |
+| `Lx-Ly` | RFC 5147-aligned line range | Inclusive 1-based line range | Positive `u32`, `y >= x`; both numbers have an `L` prefix |
+| `t=s` / `t=npt:s` | W3C Media Fragments URI 1.0 | Start timestamp in Normal Play Time | Non-negative seconds (`125.5`), `mm:ss[.mmm]`, or `hh:mm:ss[.mmm]` (`mm, ss < 60`), at most 3 fractional digits; canonicalized to seconds (`#t=134`) |
+| `t=s,e` / `t=npt:s,e` | W3C Media Fragments URI 1.0 | Bounded time range | End greater than start; both `s` and `e` accept seconds, `mm:ss`, or `hh:mm:ss` |
+| `xywh=x,y,w,h` / `xywh=pixel:x,y,w,h` | W3C Media Fragments URI 1.0 | Image region in oriented pixels | Non-negative `x` and `y`, positive `w` and `h`, all `u32`; canonicalized to `#xywh=x,y,w,h` |
+| `annot=<id>` *(reserved)* | W3C Web Annotation `FragmentSelector` | PDF or registry annotation identifier | 1–128 ASCII characters in `[A-Za-z0-9._-]`; valid syntax returns `unsupported_fragment` (`11`) until annotation resolution is implemented |
 
-No whitespace, signs, exponent notation, `NaN`, or `Infinity` is allowed in numeric fragments. Timestamp canonicalization trims leading zeros and trailing fractional zeros. Overflow is rejected.
+No whitespace, signs, exponent notation, `NaN`, or `Infinity` is allowed in numeric fragments. Timestamp canonicalization strips optional `npt:`, converts `mm:ss` / `hh:mm:ss` to seconds, and trims leading zeros and trailing fractional zeros. Spatial canonicalization strips optional `pixel:`. Overflow is rejected.
 
-The reserved `annot=<id>` and `page=label:...` selectors and other unknown selectors return `unsupported_fragment` rather than silently falling back to page 1. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference`.
+The reserved `annot=<id>`, `page=label:...`, W3C `xywh=percent:...` / `xywh=pct:...`, and W3C `t=smpte:...` / `t=clock:...` selectors and other unknown selectors return `unsupported_fragment` (`11`) rather than silently falling back to page 1 or whole-file views. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference` (`10`).
+
+## Intra-repo vs. external linking policy
+
+- **Intra-repository files:** Use standard relative Markdown paths (`./src/registry.rs`, `../contracts/resolve-json.md`) for code and documentation tracked inside the same Git repository. Relative paths preserve Git branch/worktree isolation, work directly with static link checkers and agent file tools, and carry immediate path semantics without an extra resolver call.
+- **Repository boundary & external documented information (ISO 55001 Clause 7.5):** Use `rpin:` URIs at the repository boundary for external or binary engineering assets (service manuals, scanned schematics, truth-table matrices, equipment photos, troubleshooting videos, PLC backups, and cross-drive archives).
+- **Descriptive link text + human aliases:** Always pair `rpin:` URIs with descriptive Markdown link text (`[4194-E P-209 — SFM276/SFM277 Logic Table Control](rpin:okuma-plc#page=18)`) rather than naked random IDs or mutable URI path slugs. Use `#page=N` strictly for the 1-based physical PDF page and place printed publication page numbers or section titles in the Markdown link label.
 
 ## Portable member filenames
 

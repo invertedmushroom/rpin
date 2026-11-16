@@ -467,3 +467,187 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
         .unwrap();
     assert!(!query_removed.status.success());
 }
+
+fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    out
+}
+
+fn synthetic_jpeg_with_exif_orientation(width: u16, height: u16, orientation: u16) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x1E];
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(b"II\x2A\x00\x08\x00\x00\x00");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0x0112u16.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&orientation.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn w3c_media_fragments_mpv_video_opener_and_exif_image_region_bounds() {
+    let env = TestEnv::new();
+    let media_dir = env.root().join("media");
+    fs::create_dir_all(&media_dir).unwrap();
+    let fake_mpv = env.root().join("fake-mpv.exe");
+    let fake_img_viewer = env.root().join("fake-img-viewer.exe");
+    fs::write(&fake_mpv, b"fake mpv").unwrap();
+    fs::write(&fake_img_viewer, b"fake image viewer").unwrap();
+
+    let video_path = media_dir.join("atc-troubleshoot.mp4");
+    let png_path = media_dir.join("schematic.png");
+    let rotated_jpg = media_dir.join("gearbox-mark.jpg");
+    fs::write(&video_path, b"\x00\x00\x00\x18ftypmp42 video").unwrap();
+    fs::write(&png_path, synthetic_png(400, 300)).unwrap();
+    // Raw sensor 400x300 rotated 90 CW (EXIF orientation 6) -> oriented 300x400
+    fs::write(
+        &rotated_jpg,
+        synthetic_jpeg_with_exif_orientation(400, 300, 6),
+    )
+    .unwrap();
+
+    env.run_text(["root", "add", "media", media_dir.to_str().unwrap()]);
+    let cap_vid = env.run_json([
+        "capture",
+        video_path.to_str().unwrap(),
+        "--alias",
+        "atc-video",
+        "--time",
+        "02:14,02:28",
+        "--json",
+    ]);
+    assert_eq!(cap_vid["canonical_reference"], "rpin:atc-video#t=134,148");
+
+    // Dry-run open video interval with RPIN_MPV
+    let mpv_range_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["open", "--dry-run", "rpin:atc-video#t=02:14,02:28"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_MPV", &fake_mpv)
+        .output()
+        .unwrap();
+    let mpv_range: Value = serde_json::from_slice(&mpv_range_out.stdout).unwrap();
+    assert_eq!(mpv_range["handler"], "mpv");
+    assert_eq!(mpv_range["args"][0], "--start=134");
+    assert_eq!(mpv_range["args"][1], "--end=148");
+
+    // Dry-run open single video timestamp pauses at frame (`--pause`)
+    let mpv_point_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["open", "--dry-run", "rpin:atc-video#t=npt:134.5"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_MPV", &fake_mpv)
+        .output()
+        .unwrap();
+    let mpv_point: Value = serde_json::from_slice(&mpv_point_out.stdout).unwrap();
+    assert_eq!(mpv_point["args"][0], "--start=134.5");
+    assert_eq!(mpv_point["args"][1], "--pause");
+
+    // PNG bounds validation (400x300) and RPIN_IMAGE_VIEWER launch plan
+    env.run_text([
+        "add",
+        png_path.to_str().unwrap(),
+        "--alias",
+        "schematic-png",
+    ]);
+    env.run_err(
+        ["resolve", "rpin:schematic-png#xywh=101,100,300,200"],
+        10,
+        "invalid_reference",
+    );
+    let img_plan_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args([
+            "open",
+            "--dry-run",
+            "rpin:schematic-png#xywh=pixel:100,100,300,200",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_IMAGE_VIEWER", &fake_img_viewer)
+        .output()
+        .unwrap();
+    let img_plan: Value = serde_json::from_slice(&img_plan_out.stdout).unwrap();
+    assert_eq!(img_plan["handler"], "image_viewer");
+    assert_eq!(img_plan["args"][0], "--xywh=100,100,300,200");
+
+    // EXIF orientation 6 swaps 400x300 -> 300x400: 300x400 succeeds, 400x300 fails
+    env.run_text([
+        "add",
+        rotated_jpg.to_str().unwrap(),
+        "--alias",
+        "gearbox-mark",
+    ]);
+    let resolved_rot = env.run_json(["resolve", "rpin:gearbox-mark#xywh=0,0,300,400"]);
+    assert_eq!(resolved_rot["mime"], "image/jpeg");
+    env.run_err(
+        ["resolve", "rpin:gearbox-mark#xywh=0,0,400,300"],
+        10,
+        "invalid_reference",
+    );
+}
+
+#[test]
+fn batch_resolve_and_mime_detection_report_structured_outcomes() {
+    let env = TestEnv::new();
+    let docs_dir = env.root().join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    let pdf = docs_dir.join("plc.pdf");
+    let md = docs_dir.join("truth-tables.md");
+    fs::write(&pdf, b"%PDF-1.7 sfm276 sfm277").unwrap();
+    fs::write(&md, b"# Okuma Truth Tables\nStep 14\n").unwrap();
+
+    env.run_text(["root", "add", "docs", docs_dir.to_str().unwrap()]);
+    env.run_text(["add", pdf.to_str().unwrap(), "--alias", "okuma-plc"]);
+    env.run_text(["add", md.to_str().unwrap(), "--alias", "truth-tables"]);
+
+    // `--json` flag is accepted on single resolve
+    let single = env.run_json(["resolve", "--json", "rpin:okuma-plc#page=18"]);
+    assert_eq!(single["mime"], "application/pdf");
+
+    // Multi-reference batch resolve succeeds with exit code 0 when all references resolve
+    let batch_ok = env.run_json([
+        "resolve",
+        "rpin:okuma-plc#page=18",
+        "rpin:truth-tables#L1-L2",
+    ]);
+    assert_eq!(batch_ok["ok"], true);
+    assert_eq!(batch_ok["summary"]["total"], 2);
+    assert_eq!(batch_ok["summary"]["resolved"], 2);
+    assert_eq!(batch_ok["summary"]["failed"], 0);
+    assert_eq!(batch_ok["results"][0]["status"], "ok");
+    assert_eq!(batch_ok["results"][0]["mime"], "application/pdf");
+    assert_eq!(batch_ok["results"][1]["mime"], "text/markdown");
+
+    // Batch resolve with a failing entry still outputs the full JSON report and exits with the error code
+    let mixed_out = env.run([
+        "resolve",
+        "rpin:okuma-plc#page=18",
+        "rpin:nonexistent-manual",
+        "rpin:okuma-plc#page=0",
+    ]);
+    assert_eq!(mixed_out.status.code(), Some(20));
+    let mixed_json: Value = serde_json::from_slice(&mixed_out.stdout).unwrap();
+    assert_eq!(mixed_json["ok"], false);
+    assert_eq!(mixed_json["summary"]["total"], 3);
+    assert_eq!(mixed_json["summary"]["resolved"], 1);
+    assert_eq!(mixed_json["summary"]["failed"], 2);
+    assert_eq!(mixed_json["results"][0]["status"], "ok");
+    assert_eq!(mixed_json["results"][1]["status"], "error");
+    assert_eq!(mixed_json["results"][1]["error"]["kind"], "unknown_asset");
+    assert_eq!(mixed_json["results"][1]["error"]["code"], 20);
+    assert_eq!(mixed_json["results"][2]["status"], "error");
+    assert_eq!(
+        mixed_json["results"][2]["error"]["kind"],
+        "invalid_reference"
+    );
+    assert_eq!(mixed_json["results"][2]["error"]["code"], 10);
+}

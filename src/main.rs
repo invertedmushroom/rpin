@@ -6,12 +6,12 @@ use std::process::ExitCode;
 
 use rpin::audit::format_audit_text;
 use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping, write_manifest_file};
-use rpin::registry::{Registry, RpinError};
+use rpin::registry::{BatchResolveEntry, Registry, RpinError};
 use rpin::{
     capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve <ref> | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> | root list | list | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,12 +32,14 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::from(error.kind.code())
         }
+        Err(CliFailure::BatchExit(code)) => ExitCode::from(code),
     }
 }
 
 enum CliFailure {
     Usage,
     Domain(RpinError),
+    BatchExit(u8),
 }
 
 impl From<RpinError> for CliFailure {
@@ -116,9 +118,8 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             };
             println!("rpin:{}", record.asset_id);
         }
-        [cmd, raw] if cmd == "resolve" => {
-            let parsed = reference::parse(raw).map_err(RpinError::from)?;
-            print_json(&Registry::open(&db_path)?.resolve(&parsed)?)?;
+        [cmd, rest @ ..] if cmd == "resolve" => {
+            run_resolve(&db_path, rest)?;
         }
         [cmd, raw] if cmd == "open" => {
             open_with_db(&db_path, raw, false)?;
@@ -152,6 +153,37 @@ fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<()
         println!("{}", outcome.markdown_link);
     } else {
         println!("{}", outcome.canonical_reference);
+    }
+    Ok(())
+}
+
+fn run_resolve(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut batch = false;
+    let mut refs = Vec::new();
+    for arg in rest {
+        match arg.as_str() {
+            "--json" => {}
+            "--batch" => batch = true,
+            other if !other.starts_with('-') => refs.push(other.to_owned()),
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    if refs.is_empty() {
+        return Err(CliFailure::Usage);
+    }
+    let mut registry = Registry::open(db_path)?;
+    if !batch && refs.len() == 1 {
+        let parsed = reference::parse(&refs[0]).map_err(RpinError::from)?;
+        print_json(&registry.resolve(&parsed)?)?;
+        return Ok(());
+    }
+    let report = registry.resolve_batch(&refs);
+    print_json(&report)?;
+    if let Some(code) = report.results.iter().find_map(|entry| match entry {
+        BatchResolveEntry::Error { error, .. } => Some(error.code),
+        BatchResolveEntry::Ok { .. } => None,
+    }) {
+        return Err(CliFailure::BatchExit(code));
     }
     Ok(())
 }

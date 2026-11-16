@@ -4,14 +4,16 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 
 ## Overview
 
-`rpin` (Rootpin) is a local-first asset registry and reference resolver. Immutable 128-bit Crockford Base32 asset IDs (plus active/retired aliases) map to `(root_name, relative_path)` locations in `%LOCALAPPDATA%\rpin\registry.sqlite3` (`RPIN_DB` / `--db <path>` override). Verification is lazy SHA-256 (`"verified"` standalone/Git-pinned files vs `"folder_member"` members) plus Git `@<revision>` commit checks. Subsystems: capture and safe opening (CLI, windowless `rpin:` protocol handler `rpin-open`, Explorer context menu, [VS Code](../editors/vscode-rpin/README.md) and [SumatraPDF](../editors/sumatrapdf/README.md) capture integrations); inspection and repair (`of`, `audit`, `repair`, `relink`, `revalidate`); metadata-only portable manifests (`export` / `import`).
+`rpin` (Rootpin) is a local-first asset registry and reference resolver. Immutable 128-bit Crockford Base32 asset IDs (plus active/retired aliases) map to `(root_name, relative_path)` locations in `%LOCALAPPDATA%\rpin\registry.sqlite3` (`RPIN_DB` / `--db <path>` override). Verification is lazy SHA-256 (`"verified"` standalone/Git-pinned files vs `"folder_member"` members) plus Git `@<revision>` commit checks, with deterministic IANA `mime` classification and EXIF-aware `#xywh=` image region bounds validation. Subsystems: capture and safe opening (CLI, windowless `rpin:` protocol handler `rpin-open`, Explorer context menu, [VS Code](../editors/vscode-rpin/README.md) and [SumatraPDF](../editors/sumatrapdf/README.md) capture integrations, `mpv` `#t=` video/audio playback, and `RPIN_IMAGE_VIEWER` `#xywh=` region viewing); single and batch resolution (`resolve [--json] [--batch] <ref>...`); inspection and repair (`of`, `audit`, `repair`, `relink`, `revalidate`); metadata-only portable manifests (`export` / `import`).
 
 ## Execution Flows
 
 Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `->` sync step, `=>` return/emission, `::` state read/write, `|` branch/fallback, `&` parallel.
 
 ```text
-@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(explorer /select,) | Viewer(SumatraPDF -page <N> | Code --reuse-window --goto <path>:<line>:1) -> execute_launch | --dry-run => plan only
+@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(explorer /select,) | Viewer(SumatraPDF -page <N> | Code --reuse-window --goto <path>:<line>:1 | mpv --start=<S> [--end=<E> | --pause] | image_viewer --xywh=<x,y,w,h>) -> execute_launch | --dry-run => plan only
+
+@FLOW [Resolve]: rpin resolve [--json] [--batch] <uri>... -> single? Registry::resolve => Resolution | batch/multi? Registry::resolve_batch => BatchResolveReport (exit 0 when ok, else first error code)
 
 @FLOW [Capture]: rpin capture <path> -> lib::capture_with_db -> parse_capture_options -> Registry::capture_outcome (idempotent; preserves quarantine/sensitivity/license) :: assets,aliases => CaptureOutcome(canonical | markdown) -> --copy? copy_to_clipboard & --json? stdout
 
@@ -32,11 +34,11 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
-| `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, canonical formatting, and error exit codes | None |
-| `src/registry.rs` | SQLite schema, root mappings, asset registration, `capture`, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, Git `@<revision>` verification, `resolve`, and `relink` | Machine-local SQLite (`roots`, `assets`, `aliases`) |
+| `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, W3C Media Fragments (`#t=[npt:]`, `#xywh=[pixel:]`) canonicalization, and error exit codes | None |
+| `src/registry.rs` | SQLite schema, root mappings, asset registration, `capture`, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, Git `@<revision>` verification, single/batch `resolve` (`resolve_batch`), and `relink` | Machine-local SQLite (`roots`, `assets`, `aliases`) |
 | `src/audit.rs` | Structured `CaptureOutcome`, `of <path>` reverse lookup, read-only `audit`, guided `repair [--dry-run]`, explicit `revalidate`, and clipboard copy | Machine-local SQLite (`roots`, `assets`, `aliases`) |
 | `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`) |
-| `src/opener.rs` | Quarantine gate, `SumatraPDF` (`RPIN_SUMATRAPDF`) and `VS Code` (`RPIN_VSCODE`) discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
+| `src/opener.rs` | Quarantine gate, IANA `mime` detection, EXIF-aware `#xywh=` image dimension inspection, `SumatraPDF` / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `hide_console_window`, CLI flag helpers) | None |
 | `src/main.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) | Delegates to `registry` / `audit` / `protocol` |

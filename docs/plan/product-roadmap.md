@@ -18,9 +18,9 @@ Optimize for **capture -> paste -> reopen -> diagnose**, not for completing ever
 
 Full technical details live in [`docs/architecture.md`](../architecture.md) and [`docs/contracts/`](../contracts/README.md):
 
-- **Reference parser & canonicalization (`src/reference.rs`):** parses opaque `rpin:` and authority `rpin://` URIs with PDF page (`#page=N`), line range (`#Lx` / `#Lx-Ly`), video time (`#t=s` / `#t=s,e`), image region (`#xywh=x,y,w,h`), and reserved `#annot=<id>` fragment syntax.
-- **SQLite registry & resolver (`src/registry.rs`):** `%LOCALAPPDATA%\rpin\registry.sqlite3` storing logical storage roots, immutable 128-bit Crockford Base32 asset IDs, active and retired aliases, root-relative paths, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), Git `@<revision>` commit verification, and sensitivity/license/quarantine policy.
-- **Capture & safe opening (`src/audit.rs`, `src/opener.rs`, `src/protocol.rs`, `src/bin/rpin-open.rs`):** `rpin capture` (standalone file identity by default, explicit `--folder-member`, `--json`, `--copy`, `--markdown`), `SumatraPDF` page opening and `ExternalViewers` current-page capture (`--page %p`), `VS Code` line opening and selection-capture extension (`editors/vscode-rpin/`, guarding against dirty buffers), safe Explorer reveal for quarantined/unhandled assets, and guarded per-user Windows `rpin:` protocol and Explorer context-menu installers invoking the windowless `rpin-open` binary.
+- **Reference parser & canonicalization (`src/reference.rs`):** parses opaque `rpin:` and authority `rpin://` URIs with PDF page (`#page=N`), line range (`#Lx` / `#Lx-Ly`), W3C Media Fragments URI 1.0 video time (`#t=[npt:]s` / `#t=[npt:]s,e`, supporting seconds and `mm:ss` / `hh:mm:ss` NPT forms), W3C Media Fragments URI 1.0 image region (`#xywh=[pixel:]x,y,w,h`), and reserved `#annot=<id>` fragment syntax.
+- **SQLite registry, single & batch resolver (`src/registry.rs`):** `%LOCALAPPDATA%\rpin\registry.sqlite3` storing logical storage roots, immutable 128-bit Crockford Base32 asset IDs, active and retired aliases, root-relative paths, deterministic IANA `mime` classification, lazy SHA-256 verification (distinguishing `"verified"` standalone/Git-pinned files from `"folder_member"` members), Git `@<revision>` commit verification, EXIF-aware `#xywh=` image region bounds validation, sensitivity/license/quarantine policy, and single/batch `rpin resolve [--json] [--batch] <ref>...`.
+- **Capture & safe opening (`src/audit.rs`, `src/opener.rs`, `src/protocol.rs`, `src/bin/rpin-open.rs`):** `rpin capture` (standalone file identity by default, explicit `--folder-member`, `--json`, `--copy`, `--markdown`), `SumatraPDF` page opening and `ExternalViewers` current-page capture (`--page %p`), `VS Code` line opening and selection-capture extension (`editors/vscode-rpin/`, guarding against dirty buffers), `mpv` video/audio `#t=` timestamp/interval playback (`RPIN_MPV`), `RPIN_IMAGE_VIEWER` `#xywh=` image-region opening, safe Explorer reveal for quarantined/unhandled assets, and guarded per-user Windows `rpin:` protocol and Explorer context-menu installers invoking the windowless `rpin-open` binary.
 - **Inspection, audit, repair & revalidation (`src/audit.rs`):** reverse lookup (`rpin of <path>`), read-only `rpin audit [--json]` (distinguishing `offline_root` from `missing_file` and `hash_mismatch`), guided relocation `rpin repair [--dry-run] [<asset>]`, explicit `rpin relink <asset> (<path> | --scan)`, and explicit in-place `rpin revalidate [--dry-run] [--json] <asset>` with old-vs-new fingerprint comparison.
 - **Portable identities (`src/manifest.rs`):** metadata-only, versioned manifest export (`rpin export [--root <name>] [--out <file>]`) and transactional/dry-run import (`rpin import [--dry-run] [--map-root <from>=<to>] <file>`) with root remapping, absent-file visibility, monotonic policy merging, and deterministic conflict refusal.
 
@@ -64,25 +64,37 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 - **Mode B — Live preview (second priority, plugin-backed):** Expose one shared Rust rendering pipeline (`Resolve -> verify -> policy -> render`) so Obsidian (`rpin-preview` code block) or Logseq plugins can request cached, hash-keyed renderings that automatically flag stale or modified source documents.
 - **Policy gate:** Rendering is content disclosure—quarantined assets must never be rendered, and confidential/restricted assets require explicit authorization before exporting snapshots into a synced vault.
 
-### Stage B — Engineering media & PDF annotation openers (`PLANNED`)
+### Stage B — Verified PDF annotation openers (`PLANNED`)
 
-- Open vetted video time points/ranges (`#t=s` / `#t=s,e`) with an approved player (`mpv`); document limits of seeking and stopping.
-- Open image regions (`#xywh=x,y,w,h`) with defined pixel coordinate semantics, EXIF orientation handling, and bounds validation.
-- Implement verified PDF annotation discovery and resolution (`#annot=<id>`, see [`annot.md`](annot.md)) when the target annotation's identity, page, and geometry fingerprint can be validated against the document revision.
+- Video time intervals (`#t=`) via `mpv` (`RPIN_MPV`) and EXIF-aware image regions (`#xywh=`) via `RPIN_IMAGE_VIEWER` are now implemented in `src/opener.rs` and `src/registry.rs`.
+- Next in Stage B: implement verified PDF annotation discovery and resolution (`#annot=<id>`, see [`annot.md`](annot.md)) when the target annotation's identity, page, and geometry fingerprint can be validated against the document revision.
 
-**Exit gate:** A video interval, image region, or verified PDF annotation opens as requested, or fails explicitly without falling back to a misleading whole-file view.
+**Exit gate:** A verified PDF annotation opens as requested, or fails explicitly without falling back to a misleading whole-file view.
 
 ### Stage C — Scoped MCP adapter (`PLANNED`)
 
 - Implement a stdio MCP layer over the same Rust core; never create separate identity, parser, resolver, or opening rules.
-- Start read-only and root-scoped: list permitted assets, resolve, format links, inspect permitted registry metadata, and report audit summaries.
+- Start read-only and root-scoped: list permitted assets, resolve (including batch resolution), format links, inspect permitted registry metadata, and report audit summaries.
 - Redact absolute paths and asset content by default. Gate capture/relink and opening as separate privileged operations. Return explicit success/no-op/refusal/error outcomes.
 
 **Exit gate:** An agent can resolve allowed references without gaining blanket file access or bypassing quarantine, and CLI/MCP decisions agree.
 
 ---
 
-## 4. Non-negotiable engineering rules
+## 4. Standards profile & external domain boundary
+
+`rpin` follows a **"standards-aligned baseline, not a monolithic repository"** model:
+
+| Concern | Standard / Pattern | How `rpin` applies it |
+| :--- | :--- | :--- |
+| **Documented information integrity** | **ISO 55001:2024 Clause 7.5** (*Documented Information*) | Physical equipment (`Asset` in ISO 55001 / ForgeOps CMMS) is owned by the operational domain model; `rpin` governs the immutable identity, SHA-256/Git verification, and fragment resolution of the associated *documented information* (manuals, schematics, PLC backups, truth-table matrices, troubleshooting media) |
+| **Engineering traceability & configuration applicability** | **ECSS-E-TM-10-25A (ESA COMET)** `ElementDefinition` / `ElementUsage` & `EvidenceLink` | An external engineering or CMMS model (such as ForgeOps CMMS or an Okuma state-table diagnostic model) stores `EvidenceLink` / `Checkpoint Reference` records pointing to canonical `rpin:` URIs conditioned on machine/ROM configuration (`MX-45VA` vs. `MB-46VA`, `MVAC105D` vs. `MVAC102`) |
+| **URI & fragment addressing** | **RFC 3986**, **W3C Media Fragments URI 1.0** (`#t=`, `#xywh=`), **RFC 8118** (`#page=`), **RFC 5147** (`#L`), **W3C Web Annotation** (`FragmentSelector`) | Canonical opaque `rpin:` URIs with standard fragment selectors, 128-bit Crockford Base32 ULIDs, and human-readable aliases |
+| **Intra-repo vs. external linking** | **CommonMark / GitHub relative link conventions** | Use relative Markdown paths (`./src/registry.rs`) inside the same Git repository; reserve `rpin:` URIs for the repository boundary (external/binary manuals and media fragments) paired with descriptive link text |
+
+---
+
+## 5. Non-negotiable engineering rules
 
 1. **`SOURCE_ASSET_PROTECTION` (Assets are read-only to the reference core).** The reference core never modifies, moves, or deletes source assets. Registry-owned metadata may be modified through explicit operations. Future source-editing capabilities, if introduced, must be separate, explicitly authorized adapters and must not be invoked implicitly by capture, resolution, opening, or MCP read operations.
 2. **Identity is not location or hash.** Moving a file changes its known location, not its identity. Retired aliases never bind to a different asset.
@@ -95,7 +107,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 
 ---
 
-## 5. Definition of done for each roadmap stage
+## 6. Definition of done for each roadmap stage
 
 - The primary user flow works end to end on the target platform, including realistic failure cases.
 - Negative tests prove no source-file writes, wrong-file launches, identity reassignment, root escape, or quarantine/privacy bypass.
@@ -105,7 +117,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 
 ---
 
-## 6. Open decisions
+## 7. Open decisions
 
 - **Application protocol compatibility (`Obsidian` & `Logseq`):** Run the Application Compatibility Matrix tests in Obsidian (Reading View, Live Preview, Source Mode) and Logseq desktop to determine whether Level 1 `rpin:` links work directly or whether Logseq requires a thin Level 2 plugin adapter due to its protocol allowlist.
 - **Revalidation & tracked-document revisions:** `rpin revalidate [--dry-run] [--json] <asset>` exposes old-vs-new SHA-256 and byte-size previews before accepting in-place edits; future work can add fragment-specific checks (such as page-count/anchor drift warnings and annotation validation) when a document is revised.
@@ -113,7 +125,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 
 ---
 
-## 7. Documentation ownership
+## 8. Documentation ownership
 
 - [`docs/plan/product-roadmap.md`](product-roadmap.md) — actionable roadmap stages, compatibility matrix, and exit gates (**this document**).
 - [`docs/plan/product-vision.md`](product-vision.md) — audiences, principles, differentiation, optional future capabilities.

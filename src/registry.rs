@@ -325,10 +325,47 @@ pub struct Resolution {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deprecated_alias: bool,
     pub entry_kind: EntryKind,
+    pub mime: &'static str,
     pub location: LocationResolution,
     pub verification: VerificationResolution,
     pub policy: Policy,
     pub fragment: Option<Fragment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchResolveSummary {
+    pub total: usize,
+    pub resolved: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchResolveError {
+    pub kind: &'static str,
+    pub code: u8,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BatchResolveEntry {
+    Ok {
+        input: String,
+        #[serde(flatten)]
+        resolution: Box<Resolution>,
+    },
+    Error {
+        input: String,
+        error: BatchResolveError,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchResolveReport {
+    pub schema_version: u32,
+    pub ok: bool,
+    pub summary: BatchResolveSummary,
+    pub results: Vec<BatchResolveEntry>,
 }
 
 pub struct Registry {
@@ -897,6 +934,51 @@ impl Registry {
         }
     }
 
+    /// Resolve a batch of raw `rpin:` reference strings in a single call,
+    /// recording per-entry outcomes and summary counts.
+    pub fn resolve_batch(&mut self, raw_references: &[String]) -> BatchResolveReport {
+        let mut results = Vec::with_capacity(raw_references.len());
+        let mut resolved = 0usize;
+        let mut failed = 0usize;
+
+        for raw in raw_references {
+            let outcome = crate::reference::parse(raw)
+                .map_err(RpinError::from)
+                .and_then(|parsed| self.resolve(&parsed));
+            match outcome {
+                Ok(resolution) => {
+                    resolved += 1;
+                    results.push(BatchResolveEntry::Ok {
+                        input: raw.clone(),
+                        resolution: Box::new(resolution),
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    results.push(BatchResolveEntry::Error {
+                        input: raw.clone(),
+                        error: BatchResolveError {
+                            kind: error.kind.name(),
+                            code: error.kind.code(),
+                            detail: error.detail,
+                        },
+                    });
+                }
+            }
+        }
+
+        BatchResolveReport {
+            schema_version: 1,
+            ok: failed == 0,
+            summary: BatchResolveSummary {
+                total: raw_references.len(),
+                resolved,
+                failed,
+            },
+            results,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resolve_file_asset(
         &mut self,
@@ -961,9 +1043,7 @@ impl Registry {
             (sha, size, None)
         };
 
-        if let Some(Fragment::Lines { start, end }) = &reference.fragment {
-            validate_line_fragment(&canonical_file, *start, *end)?;
-        }
+        validate_file_fragment(&canonical_file, reference.fragment.as_ref())?;
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -971,6 +1051,8 @@ impl Registry {
             members: Vec::new(),
             fragment: reference.fragment.clone(),
         };
+        let resolved_path = canonical_file.to_string_lossy().into_owned();
+        let mime = crate::opener::detect_mime_type(EntryKind::File, &resolved_path);
 
         Ok(Resolution {
             schema_version: 1,
@@ -980,11 +1062,12 @@ impl Registry {
             retired_aliases,
             deprecated_alias,
             entry_kind: EntryKind::File,
+            mime,
             location: LocationResolution {
                 status: "resolved",
                 root: record.root_name,
                 relative_path: record.relative_path,
-                resolved_path: canonical_file.to_string_lossy().into_owned(),
+                resolved_path,
             },
             verification: VerificationResolution {
                 state: VerificationState::Verified,
@@ -1036,55 +1119,12 @@ impl Registry {
 
         let target_meta = fs::metadata(&current_path)
             .map_err(|_| RpinError::missing_file("resolved member target does not exist"))?;
-        let (entry_kind, verification, resolved_revision) = if target_meta.is_file() {
-            let (state, (sha256, size_bytes), rev) =
-                if let Some(ref rev_prefix) = reference.revision {
-                    let (full_commit, blob_sha, blob_size) =
-                        verify_git_revision(canonical_root, &current_path, rev_prefix, true)?;
-                    (
-                        VerificationState::Verified,
-                        (blob_sha, blob_size),
-                        Some(full_commit),
-                    )
-                } else {
-                    let sha_size = compute_file_sha256(&current_path)?;
-                    (VerificationState::FolderMember, sha_size, None)
-                };
-            if let Some(Fragment::Lines { start, end }) = &reference.fragment {
-                validate_line_fragment(&current_path, *start, *end)?;
-            }
-            (
-                EntryKind::File,
-                VerificationResolution {
-                    state,
-                    sha256: Some(sha256),
-                    size_bytes: Some(size_bytes),
-                    revision: rev.clone(),
-                },
-                rev,
-            )
-        } else {
-            if reference.revision.is_some() {
-                return Err(RpinError::invalid(
-                    "git revision pinning requires a file target, not a directory",
-                ));
-            }
-            if matches!(reference.fragment, Some(Fragment::Lines { .. })) {
-                return Err(RpinError::invalid(
-                    "line range fragment requires a file target, not a directory",
-                ));
-            }
-            (
-                EntryKind::Directory,
-                VerificationResolution {
-                    state: VerificationState::Directory,
-                    sha256: None,
-                    size_bytes: None,
-                    revision: None,
-                },
-                None,
-            )
-        };
+        let (entry_kind, verification, resolved_revision) = verify_directory_member_target(
+            reference,
+            canonical_root,
+            &current_path,
+            target_meta.is_file(),
+        )?;
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -1092,6 +1132,8 @@ impl Registry {
             members: resolved_members,
             fragment: reference.fragment.clone(),
         };
+        let resolved_path = current_path.to_string_lossy().into_owned();
+        let mime = crate::opener::detect_mime_type(entry_kind, &resolved_path);
 
         Ok(Resolution {
             schema_version: 1,
@@ -1101,11 +1143,12 @@ impl Registry {
             retired_aliases,
             deprecated_alias,
             entry_kind,
+            mime,
             location: LocationResolution {
                 status: "resolved",
                 root: record.root_name,
                 relative_path: full_relative,
-                resolved_path: current_path.to_string_lossy().into_owned(),
+                resolved_path,
             },
             verification,
             policy: record.policy,
@@ -1552,6 +1595,76 @@ fn resolve_member_chain(
         current_path = canonical_next;
     }
     Ok((current_path, resolved_members))
+}
+
+fn verify_directory_member_target(
+    reference: &Reference,
+    canonical_root: &Path,
+    current_path: &Path,
+    is_file: bool,
+) -> Result<(EntryKind, VerificationResolution, Option<String>), RpinError> {
+    if is_file {
+        let (state, (sha256, size_bytes), rev) = if let Some(ref rev_prefix) = reference.revision {
+            let (full_commit, blob_sha, blob_size) =
+                verify_git_revision(canonical_root, current_path, rev_prefix, true)?;
+            (
+                VerificationState::Verified,
+                (blob_sha, blob_size),
+                Some(full_commit),
+            )
+        } else {
+            let sha_size = compute_file_sha256(current_path)?;
+            (VerificationState::FolderMember, sha_size, None)
+        };
+        validate_file_fragment(current_path, reference.fragment.as_ref())?;
+        Ok((
+            EntryKind::File,
+            VerificationResolution {
+                state,
+                sha256: Some(sha256),
+                size_bytes: Some(size_bytes),
+                revision: rev.clone(),
+            },
+            rev,
+        ))
+    } else {
+        if reference.revision.is_some() {
+            return Err(RpinError::invalid(
+                "git revision pinning requires a file target, not a directory",
+            ));
+        }
+        if reference.fragment.is_some() {
+            return Err(RpinError::invalid(
+                "fragment selector requires a file target, not a directory",
+            ));
+        }
+        Ok((
+            EntryKind::Directory,
+            VerificationResolution {
+                state: VerificationState::Directory,
+                sha256: None,
+                size_bytes: None,
+                revision: None,
+            },
+            None,
+        ))
+    }
+}
+
+pub(crate) fn validate_file_fragment(
+    path: &Path,
+    fragment: Option<&Fragment>,
+) -> Result<(), RpinError> {
+    match fragment {
+        Some(Fragment::Lines { start, end }) => validate_line_fragment(path, *start, *end),
+        Some(Fragment::ImageRegion {
+            x,
+            y,
+            width,
+            height,
+        }) => crate::opener::validate_image_region_fragment(path, *x, *y, *width, *height),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), RpinError> {

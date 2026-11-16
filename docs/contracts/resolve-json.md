@@ -4,9 +4,9 @@
 - **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
-## `rpin resolve <ref>` response (`schema_version: 1`)
+## `rpin resolve [--json] <ref>` response (`schema_version: 1`)
 
-When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:
+When a single reference is resolved (without `--batch`), `rpin resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:
 
 ```json
 {
@@ -17,6 +17,7 @@ When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a 
   "retired_aliases": ["old-ladder"],
   "deprecated_alias": true,
   "entry_kind": "file",
+  "mime": "text/plain",
   "location": {
     "status": "resolved",
     "root": "plc",
@@ -51,6 +52,7 @@ When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a 
 - `retired_aliases` *(omitted when empty)*: sorted list of retired (`retired = 1`) aliases permanently bound to this asset.
 - `deprecated_alias` *(omitted when `false`)*: `true` when the input reference addressed the asset via a retired alias.
 - `entry_kind`: `"file"` or `"directory"` for the resolved target (a file member inside a directory asset resolves with `entry_kind: "file"`).
+- `mime`: deterministic IANA media type for the resolved target (`"application/pdf"`, `"image/png"`, `"image/jpeg"`, `"video/mp4"`, `"text/markdown"`, `"text/plain"`, `"application/json"`, `"inode/directory"`, etc.).
 - `location`:
   - `status`: `"resolved"`.
   - `root`: logical storage root name.
@@ -72,7 +74,67 @@ When resolution succeeds, `rpin resolve <ref>` exits with code `0` and writes a 
   - `{"type": "pdf_page", "page": 142}`
   - `{"type": "lines", "start": 220, "end": 246}`
   - `{"type": "time", "start_ms": 125000, "end_ms": 175000}`
-  - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}`
+  - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}` (validated against oriented pixel dimensions when PNG, GIF, BMP, or JPEG/EXIF header metadata is present)
+
+## `rpin resolve [--json] [--batch] <ref1> <ref2> [...]` batch response (`schema_version: 1`)
+
+When two or more references are passed to `rpin resolve` (or when `--batch` is explicitly passed), `rpin resolve` evaluates every reference in order and emits a `BatchResolveReport` JSON object:
+
+```json
+{
+  "schema_version": 1,
+  "ok": false,
+  "summary": {
+    "total": 2,
+    "resolved": 1,
+    "failed": 1
+  },
+  "results": [
+    {
+      "status": "ok",
+      "input": "rpin:okuma-plc#page=18",
+      "schema_version": 1,
+      "canonical_reference": "rpin:okuma-plc#page=18",
+      "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+      "aliases": ["okuma-plc"],
+      "entry_kind": "file",
+      "mime": "application/pdf",
+      "location": {
+        "status": "resolved",
+        "root": "manuals",
+        "relative_path": "okuma/PLC.pdf",
+        "resolved_path": "F:\\manuals\\okuma\\PLC.pdf"
+      },
+      "verification": {
+        "state": "verified",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "size_bytes": 590099
+      },
+      "policy": {
+        "sensitivity": "internal",
+        "license": "unrestricted",
+        "quarantine": false
+      },
+      "fragment": {
+        "type": "pdf_page",
+        "page": 18
+      }
+    },
+    {
+      "status": "error",
+      "input": "rpin:unknown-manual",
+      "error": {
+        "kind": "unknown_asset",
+        "code": 20,
+        "detail": "unknown asset alias 'unknown-manual'"
+      }
+    }
+  ]
+}
+```
+
+- When all entries succeed (`ok: true`), `rpin resolve` exits with `0`.
+- When any entry fails (`ok: false`), `rpin resolve` still writes the full `BatchResolveReport` JSON to stdout and exits with the first failed entry's error code.
 
 ## `rpin open --dry-run <ref>` response
 
@@ -94,6 +156,25 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
     "handler": "vscode",
     "program": "C:\\Users\\user\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
     "args": ["--reuse-window", "--goto", "F:\\plc\\machine-17\\ladder\\main.st:220:1"]
+  }
+  ```
+- **mpv video/audio viewer launch (`action: "viewer"`, `handler: "mpv"`):**
+  - Bounded interval (`#t=02:14,02:28` -> `["--start=134", "--end=148", "<path>"]`), or single timestamp (`#t=134.5` -> `["--start=134.5", "--pause", "<path>"]`):
+  ```json
+  {
+    "action": "viewer",
+    "handler": "mpv",
+    "program": "C:\\Program Files\\mpv\\mpv.exe",
+    "args": ["--start=134", "--end=148", "F:\\media\\atc-troubleshoot.mp4"]
+  }
+  ```
+- **Configured image-region viewer launch (`action: "viewer"`, `handler: "image_viewer"`, via `RPIN_IMAGE_VIEWER`):**
+  ```json
+  {
+    "action": "viewer",
+    "handler": "image_viewer",
+    "program": "C:\\Tools\\image-viewer.exe",
+    "args": ["--xywh=100,100,300,200", "F:\\media\\schematic.png"]
   }
   ```
 - **File-manager reveal (`action: "reveal_in_file_manager"`):** emitted when `policy.quarantine` is `true` or when the file type has no dedicated viewer handler and no fragment selector is present:
