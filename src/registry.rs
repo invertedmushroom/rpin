@@ -824,6 +824,63 @@ impl Registry {
         Ok(canonical)
     }
 
+    /// Interactively track a root without ever remapping an existing name.
+    ///
+    /// The existence check and mutation share one immediate transaction. The
+    /// same canonical path is idempotent and may receive additional tags.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PolicyDenied` when `name` already maps to another directory,
+    /// or `InvalidReference` when the name or tags are invalid.
+    pub(crate) fn track_root_with_tags(
+        &mut self,
+        name: &str,
+        canonical: &Path,
+        tags: &[String],
+    ) -> Result<PathBuf, RpinError> {
+        let root_name = parse_alias(name)?;
+        let normalized_tags = normalize_tags(tags)?;
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| RpinError::invalid(format!("failed to start root transaction: {e}")))?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT local_path FROM roots WHERE name = ?1",
+                params![root_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+        match existing {
+            Some(existing_path) if Path::new(&existing_path) != canonical => {
+                return Err(RpinError::policy_denied(format!(
+                    "root name '{root_name}' is already mapped to another folder; choose another name"
+                )));
+            }
+            Some(_) => {}
+            None => {
+                tx.execute(
+                    "INSERT INTO roots (name, local_path) VALUES (?1, ?2)",
+                    params![root_name, canonical_str],
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to save storage root: {e}")))?;
+            }
+        }
+        for tag in normalized_tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO root_tags (root_name, tag) VALUES (?1, ?2)",
+                params![root_name, tag],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to save root tag '{tag}': {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit tracked root: {e}")))?;
+        Ok(canonical.to_path_buf())
+    }
+
     /// List all configured storage roots in alphabetical order.
     ///
     /// # Errors

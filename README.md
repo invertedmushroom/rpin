@@ -28,7 +28,7 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 - `rpin history [--limit <1..=500>] [--asset <asset>]` — inspect recent durable capture events without monitoring the operating-system clipboard.
 - `rpin open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in `SumatraPDF`, open code/text/PLC files at `#Lx-Ly` in `VS Code`, or reveal quarantined/unhandled files in the file manager.
 - `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
-- `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer context-menu verbs (`Copy Reference`, `Copy Markdown Link`, `Copy Folder Reference`, and `Copy Folder Markdown Link`) invoking the windowless `rpin-open` binary.
+- `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer actions for copying file/folder references and for tracking a selected or current folder. `Track Folder` prompts for a logical root name and optional tags through `rpin-open`.
 - [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) — VS Code extension providing `Rootpin: Copy Reference to Selection` and `Rootpin: Copy Git-Pinned Reference to Selection`.
 - [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) — `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) with a single shortcut inside the PDF viewer.
 

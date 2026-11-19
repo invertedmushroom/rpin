@@ -38,6 +38,16 @@ const CONTEXT_MENU_VERBS: &[(&str, &str, &str)] = &[
         "Rootpin: Copy Folder Markdown Link",
         "capture \"%1\" --markdown --copy",
     ),
+    (
+        r"Directory\shell\rpin.track",
+        "Rootpin: Track Folder",
+        "track-folder \"%1\"",
+    ),
+    (
+        r"Directory\Background\shell\rpin.track",
+        "Rootpin: Track Current Folder",
+        "track-folder \"%V\"",
+    ),
 ];
 
 const OBSOLETE_CONTEXT_MENU_VERBS: &[&str] = &[r"SystemFileAssociations\.pdf\shell\rpin.copy.page"];
@@ -137,9 +147,8 @@ pub fn uninstall_protocol() -> Result<(), RpinError> {
     run_reg(&["delete", &base_key, "/f"])
 }
 
-/// Install per-user Windows Explorer context-menu actions (`Copy Reference`,
-/// `Copy Markdown Link`, `Copy Folder Reference`, and `Copy Folder Markdown Link`)
-/// pointing to the windowless `rpin-open` executable.
+/// Install per-user Windows Explorer actions for copying references and tracking
+/// a selected or current folder with the windowless `rpin-open` executable.
 ///
 /// # Errors
 ///
@@ -174,8 +183,10 @@ pub fn install_context_menu_for_binary(rpin_open: &Path) -> Result<Vec<String>, 
 
     let classes_root = target_classes_root()?;
     for (subkey, _, _) in CONTEXT_MENU_VERBS {
-        let command_key = format!(r"{classes_root}\{subkey}\command");
-        verify_command_ownership(&command_key, &canonical)?;
+        let verb_key = format!(r"{classes_root}\{subkey}");
+        if registry_key_exists(&verb_key)? {
+            verify_context_verb_ownership(&verb_key, &canonical)?;
+        }
     }
 
     cleanup_obsolete_context_menu_verbs(&classes_root, &canonical)?;
@@ -219,8 +230,7 @@ pub fn uninstall_context_menu() -> Result<(), RpinError> {
         if !registry_key_exists(&verb_key)? {
             continue;
         }
-        let command_key = format!(r"{verb_key}\command");
-        verify_command_ownership(&command_key, &rpin_open)?;
+        verify_context_verb_ownership(&verb_key, &rpin_open)?;
         run_reg(&["delete", &verb_key, "/f"])?;
     }
     Ok(())
@@ -286,6 +296,40 @@ fn verify_command_ownership(
     }
 }
 
+fn verify_context_verb_ownership(
+    verb_key: &str,
+    expected_executable: &Path,
+) -> Result<(), RpinError> {
+    let command_key = format!(r"{verb_key}\command");
+    verify_command_ownership(&command_key, expected_executable)?;
+
+    let reg = reg_exe_path();
+    let mut cmd = Command::new(&reg);
+    let output = hide_console_window(cmd.args(["query", verb_key, "/s"]))
+        .output()
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
+    if !output.status.success() {
+        return Err(RpinError::policy_denied(format!(
+            "registry verb '{verb_key}' could not be verified"
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let key_count = stdout
+        .lines()
+        .filter(|line| line.trim_start().starts_with("HKEY_"))
+        .count();
+    let value_count = stdout
+        .lines()
+        .filter(|line| line.split_whitespace().any(|part| part.starts_with("REG_")))
+        .count();
+    if key_count != 2 || value_count != 2 {
+        return Err(RpinError::policy_denied(format!(
+            "registry verb '{verb_key}' contains data not owned by Rootpin; refusing to modify or remove it"
+        )));
+    }
+    Ok(())
+}
+
 fn verify_legacy_context_command_ownership(
     command_key: &str,
     expected_executables: &[&Path],
@@ -325,14 +369,15 @@ fn query_failure_means_absent(
     if output.status.success() {
         return Ok(());
     }
+    let parent_key = command_key.strip_suffix(r"\command").unwrap_or(command_key);
     let reg = reg_exe_path();
     let mut cmd = Command::new(&reg);
-    let key_query = hide_console_window(cmd.args(["query", command_key]))
+    let key_query = hide_console_window(cmd.args(["query", parent_key]))
         .output()
         .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
     if key_query.status.success() {
         return Err(RpinError::policy_denied(format!(
-            "registry key '{command_key}' exists but its command could not be verified"
+            "registry key '{parent_key}' exists but its command could not be verified"
         )));
     }
     let detail = format!(
@@ -345,7 +390,7 @@ fn query_failure_means_absent(
         Ok(())
     } else {
         Err(RpinError::policy_denied(format!(
-            "cannot prove registry key '{command_key}' is absent; refusing to modify it"
+            "cannot prove registry key '{parent_key}' is absent; refusing to modify it"
         )))
     }
 }

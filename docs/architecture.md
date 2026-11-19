@@ -26,6 +26,8 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 @FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
 
 @FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog
+
+@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> prompt logical root name + tags -> Application::track_root -> existing name maps same canonical folder? reuse | different folder? policy_denied | absent? Registry::set_root_with_tags
 ```
 
 Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias immutability, source-asset protection) are indexed in [`invariants.md`](invariants.md).
@@ -35,12 +37,12 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
 | `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, W3C Media Fragments (`#t=[npt:]`, `#xywh=[pixel:]`) canonicalization, and error exit codes | None |
-| `src/application.rs` | Typed workflows shared by terminal, GUI, and plugin adapters. Capture persists history before performing the optional clipboard side effect | Delegates to `registry` / `audit`; owns no UI state |
+| `src/application.rs` | Typed workflows shared by terminal, GUI, and plugin adapters. Capture persists history before the optional clipboard side effect. Interactive root tracking refuses to silently remap an existing name | Delegates to `registry` / `audit`; owns no UI state |
 | `src/registry.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`), root mappings with inherited tags, asset registration (`add`, `capture`), durable capture history, read-only Markdown YAML frontmatter extraction, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, Git `@<revision>` verification, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
 | `src/audit.rs` | Structured `CaptureOutcome`, `of <path>` reverse lookup, read-only `audit`, transactional `repair [--dry-run]`, explicit `revalidate`, policy tightening with audited administrative downgrade/unquarantine, descriptive `meta` curation, and clipboard copy | Machine-local SQLite (`roots`, `assets`, `aliases`, `asset_tags`, `policy_events`) |
 | `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping, descriptive metadata sync, and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`, `asset_tags`) |
 | `src/opener.rs` | Quarantine gate, IANA `mime` detection, fail-closed EXIF-aware `#xywh=` image dimension inspection, `SumatraPDF` / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
-| `src/protocol.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
+| `src/protocol.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer capture/root-tracking context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) | None |
 | `src/main.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) | Delegates to `registry` / `audit` / `manifest` / `protocol` |
 | `src/bin/rpin-open.rs` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |

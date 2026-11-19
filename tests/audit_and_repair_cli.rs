@@ -228,6 +228,49 @@ fn capture_history_survives_a_later_clipboard_failure() {
     assert_eq!(history[0]["copy_requested"], true);
 }
 
+#[cfg(windows)]
+#[test]
+fn windowless_track_folder_registers_root_with_name_and_tags() {
+    let env = TestEnv::new();
+    let project = env.root().join("Project Docs");
+    fs::create_dir_all(&project).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .args(["track-folder", project.to_str().unwrap()])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_TRACK_ROOT_NAME", "project-docs")
+        .env("RPIN_TRACK_ROOT_TAGS", "engineering, reference")
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots.as_array().unwrap().len(), 1);
+    assert_eq!(roots[0]["root"], "project-docs");
+    assert_eq!(
+        roots[0]["tags"],
+        serde_json::json!(["engineering", "reference"])
+    );
+
+    let other = env.root().join("Other Docs");
+    fs::create_dir_all(&other).unwrap();
+    let conflict = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .args(["track-folder", other.to_str().unwrap()])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_TRACK_ROOT_NAME", "project-docs")
+        .env("RPIN_TRACK_ROOT_TAGS", "")
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(31));
+}
+
 #[test]
 fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits() {
     let env = TestEnv::new();
@@ -575,7 +618,7 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         String::from_utf8_lossy(&install_out.stderr)
     );
     let installed_keys: Value = serde_json::from_slice(&install_out.stdout).unwrap();
-    assert_eq!(installed_keys.as_array().unwrap().len(), 4);
+    assert_eq!(installed_keys.as_array().unwrap().len(), 6);
 
     // Verify the installed command points to the windowless `rpin-open.exe` and that the obsolete PDF verb is removed.
     let copy_cmd_key = format!(r"{classes_root}\*\shell\rpin.copy\command");
@@ -589,6 +632,13 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         copy_stdout.contains("rpin-open.exe"),
         "context menu must invoke windowless rpin-open.exe: {copy_stdout}"
     );
+    let track_cmd_key = format!(r"{classes_root}\Directory\shell\rpin.track\command");
+    let query_track = Command::new("reg.exe")
+        .args(["query", &track_cmd_key, "/ve"])
+        .output()
+        .unwrap();
+    assert!(query_track.status.success());
+    assert!(String::from_utf8_lossy(&query_track.stdout).contains("track-folder"));
 
     let query_obsolete = Command::new("reg.exe")
         .args([
@@ -645,6 +695,51 @@ fn obsolete_context_menu_cleanup_refuses_same_named_foreign_binary() {
         .unwrap();
     assert_eq!(output.status.code(), Some(31));
 
+    let _ = Command::new("reg.exe")
+        .args(["delete", &classes_root, "/f"])
+        .output();
+}
+
+#[cfg(windows)]
+#[test]
+fn context_menu_install_refuses_foreign_verb_without_command() {
+    let env = TestEnv::new();
+    let classes_root = format!(
+        r"HKCU\Software\Classes\rpin-ctx-commandless-{}",
+        std::process::id()
+    );
+    let verb_key = format!(r"{classes_root}\Directory\shell\rpin.track");
+    let seed = Command::new("reg.exe")
+        .args([
+            "add",
+            &verb_key,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "Foreign Track Folder",
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed.status.success());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["install-context-menu"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(31));
+
+    let query = Command::new("reg.exe")
+        .args(["query", &verb_key, "/ve"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&query.stdout).contains("Foreign Track Folder"),
+        "foreign verb must remain unchanged"
+    );
     let _ = Command::new("reg.exe")
         .args(["delete", &classes_root, "/f"])
         .output();
