@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 struct TestMachine {
@@ -479,6 +480,52 @@ fn portable_manifest_import_rejects_path_traversal_and_unhashed_file_entries() {
         stderr.contains("verified sha256"),
         "expected missing sha256 rejection, got: {stderr}"
     );
+}
+
+#[test]
+fn portable_manifest_canonicalizes_lowercase_asset_ids_and_pairs_hash_with_size() {
+    let machine = TestMachine::new();
+    let root = machine.root().join("manuals");
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("lower.pdf");
+    fs::write(&file, b"old").unwrap();
+    machine.run_text(["root", "add", "manuals", root.to_str().unwrap()]);
+    let existing = machine.run_text(["add", file.to_str().unwrap(), "--alias", "lower-id"]);
+    let uppercase = existing.strip_prefix("rpin:").unwrap().to_owned();
+    let lowercase = uppercase.to_ascii_lowercase();
+    let replacement = b"%PDF-1.7 lower id";
+    fs::write(&file, replacement).unwrap();
+    let sha = format!("{:x}", Sha256::digest(replacement));
+
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": lowercase,
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "lower.pdf",
+            "aliases": ["lower-id"],
+            "retired_aliases": [],
+            "sha256": &sha,
+            "size_bytes": replacement.len(),
+            "policy": {"sensitivity":"internal","license":"unrestricted","quarantine":false}
+        }]
+    });
+    let manifest_file = machine.root().join("lower.json");
+    fs::write(
+        &manifest_file,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let imported = machine.run_json(["import", manifest_file.to_str().unwrap()]);
+    assert_eq!(imported["entries"][0]["asset_id"], uppercase);
+    machine.run_json(["list"]);
+    machine.run_json(["audit", "--json"]);
+    let exported = machine.run_json(["export"]);
+    assert_eq!(exported["assets"][0]["asset_id"], uppercase);
+    assert_eq!(exported["assets"][0]["size_bytes"], replacement.len());
+    assert_eq!(exported["assets"][0]["sha256"], sha);
 }
 
 #[test]

@@ -576,6 +576,59 @@ fn protocol_installer_and_uninstaller_refuse_foreign_handler() {
 
 #[cfg(windows)]
 #[test]
+fn protocol_uninstall_refuses_base_key_without_owned_command() {
+    let env = TestEnv::new();
+    let key = format!(
+        r"HKCU\Software\Classes\rpin-test-unowned-{}",
+        std::process::id()
+    );
+    let seed = Command::new("reg.exe")
+        .args([
+            "add",
+            &key,
+            "/v",
+            "ForeignValue",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "keep me",
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed.status.success());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["uninstall-protocol"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_PROTOCOL_REG_KEY", &key)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(31));
+    let query = Command::new("reg.exe")
+        .args(["query", &key, "/v", "ForeignValue"])
+        .output()
+        .unwrap();
+    assert!(query.status.success());
+    let _ = Command::new("reg.exe")
+        .args(["delete", &key, "/f"])
+        .output();
+}
+
+#[test]
+fn audit_missing_database_is_read_only_and_reports_missing_file() {
+    let env = TestEnv::new();
+    let missing = env.root().join("missing-registry.sqlite3");
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["--db", missing.to_str().unwrap(), "audit", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(22));
+    assert!(!missing.exists(), "audit must not create a registry");
+}
+
+#[cfg(windows)]
+#[test]
 fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs() {
     let env = TestEnv::new();
     let pid = std::process::id();

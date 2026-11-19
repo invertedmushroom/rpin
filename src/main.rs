@@ -340,7 +340,7 @@ fn run_audit(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         [flag] if flag == "--json" => true,
         _ => return Err(CliFailure::Usage),
     };
-    let report = Registry::open(db_path)?.audit()?;
+    let report = Registry::open_readonly(db_path)?.audit()?;
     if json {
         print_json(&report)?;
     } else {

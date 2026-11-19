@@ -14,7 +14,7 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::reference::{is_asset_id, parse_alias, validate_member};
+use crate::reference::{is_asset_id, parse_alias, parse_asset, validate_member};
 use crate::registry::{
     AssetRecord, EntryKind, Policy, Registry, RpinError, canonicalize_clean, compute_file_sha256,
     current_unix_seconds, join_relative, normalize_tags, parse_tag, relative_components_within,
@@ -28,6 +28,20 @@ pub struct PortableManifest {
     pub schema_version: u32,
     pub roots: Vec<String>,
     pub assets: Vec<PortableAssetEntry>,
+}
+
+fn normalize_manifest_ids(mut manifest: PortableManifest) -> Result<PortableManifest, RpinError> {
+    for entry in &mut manifest.assets {
+        let normalized = parse_asset(&entry.asset_id).map_err(RpinError::from)?;
+        if !is_asset_id(&normalized) {
+            return Err(RpinError::invalid(format!(
+                "invalid asset_id '{}' in manifest",
+                entry.asset_id
+            )));
+        }
+        entry.asset_id = normalized;
+    }
+    Ok(manifest)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,8 +174,9 @@ pub fn parse_root_mapping(raw: &str) -> Result<(String, String), RpinError> {
 ///
 /// Returns `InvalidReference` (10) if JSON parsing fails.
 pub fn parse_manifest_json(raw: &str) -> Result<PortableManifest, RpinError> {
-    serde_json::from_str(raw)
-        .map_err(|e| RpinError::invalid(format!("invalid portable manifest JSON: {e}")))
+    let manifest: PortableManifest = serde_json::from_str(raw)
+        .map_err(|e| RpinError::invalid(format!("invalid portable manifest JSON: {e}")))?;
+    normalize_manifest_ids(manifest)
 }
 
 /// Write a serialized manifest JSON string to `out_path` using exclusive file
@@ -376,7 +391,8 @@ impl Registry {
         manifest: &PortableManifest,
         options: &ImportOptions,
     ) -> Result<ImportReport, RpinError> {
-        validate_manifest(manifest, &options.root_mappings)?;
+        let manifest = normalize_manifest_ids(manifest.clone())?;
+        validate_manifest(&manifest, &options.root_mappings)?;
 
         let mut unmapped_set = BTreeSet::new();
         for declared_root in &manifest.roots {
@@ -422,7 +438,7 @@ impl Registry {
                     unmapped_roots.join(", ")
                 )));
             }
-            self.apply_import_transaction(manifest, &options.root_mappings)?;
+            self.apply_import_transaction(&manifest, &options.root_mappings)?;
         }
 
         Ok(ImportReport {
@@ -820,7 +836,7 @@ fn merge_existing_asset_tx(
         .and_then(|value| i64::try_from(value).ok());
     tx.execute(
         "UPDATE assets
-         SET size_bytes = COALESCE(size_bytes, ?1),
+         SET size_bytes = CASE WHEN sha256 IS NULL THEN ?1 ELSE size_bytes END,
              sha256 = COALESCE(sha256, ?2),
              sensitivity = CASE
                  WHEN (CASE sensitivity
@@ -983,7 +999,7 @@ fn validate_manifest(
 }
 
 fn validate_manifest_entry(entry: &PortableAssetEntry) -> Result<(), RpinError> {
-    if !is_asset_id(&entry.asset_id) {
+    if !is_asset_id(&entry.asset_id) || parse_asset(&entry.asset_id)? != entry.asset_id {
         return Err(RpinError::invalid(format!(
             "invalid asset_id '{}' in manifest",
             entry.asset_id

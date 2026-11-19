@@ -349,6 +349,49 @@ fn quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer() {
 }
 
 #[test]
+fn folder_reference_inherits_a_stricter_standalone_member_policy() {
+    let env = TestEnv::new();
+    let root_dir = env.root().join("manuals");
+    let folder = root_dir.join("incoming");
+    fs::create_dir_all(&folder).unwrap();
+    let pdf = folder.join("vendor.pdf");
+    fs::write(&pdf, b"%PDF-1.7 vendor").unwrap();
+    env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
+    env.run_text(["add", folder.to_str().unwrap(), "--alias", "incoming"]);
+    env.run_text([
+        "add",
+        pdf.to_str().unwrap(),
+        "--alias",
+        "vendor-pdf",
+        "--quarantine",
+    ]);
+
+    let resolution = env.run_json(["resolve", "rpin:incoming/vendor.pdf#page=3"]);
+    assert_eq!(resolution["policy"]["quarantine"], true);
+    let plan = env.run_json(["open", "--dry-run", "rpin:incoming/vendor.pdf#page=3"]);
+    assert_eq!(plan["action"], "reveal_in_file_manager");
+}
+
+#[cfg(windows)]
+#[test]
+fn folder_member_normalization_requires_a_unique_on_disk_match() {
+    let env = TestEnv::new();
+    let root_dir = env.root().join("docs");
+    let folder = root_dir.join("notes");
+    fs::create_dir_all(&folder).unwrap();
+    let composed = folder.join("café.txt");
+    let decomposed = folder.join("cafe\u{301}.txt");
+    fs::write(&composed, "one").unwrap();
+    fs::write(&decomposed, "two").unwrap();
+    env.run_text(["root", "add", "docs", root_dir.to_str().unwrap()]);
+    env.run_text(["add", folder.to_str().unwrap(), "--alias", "notes"]);
+
+    env.run_text(["resolve", "rpin:notes/caf%C3%A9.txt"]);
+    env.run_text(["resolve", "rpin:notes/cafe%CC%81.txt"]);
+    env.run_err(["resolve", "rpin:notes/CAF%C3%89.txt"], 22, "missing_file");
+}
+
+#[test]
 fn aliases_are_immutable_and_idempotent_for_same_asset() {
     let env = TestEnv::new();
     let root_dir = env.root().join("manuals");
@@ -456,7 +499,7 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
         .unwrap();
     assert!(query_installed.status.success());
 
-    // Now uninstall and verify the key is gone.
+    // Uninstall removes the owned command while preserving unrelated base-key data.
     let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
         .args(["uninstall-protocol"])
         .env("RPIN_DB", &env.db_path)
@@ -466,10 +509,21 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     assert_eq!(uninstall_out.status.code(), Some(0));
 
     let query_removed = Command::new("reg.exe")
+        .args(["query", &cmd_key, "/ve"])
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&query_removed.stdout).contains("rpin-open.exe"),
+        "owned command value must be removed"
+    );
+    let query_base = Command::new("reg.exe")
         .args(["query", &test_reg_key])
         .output()
         .unwrap();
-    assert!(!query_removed.status.success());
+    assert!(query_base.status.success());
+    let _ = Command::new("reg.exe")
+        .args(["delete", &test_reg_key, "/f"])
+        .output();
 }
 
 fn synthetic_png(width: u32, height: u32) -> Vec<u8> {

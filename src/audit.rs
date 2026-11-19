@@ -194,6 +194,15 @@ pub struct RepairReport {
     pub entries: Vec<RepairEntry>,
 }
 
+struct VerifiedRepair {
+    entry_index: usize,
+    new_relative_path: String,
+    mtime_ns: Option<i64>,
+    expected_root: String,
+    expected_path: String,
+    expected_sha: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RevalidateOutcome {
     pub schema_version: u32,
@@ -331,9 +340,25 @@ impl Registry {
             ));
         }
         validate_file_fragment(&canonical_target, options.fragment.as_ref())?;
+        let capture_fingerprint = (entry_kind == EntryKind::File && !options.folder_member)
+            .then(|| compute_file_sha256(&canonical_target))
+            .transpose()?;
 
-        let (record, members, created) =
-            self.resolve_or_register_capture_target(path, &root_name, &relative_path, options)?;
+        let (record, members, created) = self.resolve_or_register_capture_target(
+            &canonical_target,
+            &root_name,
+            &relative_path,
+            options,
+        )?;
+        if let Some((expected_sha, expected_size)) = capture_fingerprint {
+            self.persist_capture_fingerprint(
+                &record.asset_id,
+                &canonical_target,
+                &expected_sha,
+                expected_size,
+            )?;
+        }
+        let record = self.load_asset(&record.asset_id)?;
 
         let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
             parse_alias(explicit_alias)?
@@ -791,6 +816,20 @@ impl Registry {
             )));
         }
 
+        let verified_repairs = self.verify_repair_candidates(&entries)?;
+        self.apply_verified_repairs(&mut entries, verified_repairs)?;
+
+        Ok(RepairReport {
+            schema_version: 1,
+            dry_run,
+            entries,
+        })
+    }
+
+    fn verify_repair_candidates(
+        &self,
+        entries: &[RepairEntry],
+    ) -> Result<Vec<VerifiedRepair>, RpinError> {
         let mut verified_repairs = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             if entry.outcome != RepairOutcome::UniqueCandidateFound {
@@ -810,6 +849,14 @@ impl Registry {
                 ));
             }
             let record = self.load_asset(&entry.asset_id)?;
+            if record.root_name != entry.root
+                || record.relative_path != entry.previous_relative_path
+            {
+                return Err(RpinError::invalid(format!(
+                    "asset '{}' changed concurrently during repair",
+                    entry.asset_id
+                )));
+            }
             let Some(expected_sha) = record.sha256 else {
                 return Err(RpinError::invalid(
                     "repair candidate no longer has a recorded SHA-256",
@@ -828,33 +875,60 @@ impl Registry {
                 ))
             })?;
             let mtime_ns = extract_mtime_ns(&metadata);
-            verified_repairs.push((index, new_rel.clone(), mtime_ns));
+            verified_repairs.push(VerifiedRepair {
+                entry_index: index,
+                new_relative_path: new_rel.clone(),
+                mtime_ns,
+                expected_root: record.root_name,
+                expected_path: record.relative_path,
+                expected_sha,
+            });
         }
+        Ok(verified_repairs)
+    }
 
+    fn apply_verified_repairs(
+        &mut self,
+        entries: &mut [RepairEntry],
+        verified_repairs: Vec<VerifiedRepair>,
+    ) -> Result<(), RpinError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start repair transaction: {e}")))?;
-        for (index, new_rel, mtime_ns) in &verified_repairs {
-            let entry = &entries[*index];
-            tx.execute(
-                "UPDATE assets SET relative_path = ?1, mtime_ns = ?2 WHERE asset_id = ?3",
-                params![new_rel, mtime_ns, entry.asset_id],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to update repaired path: {e}")))?;
+        for repair in &verified_repairs {
+            let entry = &entries[repair.entry_index];
+            let changed = tx
+                .execute(
+                    "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
+                 WHERE asset_id = ?3
+                   AND root_name = ?4
+                   AND relative_path = ?5
+                   AND sha256 = ?6",
+                    params![
+                        repair.new_relative_path,
+                        repair.mtime_ns,
+                        entry.asset_id,
+                        repair.expected_root,
+                        repair.expected_path,
+                        repair.expected_sha
+                    ],
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to update repaired path: {e}")))?;
+            if changed != 1 {
+                return Err(RpinError::invalid(format!(
+                    "asset '{}' changed concurrently during repair",
+                    entry.asset_id
+                )));
+            }
         }
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit repair transaction: {e}")))?;
-        for (index, new_rel, _) in verified_repairs {
-            entries[index].repaired_relative_path = Some(new_rel);
-            entries[index].outcome = RepairOutcome::Repaired;
+        for repair in verified_repairs {
+            entries[repair.entry_index].repaired_relative_path = Some(repair.new_relative_path);
+            entries[repair.entry_index].outcome = RepairOutcome::Repaired;
         }
-
-        Ok(RepairReport {
-            schema_version: 1,
-            dry_run,
-            entries,
-        })
+        Ok(())
     }
 
     fn repair_single_asset(

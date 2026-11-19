@@ -218,6 +218,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
+- Standalone file capture computes the SHA-256 baseline before registration and verifies that the file still matches before reporting success. This differs from `rpin add`, which retains lazy hashing.
 - Every successful capture appends one `capture_history` event before the optional clipboard write. The event stores the logical root, relative path, source adapter, output form, and reference but does not monitor or snapshot the operating-system clipboard.
 - A later clipboard failure can make the command fail while the successful capture event remains durable.
 
@@ -448,7 +449,7 @@ Exports a metadata-only `PortableManifest` containing logical root names, immuta
 
 ## `rpin import [--dry-run] [--map-root <from>=<to>] <file>` response (`schema_version: 1`)
 
-Validates and previews (`--dry-run`) or transactionally imports a `PortableManifest` into the local registry, supporting logical root remapping (`--map-root <from>=<to>`), on-disk presence and SHA-256 checks, monotonic policy merging, and deterministic conflict reporting. Policy and metadata writes use the authoritative values inside the transaction; an import cannot overwrite a concurrent tightening:
+Validates and previews (`--dry-run`) or transactionally imports a `PortableManifest` into the local registry, supporting logical root remapping (`--map-root <from>=<to>`), canonicalization of valid lowercase Crockford asset IDs, on-disk presence and SHA-256 checks, monotonic policy merging, and deterministic conflict reporting. When an unhashed existing file adopts an incoming verified hash, the incoming hash and size are stored together. Policy and metadata writes use the authoritative values inside the transaction; an import cannot overwrite a concurrent tightening:
 
 ```json
 {

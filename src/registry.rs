@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -475,6 +475,83 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Open an existing registry without creating or migrating it.
+    ///
+    /// This mode is intended for read-only diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MissingFile` when the registry does not exist, or
+    /// `InvalidReference` when SQLite cannot open it read-only.
+    pub fn open_readonly(db_path: &Path) -> Result<Self, RpinError> {
+        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
+            |e| {
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen) {
+                    RpinError::missing_file(format!(
+                        "registry database does not exist at '{}'",
+                        db_path.display()
+                    ))
+                } else {
+                    RpinError::invalid(format!("failed to open registry read-only: {e}"))
+                }
+            },
+        )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")
+            .map_err(|e| RpinError::invalid(format!("failed to configure read-only audit: {e}")))?;
+        Ok(Self { conn })
+    }
+    /// Persist a standalone capture fingerprint, rejecting changed content
+    /// when the asset has already been fingerprinted.
+    pub(crate) fn persist_capture_fingerprint(
+        &mut self,
+        asset_id: &str,
+        canonical_file: &Path,
+        expected_sha256: &str,
+        expected_size_bytes: u64,
+    ) -> Result<(), RpinError> {
+        let record = self.load_asset(asset_id)?;
+        let (sha256, size_bytes) = compute_file_sha256(canonical_file)?;
+        if sha256 != expected_sha256 || size_bytes != expected_size_bytes {
+            return Err(RpinError::missing_file(
+                "captured file changed while its reference was being created",
+            ));
+        }
+        if let Some(expected) = record.sha256
+            && expected != sha256
+        {
+            return Err(RpinError::missing_file(
+                "captured file content no longer matches recorded SHA-256",
+            ));
+        }
+        let size_db = i64::try_from(size_bytes)
+            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+        let metadata = fs::metadata(canonical_file).map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to inspect captured file '{}': {e}",
+                canonical_file.display()
+            ))
+        })?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
+                 WHERE asset_id = ?4 AND sha256 IS NULL",
+                params![sha256, size_db, extract_mtime_ns(&metadata), asset_id],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
+        if changed == 0 {
+            let current = self.load_asset(asset_id)?;
+            if current.sha256.as_deref() != Some(expected_sha256)
+                || current.size_bytes != Some(expected_size_bytes)
+            {
+                return Err(RpinError::missing_file(
+                    "captured file fingerprint changed concurrently before publication",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Open or initialize the machine-local SQLite registry at `db_path`.
     ///
     /// # Errors
@@ -1316,7 +1393,7 @@ impl Registry {
                 &canonical_root,
                 &asset_base,
             ),
-            EntryKind::Directory => Self::resolve_directory_asset(
+            EntryKind::Directory => self.resolve_directory_asset(
                 reference,
                 record,
                 aliases,
@@ -1425,14 +1502,24 @@ impl Registry {
             } else {
                 let size_db = i64::try_from(size)
                     .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-                self.conn
+                let changed = self
+                    .conn
                     .execute(
-                        "UPDATE assets SET sha256 = ?1, size_bytes = ?2 WHERE asset_id = ?3",
+                        "UPDATE assets SET sha256 = ?1, size_bytes = ?2
+                         WHERE asset_id = ?3 AND sha256 IS NULL",
                         params![sha, size_db, record.asset_id],
                     )
                     .map_err(|e| {
                         RpinError::invalid(format!("failed to store lazy SHA-256: {e}"))
                     })?;
+                if changed == 0 {
+                    let current = self.load_asset(&record.asset_id)?;
+                    if current.sha256.as_deref() != Some(&sha) || current.size_bytes != Some(size) {
+                        return Err(RpinError::missing_file(
+                            "file fingerprint changed concurrently during resolution",
+                        ));
+                    }
+                }
             }
             (sha, size, None)
         };
@@ -1478,7 +1565,9 @@ impl Registry {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_directory_asset(
+        &self,
         reference: &Reference,
         record: AssetRecord,
         aliases: Vec<String>,
@@ -1523,6 +1612,24 @@ impl Registry {
             &current_path,
             target_meta.is_file(),
         )?;
+        let policy = if entry_kind == EntryKind::File {
+            let resolved_relative = relative_components_within(&current_path, canonical_root)
+                .map(|parts| parts.join("/"));
+            if let Some(exact_asset) = resolved_relative
+                .as_deref()
+                .map(|relative| self.find_asset_by_location(&record.root_name, relative))
+                .transpose()?
+                .flatten()
+            {
+                record
+                    .policy
+                    .merge_restrictive(self.load_asset(&exact_asset)?.policy)
+            } else {
+                record.policy
+            }
+        } else {
+            record.policy
+        };
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -1549,7 +1656,7 @@ impl Registry {
                 resolved_path,
             },
             verification,
-            policy: record.policy,
+            policy,
             title: record.title,
             notes: record.notes,
             tags: record.tags,
@@ -2298,8 +2405,8 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, RpinError>
         RpinError::missing_file(format!("cannot read directory '{}'", dir.display()))
     })?;
 
-    let mut exact_match: Option<String> = None;
-    let mut folded_matches: Vec<String> = Vec::new();
+    let mut raw_exact_matches = Vec::new();
+    let mut folded_matches = Vec::new();
 
     for entry_res in entries {
         let entry =
@@ -2308,16 +2415,19 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, RpinError>
             continue;
         };
         let name_nfc: String = name_str.nfc().collect();
+        if name_str == requested {
+            raw_exact_matches.push(name_str.clone());
+        }
         if name_nfc == requested_nfc {
-            exact_match = Some(name_str);
-            break;
+            folded_matches.push(name_str.clone());
+            continue;
         }
         if cfg!(windows) && name_nfc.to_lowercase() == requested_lower {
             folded_matches.push(name_str);
         }
     }
 
-    if let Some(exact) = exact_match {
+    if let Some(exact) = raw_exact_matches.into_iter().next() {
         return Ok(exact);
     }
     match folded_matches.as_slice() {
@@ -2326,7 +2436,7 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, RpinError>
             "member '{requested}' not found"
         ))),
         _ => Err(RpinError::missing_file(format!(
-            "ambiguous case-insensitive member match for '{requested}'"
+            "ambiguous member match for '{requested}'"
         ))),
     }
 }

@@ -294,6 +294,19 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
 }
 
 #[test]
+fn standalone_capture_persists_content_fingerprint_before_reporting_success() {
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("same-size.txt");
+    fs::write(&file, b"first").unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    env.run_text(["capture", file.to_str().unwrap(), "--alias", "same-size"]);
+    fs::write(&file, b"other").unwrap();
+    env.run_err(["resolve", "rpin:same-size"], 22, "missing_file");
+}
+
+#[test]
 fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds() {
     let env = TestEnv::new();
     let plc_root = env.root().join("plc");

@@ -2,7 +2,7 @@
 name = "rpin"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Rootpin (rpin): stable references to files and fragments of files, resolvable from any application."
 publish = false
 

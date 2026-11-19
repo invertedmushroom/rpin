@@ -143,8 +143,9 @@ pub fn uninstall_protocol() -> Result<(), RpinError> {
         return Ok(());
     }
 
-    verify_command_ownership(&format!(r"{base_key}\shell\open\command"), &rpin_open)?;
-    run_reg(&["delete", &base_key, "/f"])
+    let command_key = format!(r"{base_key}\shell\open\command");
+    verify_command_ownership_required(&command_key, &rpin_open)?;
+    run_reg(&["delete", &command_key, "/ve", "/f"])
 }
 
 /// Install per-user Windows Explorer actions for copying references and tracking
@@ -292,6 +293,33 @@ fn verify_command_ownership(
     } else {
         Err(RpinError::policy_denied(format!(
             "registry key '{command_key}' is registered to another application; refusing to overwrite or remove it"
+        )))
+    }
+}
+
+fn verify_command_ownership_required(
+    command_key: &str,
+    expected_executable: &Path,
+) -> Result<(), RpinError> {
+    let reg = reg_exe_path();
+    let mut cmd = Command::new(&reg);
+    let output = hide_console_window(cmd.args(["query", command_key, "/ve"]))
+        .output()
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
+    if !output.status.success() {
+        return Err(RpinError::policy_denied(format!(
+            "registry key '{command_key}' has no positively verified Rootpin command"
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let owned = registry_command_value(&stdout)
+        .and_then(command_executable)
+        .is_some_and(|actual| executable_paths_equal(Path::new(actual), expected_executable));
+    if owned {
+        Ok(())
+    } else {
+        Err(RpinError::policy_denied(format!(
+            "registry key '{command_key}' is registered to another application; refusing to remove it"
         )))
     }
 }
