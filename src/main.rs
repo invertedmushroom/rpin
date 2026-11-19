@@ -4,17 +4,18 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use rpin::application::{Application, CaptureSource};
 use rpin::audit::{MetaUpdate, PolicyUpdate, format_audit_text};
 use rpin::manifest::{ImportOptions, parse_manifest_json, parse_root_mapping, write_manifest_file};
 use rpin::registry::{
-    BatchResolveEntry, License, ListFilter, Registry, RpinError, Sensitivity, parse_tag_list,
-    validate_notes, validate_title,
+    BatchResolveEntry, HistoryFilter, License, ListFilter, Registry, RpinError, Sensitivity,
+    parse_tag_list, validate_notes, validate_title,
 };
 use rpin::{
-    capture_with_db, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
+    capture_with_db_source, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,9 +75,11 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             print_json(&Registry::open(&db_path)?.list_roots()?)?;
         }
         [cmd, rest @ ..] if cmd == "list" => run_list(&db_path, rest)?,
+        [cmd, rest @ ..] if cmd == "history" => run_history(&db_path, rest)?,
         [cmd, path] if cmd == "of" => {
             print_json(&Registry::open(&db_path)?.reverse_lookup(Path::new(path))?)?;
         }
+
         [cmd, rest @ ..] if cmd == "audit" => run_audit(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "repair" => run_repair(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "revalidate" => run_revalidate(&db_path, rest)?,
@@ -116,6 +119,36 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd] if cmd == "uninstall-context-menu" => protocol::uninstall_context_menu()?,
         _ => return Err(CliFailure::Usage),
     }
+    Ok(())
+}
+
+fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut filter = HistoryFilter {
+        limit: 50,
+        asset: None,
+    };
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--limit" => {
+                let Some(value) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter.limit = value.parse().map_err(|_| CliFailure::Usage)?;
+                index += 2;
+            }
+            "--asset" => {
+                let Some(value) = rest.get(index + 1) else {
+                    return Err(CliFailure::Usage);
+                };
+                filter.asset = Some(value.clone());
+                index += 2;
+            }
+            "--json" => index += 1,
+            _ => return Err(CliFailure::Usage),
+        }
+    }
+    print_json(&Application::new(db_path).history(&filter)?)?;
     Ok(())
 }
 
@@ -258,7 +291,8 @@ fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 }
 
 fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), RpinError> {
-    let (outcome, out_flags) = capture_with_db(db_path, target_path, rest)?;
+    let source = CaptureSource::from_env(CaptureSource::Cli);
+    let (outcome, out_flags) = capture_with_db_source(db_path, target_path, rest, source)?;
     if out_flags.json {
         print_json(&outcome)?;
     } else if out_flags.markdown {

@@ -50,7 +50,8 @@ async function captureActiveSelection(pinGit) {
     args.push("--pin-git");
   }
 
-  execFile(rpinExe, args, { windowsHide: true }, async (error, stdout, stderr) => {
+  const env = { ...process.env, RPIN_CAPTURE_SOURCE: "vscode" };
+  execFile(rpinExe, args, { windowsHide: true, env }, async (error, stdout, stderr) => {
     if (error) {
       const detail = (stderr || error.message || "").trim();
       vscode.window.showErrorMessage(`Rootpin capture failed: ${detail}`);

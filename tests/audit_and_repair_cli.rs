@@ -166,6 +166,20 @@ fn capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end(
     let clip_contents_3 = fs::read_to_string(&env.clipboard_file).unwrap();
     assert_eq!(clip_contents_3, "[spindle.pdf](rpin:spindle-svc#page=142)");
 
+    let history = env.run_json(["history", "--asset", "spindle-svc"]);
+    let events = history.as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[0]["canonical_reference"],
+        "rpin:spindle-svc#page=142"
+    );
+    assert_eq!(events[0]["source"], "windowless");
+    assert_eq!(events[0]["copied_form"], "markdown");
+    assert_eq!(events[1]["source"], "cli");
+    assert_eq!(events[1]["copied_form"], "uri");
+    assert_eq!(events[2]["asset_created"], true);
+    assert_eq!(events[2]["source"], "cli");
+
     // When `rpin-open capture` fails (e.g. file outside any registered root), it exits with 21
     // and appends the error to `rpin-open.log`.
     let outside_file = env.root().join("unmapped.pdf");
@@ -181,6 +195,37 @@ fn capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end(
     let log_path = env.db_path.parent().unwrap().join("rpin-open.log");
     let log_text = fs::read_to_string(&log_path).unwrap();
     assert!(log_text.contains("unmapped_root:"), "log: {log_text}");
+}
+
+#[test]
+fn capture_history_survives_a_later_clipboard_failure() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let pdf = manuals_dir.join("history.pdf");
+    fs::write(&pdf, b"%PDF-1.7 history").unwrap();
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+
+    let unusable_clipboard = env.root().join("clipboard-directory");
+    fs::create_dir_all(&unusable_clipboard).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args([
+            "capture",
+            pdf.to_str().unwrap(),
+            "--alias",
+            "history",
+            "--copy",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &unusable_clipboard)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(30));
+
+    let history = env.run_json(["history", "--asset", "history"]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["canonical_reference"], "rpin:history");
+    assert_eq!(history[0]["copy_requested"], true);
 }
 
 #[test]

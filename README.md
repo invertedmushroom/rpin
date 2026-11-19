@@ -25,6 +25,7 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 
 ### Capture & Opening
 - `rpin capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy]` — idempotently register or reuse a standalone file asset (or address an enclosing folder asset with `--folder-member`), emit a canonical reference, Markdown link, or structured JSON, and optionally copy to the clipboard.
+- `rpin history [--limit <1..=500>] [--asset <asset>]` — inspect recent durable capture events without monitoring the operating-system clipboard.
 - `rpin open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in `SumatraPDF`, open code/text/PLC files at `#Lx-Ly` in `VS Code`, or reveal quarantined/unhandled files in the file manager.
 - `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
 - `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer context-menu verbs (`Copy Reference`, `Copy Markdown Link`, `Copy Folder Reference`, and `Copy Folder Markdown Link`) invoking the windowless `rpin-open` binary.

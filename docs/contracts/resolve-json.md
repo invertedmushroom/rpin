@@ -1,7 +1,7 @@
-# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `of`, `audit --json`, `repair`, `revalidate`, `export`, `import`, `root list`, `list`)
+# Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `history`, `of`, `audit --json`, `repair`, `revalidate`, `export`, `import`, `root list`, `list`)
 
 - **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, `src/manifest.rs`, and `src/opener.rs`.
-- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
+- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin history [--limit <n>] [--asset <asset>]`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
 ## `rpin resolve [--json] <ref>` response (`schema_version: 1`)
@@ -218,6 +218,40 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
+- Every successful capture appends one `capture_history` event before the optional clipboard write. The event stores the logical root, relative path, source adapter, output form, and reference but does not monitor or snapshot the operating-system clipboard.
+- A later clipboard failure can make the command fail while the successful capture event remains durable.
+
+## `rpin history [--limit <1..=500>] [--asset <asset>] [--json]` response (`schema_version: 1` entries)
+
+Returns an array ordered newest first:
+
+```json
+[
+  {
+    "schema_version": 1,
+    "event_id": 3,
+    "created_at": 1795110000,
+    "asset_id": "0123456789ABCDEFGHJKMNPQRS",
+    "canonical_reference": "rpin:okuma-svc#page=142",
+    "markdown_link": "[osp-p300.pdf](rpin:okuma-svc#page=142)",
+    "root": "manuals",
+    "relative_path": "okuma/osp-p300.pdf",
+    "fragment": {
+      "type": "pdf_page",
+      "page": 142
+    },
+    "source": "vscode",
+    "copy_requested": true,
+    "copied_form": "markdown",
+    "asset_created": false
+  }
+]
+```
+
+- `--limit` defaults to `50`.
+- `--asset` accepts an asset alias or immutable asset ID.
+- `copied_form` is `"uri"` or `"markdown"` only when copying was requested. It records intent, not proof that the operating-system clipboard still contains the value.
+- `source` identifies the adapter (`cli`, `windowless`, `vscode`, `sumatrapdf`, `explorer`, `tui`, or `desktop`).
 
 ## `rpin of <path>` reverse-lookup response (`schema_version: 1`)
 

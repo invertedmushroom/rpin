@@ -9,7 +9,9 @@
 //! - [`opener`]: safe viewer planning and process launch.
 //! - [`protocol`]: per-user Windows `rpin:` protocol and Explorer context-menu
 //!   installation.
+//! - [`application`]: typed workflows shared by CLI and interactive adapters.
 
+pub mod application;
 pub mod audit;
 pub mod manifest;
 pub mod opener;
@@ -20,7 +22,8 @@ pub mod registry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use audit::{CaptureOutcome, copy_to_clipboard};
+use application::{Application, CaptureSource};
+use audit::CaptureOutcome;
 use opener::{LaunchPlan, execute_launch, plan_launch};
 use reference::Fragment;
 use registry::{
@@ -89,18 +92,23 @@ pub fn capture_with_db(
     target_path: &Path,
     flags: &[String],
 ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
+    capture_with_db_source(db_path, target_path, flags, CaptureSource::Cli)
+}
+
+/// Execute `capture` with an explicit adapter source label.
+///
+/// # Errors
+///
+/// Returns a typed [`RpinError`] if option parsing, capture, history
+/// persistence, or clipboard writing fails.
+pub fn capture_with_db_source(
+    db_path: &Path,
+    target_path: &Path,
+    flags: &[String],
+    source: CaptureSource,
+) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
     let (options, out_flags) = parse_capture_options(flags)?;
-    let mut registry = Registry::open(db_path)?;
-    let outcome = registry.capture_outcome(target_path, &options)?;
-    let copy_text = if out_flags.markdown {
-        &outcome.markdown_link
-    } else {
-        &outcome.canonical_reference
-    };
-    if out_flags.copy {
-        copy_to_clipboard(copy_text)?;
-    }
-    Ok((outcome, out_flags))
+    Application::new(db_path).capture(target_path, &options, out_flags, source)
 }
 
 fn next_flag_value<'a>(

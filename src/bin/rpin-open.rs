@@ -13,9 +13,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
+use rpin::application::CaptureSource;
 use rpin::reference::ErrorKind;
 use rpin::registry::{Registry, RpinError};
-use rpin::{capture_with_db, extract_db_flag, hide_console_window, open_with_db};
+use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,7 +37,12 @@ fn run_windowless(raw_args: &[String]) -> Result<(), RpinError> {
     let (db_path, args) = extract_db_flag(raw_args)?;
     match args {
         [cmd, path, rest @ ..] if cmd == "capture" => {
-            capture_with_db(&db_path, Path::new(path), rest)?;
+            capture_with_db_source(
+                &db_path,
+                Path::new(path),
+                rest,
+                CaptureSource::from_env(CaptureSource::Windowless),
+            )?;
             Ok(())
         }
         [cmd, raw_reference] if cmd == "open" => {
