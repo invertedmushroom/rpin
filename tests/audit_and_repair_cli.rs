@@ -681,12 +681,15 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         .unwrap();
     assert!(seed_obsolete.status.success());
 
-    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["install-context-menu"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
-        .output()
-        .unwrap();
+    let run_menu = |operation| {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .arg(operation)
+            .env("RPIN_DB", &env.db_path)
+            .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+            .output()
+            .unwrap()
+    };
+    let install_out = run_menu("install-context-menu");
     assert_eq!(
         install_out.status.code(),
         Some(0),
@@ -695,6 +698,8 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
     );
     let installed_keys: Value = serde_json::from_slice(&install_out.stdout).unwrap();
     assert_eq!(installed_keys.as_array().unwrap().len(), 6);
+
+    assert!(run_menu("install-context-menu").status.success());
 
     // Verify the installed command points to the windowless `rpin-open.exe` and that the obsolete PDF verb is removed.
     let copy_cmd_key = format!(r"{classes_root}\*\shell\rpin.copy\command");
@@ -725,13 +730,34 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         .unwrap();
     assert!(!query_obsolete.status.success());
 
-    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["uninstall-context-menu"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
-        .output()
+    // A customized final verb must also protect earlier verbs in the same uninstall.
+    let key_path = classes_root.strip_prefix(r"HKCU\").unwrap();
+    let classes = winreg::HKCU.open_subkey(key_path).unwrap();
+    let last = classes
+        .open_subkey_with_flags(
+            r"Directory\Background\shell\rpin.track",
+            winreg::enums::KEY_READ | winreg::enums::KEY_WRITE,
+        )
         .unwrap();
-    assert_eq!(uninstall_out.status.code(), Some(0));
+    let label: String = last.get_value("").unwrap();
+    last.set_value("", &"Custom label").unwrap();
+    let blocked = run_menu("uninstall-context-menu");
+    assert_eq!(blocked.status.code(), Some(31));
+    assert!(classes.open_subkey(r"*\shell\rpin.copy\command").is_ok());
+    assert_eq!(last.get_value::<String, _>("").unwrap(), "Custom label");
+    last.set_value("", &label).unwrap();
+    drop(last);
+
+    assert!(run_menu("uninstall-context-menu").status.success());
+    for key in installed_keys.as_array().unwrap() {
+        let subkey = key.as_str().unwrap().strip_prefix(r"HKCU\").unwrap();
+        assert_eq!(
+            winreg::HKCU.open_subkey(subkey).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+    assert!(run_menu("uninstall-context-menu").status.success());
+    drop(classes);
 
     let _ = Command::new("reg.exe")
         .args(["delete", &classes_root, "/f"])

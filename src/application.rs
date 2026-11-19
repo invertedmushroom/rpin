@@ -1,13 +1,16 @@
 //! Typed application workflows shared by the CLI, GUI, and future interactive
 //! adapters.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 use crate::CaptureOutputFlags;
-use crate::audit::{CaptureOutcome, copy_to_clipboard};
-use crate::registry::{
-    CaptureOptions, HistoryFilter, Registry, RpinError, StoredCapture, canonicalize_clean,
-};
+use crate::capture::{CaptureOptions, CaptureOutcome};
+use crate::registry::{HistoryFilter, Registry, RpinError, StoredCapture, canonicalize_clean};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,8 +87,7 @@ impl Application {
         source: CaptureSource,
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
         let registry = Registry::open(&self.db_path)?;
-        let outcome =
-            registry.capture_with_history(target_path, options, Some((source, out_flags)))?;
+        let outcome = registry.capture(target_path, options, source, out_flags)?;
 
         if out_flags.copy {
             let copy_text = if out_flags.markdown {
@@ -129,4 +131,63 @@ impl Application {
         })?;
         registry.track_root_with_tags(name, &canonical, tags)
     }
+}
+
+/// Copy `text` to the system clipboard (or write to `RPIN_CLIPBOARD_FILE` when
+/// set in the environment for isolated testing).
+///
+/// # Errors
+///
+/// Returns `HandlerUnavailable` (30) if the clipboard utility or target file
+/// cannot be written.
+pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
+    if let Some(test_file) = std::env::var_os("RPIN_CLIPBOARD_FILE")
+        && !test_file.is_empty()
+    {
+        let path = PathBuf::from(test_file);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                RpinError::handler_unavailable(format!("failed to create clipboard test dir: {e}"))
+            })?;
+        }
+        fs::write(&path, text).map_err(|e| {
+            RpinError::handler_unavailable(format!("failed to write RPIN_CLIPBOARD_FILE: {e}"))
+        })?;
+        return Ok(());
+    }
+
+    if cfg!(windows) {
+        let system_root = std::env::var_os("SystemRoot")
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let clip_exe = PathBuf::from(system_root).join("System32").join("clip.exe");
+        let mut cmd = Command::new(clip_exe);
+        crate::hide_console_window(
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        let mut child = cmd.spawn().map_err(|e| {
+            RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes()).map_err(|e| {
+                RpinError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
+            })?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| RpinError::handler_unavailable(format!("clip.exe wait failed: {e}")))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err(RpinError::handler_unavailable(
+            "clip.exe exited with non-zero status",
+        ));
+    }
+
+    Err(RpinError::handler_unavailable(
+        "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
+    ))
 }

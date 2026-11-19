@@ -3,7 +3,8 @@
 //! Modules:
 //! - [`reference`]: dependency-free syntax parsing and canonical formatting.
 //! - [`registry`]: machine-local SQLite asset registry and reference resolver.
-//! - [`audit`]: capture outcomes, reverse lookup (`of`), read-only `audit`,
+//! - [`capture`]: transactional capture and history.
+//! - [`audit`]: reverse lookup (`of`), read-only `audit`,
 //!   relocation `repair`, and explicit `revalidate`.
 //! - [`manifest`]: versioned, metadata-only portable manifest export and import.
 //! - [`opener`]: safe viewer planning and process launch.
@@ -13,6 +14,7 @@
 
 pub mod application;
 pub mod audit;
+pub mod capture;
 pub mod manifest;
 pub mod opener;
 pub mod protocol;
@@ -23,12 +25,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use application::{Application, CaptureSource};
-use audit::CaptureOutcome;
+use capture::{CaptureOptions, CaptureOutcome, CaptureRevision};
 use opener::{LaunchPlan, execute_launch, plan_launch};
 use reference::Fragment;
-use registry::{
-    AddOptions, CaptureOptions, CaptureRevision, License, Registry, RpinError, Sensitivity,
-};
+use registry::{AddOptions, License, Registry, RpinError, Sensitivity};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CaptureOutputFlags {

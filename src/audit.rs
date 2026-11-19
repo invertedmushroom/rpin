@@ -1,49 +1,21 @@
-//! Capture outcomes, reverse lookup (`of`), read-only registry auditing
+//! Reverse lookup (`of`), read-only registry auditing
 //! (`audit`), guided relocation candidate inspection (`repair`), and explicit
 //! in-place content revalidation (`revalidate`).
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
-use crate::reference::{Fragment, Reference, parse_alias};
+use crate::reference::Reference;
 use crate::registry::{
-    AssetRecord, CaptureOptions, CaptureRevision, EntryKind, License, Policy, Registry, RpinError,
-    Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
-    normalize_tags, relative_components_within, resolve_git_head, scan_directory_for_hash,
-    validate_file_fragment, validate_notes, validate_title, verify_git_revision,
+    AssetRecord, EntryKind, License, Policy, Registry, RpinError, Sensitivity, canonicalize_clean,
+    compute_file_sha256, extract_mtime_ns, join_relative, normalize_tags,
+    relative_components_within, scan_directory_for_hash, validate_notes, validate_title,
 };
-use crate::{CaptureOutputFlags, application::CaptureSource};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CaptureOutcome {
-    pub schema_version: u32,
-    pub canonical_reference: String,
-    pub markdown_link: String,
-    pub asset_id: String,
-    pub entry_kind: EntryKind,
-    pub root: String,
-    pub relative_path: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub members: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
-    pub fragment: Option<Fragment>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub captured_at: Option<u64>,
-    pub created: bool,
-}
+pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -284,222 +256,7 @@ pub struct MetaOutcome {
     pub captured_at: Option<u64>,
 }
 
-struct CaptureContent {
-    entry_kind: EntryKind,
-    revision: Option<String>,
-    fingerprint: Option<(String, u64)>,
-}
-
-impl CaptureContent {
-    fn verify(root: &Path, path: &Path, options: &CaptureOptions) -> Result<Self, RpinError> {
-        let metadata = fs::metadata(path).map_err(|e| {
-            RpinError::missing_file(format!(
-                "cannot inspect capture path '{}': {e}",
-                path.display()
-            ))
-        })?;
-        let entry_kind = if metadata.is_file() {
-            EntryKind::File
-        } else if metadata.is_dir() {
-            EntryKind::Directory
-        } else {
-            return Err(RpinError::invalid(
-                "capture path must be a regular file or directory",
-            ));
-        };
-        if options.fragment.is_some() && entry_kind != EntryKind::File {
-            return Err(RpinError::invalid(
-                "fragment selector requires a regular file target",
-            ));
-        }
-        validate_file_fragment(path, options.fragment.as_ref())?;
-        if let Some(revision) = &options.revision {
-            if entry_kind != EntryKind::File {
-                return Err(RpinError::invalid(
-                    "git revision pinning requires a regular file target",
-                ));
-            }
-            let revision = match revision {
-                CaptureRevision::Head => resolve_git_head(root, path)?,
-                CaptureRevision::Commit(rev) => rev.clone(),
-            };
-            let (commit, sha, size) = verify_git_revision(root, path, &revision, true)?;
-            return Ok(Self {
-                entry_kind,
-                revision: Some(commit),
-                fingerprint: Some((sha, size)),
-            });
-        }
-        let fingerprint = (entry_kind == EntryKind::File && !options.folder_member)
-            .then(|| compute_file_sha256(path))
-            .transpose()?;
-        Ok(Self {
-            entry_kind,
-            revision: None,
-            fingerprint,
-        })
-    }
-}
-
 impl Registry {
-    /// Capture a structured [`CaptureOutcome`] for `path`, validating any
-    /// requested Git revision or fragment selector before writing to the
-    /// registry.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed [`RpinError`] if `path` is missing, outside configured
-    /// roots, fails Git revision verification, or has an out-of-bounds line
-    /// range.
-    pub fn capture_outcome(
-        &mut self,
-        path: &Path,
-        options: &CaptureOptions,
-    ) -> Result<CaptureOutcome, RpinError> {
-        self.capture_with_history(path, options, None)
-    }
-
-    pub(crate) fn capture_with_history(
-        &self,
-        path: &Path,
-        options: &CaptureOptions,
-        history: Option<(CaptureSource, CaptureOutputFlags)>,
-    ) -> Result<CaptureOutcome, RpinError> {
-        let canonical_target = canonicalize_clean(path).map_err(|e| {
-            RpinError::missing_file(format!("failed to canonicalize capture path: {e}"))
-        })?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
-        let canonical_root = self.resolve_root_dir(&root_name)?;
-
-        let CaptureContent {
-            entry_kind,
-            revision,
-            fingerprint,
-        } = CaptureContent::verify(&canonical_root, &canonical_target, options)?;
-        let tx = self.registration_transaction()?;
-        if self.map_path_to_root(&canonical_target)? != (root_name.clone(), relative_path.clone())
-            || self.resolve_root_dir(&root_name)? != canonical_root
-        {
-            return Err(RpinError::invalid("storage root changed during capture"));
-        }
-        let (record, members, created) = self.resolve_or_register_capture_target(
-            &tx,
-            &canonical_target,
-            &root_name,
-            &relative_path,
-            options,
-        )?;
-        if !options.folder_member && record.entry_kind != entry_kind {
-            return Err(RpinError::missing_file(
-                "capture target differs from the registered entry kind",
-            ));
-        }
-        if !options.folder_member
-            && let Some((expected_sha, expected_size)) = fingerprint
-        {
-            Self::persist_capture_fingerprint(
-                &tx,
-                &record,
-                &canonical_target,
-                &expected_sha,
-                expected_size,
-                revision.is_some(),
-            )?;
-        }
-
-        let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
-            parse_alias(explicit_alias)?
-        } else {
-            let (active_aliases, _) = self.list_aliases_split(&record.asset_id)?;
-            active_aliases
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| record.asset_id.clone())
-        };
-
-        let reference = Reference {
-            asset: asset_ident,
-            revision: revision.clone(),
-            members: members.clone(),
-            fragment: options.fragment.clone(),
-        };
-        let canonical_reference = reference.to_string();
-        crate::reference::parse(&canonical_reference)?;
-        let label = if members.is_empty()
-            && let Some(ref title) = record.title
-        {
-            title.as_str()
-        } else {
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&reference.asset)
-        };
-        let markdown_link = format!("[{label}]({canonical_reference})");
-
-        let outcome = CaptureOutcome {
-            schema_version: 1,
-            canonical_reference,
-            markdown_link,
-            asset_id: record.asset_id,
-            entry_kind,
-            root: root_name,
-            relative_path,
-            members,
-            revision,
-            fragment: options.fragment.clone(),
-            title: record.title,
-            notes: record.notes,
-            tags: record.tags,
-            captured_at: record.captured_at,
-            created,
-        };
-        if let Some((source, flags)) = history {
-            Self::record_capture_history(&tx, &outcome, source, flags)?;
-        }
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
-        Ok(outcome)
-    }
-
-    fn resolve_or_register_capture_target(
-        &self,
-        tx: &Transaction<'_>,
-        path: &Path,
-        root_name: &str,
-        relative_path: &str,
-        options: &CaptureOptions,
-    ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
-        if options.folder_member {
-            if options.add.alias.is_some()
-                || options.add.has_explicit_policy()
-                || options.add.title.is_some()
-                || options.add.notes.is_some()
-                || !options.add.tags.is_empty()
-            {
-                return Err(RpinError::invalid(
-                    "--folder-member cannot be combined with --alias, policy, or metadata flags",
-                ));
-            }
-            if let Some((dir_id, member_parts)) =
-                self.find_enclosing_directory_asset(root_name, relative_path)?
-            {
-                Ok((self.load_asset(&dir_id)?, member_parts, false))
-            } else {
-                Err(RpinError::invalid(
-                    "--folder-member requires an enclosing registered directory asset",
-                ))
-            }
-        } else {
-            let (record, created) = self.register_asset_tx(tx, path, &options.add)?;
-            if record.root_name != root_name || record.relative_path != relative_path {
-                return Err(RpinError::missing_file(
-                    "capture target changed location during registration",
-                ));
-            }
-            Ok((record, Vec::new(), created))
-        }
-    }
-
     /// Perform a read-only reverse lookup for `path` (`rpin of <path>`),
     /// returning the registered asset (or enclosing folder asset + member path)
     /// and its live verification state without modifying the registry.
@@ -1563,63 +1320,4 @@ pub fn format_audit_text(report: &AuditReport) -> String {
         );
     }
     out
-}
-
-/// Copy `text` to the system clipboard (or write to `RPIN_CLIPBOARD_FILE` when
-/// set in the environment for isolated testing).
-///
-/// # Errors
-///
-/// Returns `HandlerUnavailable` (30) if the clipboard utility or target file
-/// cannot be written.
-pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
-    if let Some(test_file) = std::env::var_os("RPIN_CLIPBOARD_FILE")
-        && !test_file.is_empty()
-    {
-        let path = PathBuf::from(test_file);
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| {
-                RpinError::handler_unavailable(format!("failed to create clipboard test dir: {e}"))
-            })?;
-        }
-        fs::write(&path, text).map_err(|e| {
-            RpinError::handler_unavailable(format!("failed to write RPIN_CLIPBOARD_FILE: {e}"))
-        })?;
-        return Ok(());
-    }
-
-    if cfg!(windows) {
-        let system_root = std::env::var_os("SystemRoot")
-            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-        let clip_exe = PathBuf::from(system_root).join("System32").join("clip.exe");
-        let mut cmd = Command::new(clip_exe);
-        crate::hide_console_window(
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        );
-        let mut child = cmd.spawn().map_err(|e| {
-            RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
-        })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes()).map_err(|e| {
-                RpinError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
-            })?;
-        }
-        let status = child
-            .wait()
-            .map_err(|e| RpinError::handler_unavailable(format!("clip.exe wait failed: {e}")))?;
-        if status.success() {
-            return Ok(());
-        }
-        return Err(RpinError::handler_unavailable(
-            "clip.exe exited with non-zero status",
-        ));
-    }
-
-    Err(RpinError::handler_unavailable(
-        "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
-    ))
 }

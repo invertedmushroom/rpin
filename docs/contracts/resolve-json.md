@@ -220,7 +220,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 - Standalone file capture rechecks the SHA-256 before committing. An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
-- CLI and adapter captures commit registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
+- Every capture through `Application::capture` commits registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
 - A later clipboard failure can make the command fail while the successful capture event remains durable.
 
 ## `rpin history [--limit <1..=500>] [--asset <asset>] [--json]` response (`schema_version: 1` entries)

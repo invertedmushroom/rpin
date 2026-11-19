@@ -6,14 +6,14 @@ use winreg::{
     types::{FromRegValue, ToRegValue},
 };
 
-use super::{RpinError, command_executable, executable_paths_equal};
+use super::RpinError;
 
 const COMMAND: &str = r"shell\open\command";
 const REINSTALL_OWNER_PREFIX: &str = "Rootpin.ReinstallCommand.";
 const VALUES: [(&str, &str); 2] = [("", "URL:rpin Protocol"), ("URL Protocol", "")];
 
 fn registry_error(err: impl std::fmt::Display) -> RpinError {
-    RpinError::handler_unavailable(format!("protocol registry operation failed: {err}"))
+    RpinError::handler_unavailable(format!("Windows registry operation failed: {err}"))
 }
 
 fn optional<T>(result: io::Result<T>) -> Result<Option<T>, RpinError> {
@@ -29,20 +29,35 @@ fn user_subkey(key: &str) -> Result<&str, RpinError> {
         .ok_or_else(|| RpinError::invalid("expected a per-user registry key"))
 }
 
-fn verify_command(value: &RegValue<'_>, expected: &Path) -> Result<(), RpinError> {
+fn verify_command(
+    value: &RegValue<'_>,
+    executables: &[&Path],
+    args: Option<&str>,
+) -> Result<(), RpinError> {
+    let text = String::from_reg_value(value).ok();
     if value.vtype == REG_SZ
-        && String::from_reg_value(value)
-            .ok()
-            .as_deref()
-            .and_then(command_executable)
-            .is_some_and(|path| executable_paths_equal(Path::new(path), expected))
+        && let Some(command) = text.as_deref()
     {
-        Ok(())
-    } else {
-        Err(RpinError::policy_denied(
-            "protocol command is registered to another application",
-        ))
+        let command = command.trim();
+        let parts = if let Some(quoted) = command.strip_prefix('"') {
+            quoted.split_once('"')
+        } else {
+            Some(command.split_at(command.find(char::is_whitespace).unwrap_or(command.len())))
+        };
+        if let Some((path, tail)) = parts
+            && executables
+                .iter()
+                .any(|exe| path.eq_ignore_ascii_case(&exe.to_string_lossy()))
+            && args.is_none_or(|expected| {
+                tail.starts_with(char::is_whitespace) && tail.trim() == expected
+            })
+        {
+            return Ok(());
+        }
     }
+    Err(RpinError::policy_denied(
+        "registry command is not owned by Rootpin",
+    ))
 }
 
 pub(super) fn install(key: &str, expected: &Path, command: &str) -> Result<(), RpinError> {
@@ -66,7 +81,7 @@ pub(super) fn install(key: &str, expected: &Path, command: &str) -> Result<(), R
         ));
     }
     if let Some(value) = optional(handler.get_raw_value(""))? {
-        verify_command(&value, expected)?;
+        verify_command(&value, &[expected], None)?;
     } else if let Some(verb) = existing_verb {
         let retained = if disposition == REG_OPENED_EXISTING_KEY {
             &handler
@@ -103,7 +118,7 @@ pub(super) fn uninstall(key: &str, expected: &Path) -> Result<(), RpinError> {
             .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
     let value = optional(handler.get_raw_value(""))?
         .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
-    verify_command(&value, expected)?;
+    verify_command(&value, &[expected], None)?;
     handler.delete_value("").map_err(registry_error)?;
     drop(handler);
     for (name, text) in VALUES {
@@ -145,7 +160,7 @@ fn reclaim_command(key: &RegKey, expected: &Path) -> Result<(), RpinError> {
         if name
             .strip_prefix(REINSTALL_OWNER_PREFIX)
             .is_some_and(|slot| slot.parse::<u64>().is_ok())
-            && verify_command(&command, expected).is_ok()
+            && verify_command(&command, &[expected], None).is_ok()
         {
             return key.delete_value(name).map_err(registry_error);
         }
@@ -167,4 +182,129 @@ fn delete_empty(parent: &RegKey, path: &str, tx: &Transaction) -> Result<bool, R
         .delete_subkey_transacted(path, tx)
         .map_err(registry_error)?;
     Ok(true)
+}
+
+const CONTEXT_MENU_VERBS: &[(&str, &str, &str)] = &[
+    (
+        r"*\shell\rpin.copy",
+        "Rootpin: Copy Reference",
+        "capture \"%1\" --copy",
+    ),
+    (
+        r"*\shell\rpin.copy.md",
+        "Rootpin: Copy Markdown Link",
+        "capture \"%1\" --markdown --copy",
+    ),
+    (
+        r"Directory\shell\rpin.copy",
+        "Rootpin: Copy Folder Reference",
+        "capture \"%1\" --copy",
+    ),
+    (
+        r"Directory\shell\rpin.copy.md",
+        "Rootpin: Copy Folder Markdown Link",
+        "capture \"%1\" --markdown --copy",
+    ),
+    (
+        r"Directory\shell\rpin.track",
+        "Rootpin: Track Folder",
+        "track-folder \"%1\"",
+    ),
+    (
+        r"Directory\Background\shell\rpin.track",
+        "Rootpin: Track Current Folder",
+        "track-folder \"%V\"",
+    ),
+];
+
+const OBSOLETE_PAGE: (&str, &str, &str) = (
+    r"SystemFileAssociations\.pdf\shell\rpin.copy.page",
+    "Rootpin: Copy PDF Page Reference...",
+    "capture \"%1\" --prompt-page --markdown --copy",
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuAction {
+    Install,
+    Remove,
+}
+
+pub(super) fn update_menu(
+    classes_root: &str,
+    expected: &Path,
+    action: MenuAction,
+) -> Result<Vec<String>, RpinError> {
+    let tx = Transaction::new().map_err(registry_error)?;
+    let mut installed = Vec::new();
+    for &(subkey, label, args) in CONTEXT_MENU_VERBS.iter().chain([&OBSOLETE_PAGE]) {
+        let key = format!(r"{classes_root}\{subkey}");
+        let path = user_subkey(&key)?;
+        let legacy = subkey == OBSOLETE_PAGE.0;
+        let install = action == MenuAction::Install && !legacy;
+        let (verb, disposition) = if install {
+            HKCU.create_subkey_transacted(path, &tx)
+                .map_err(registry_error)?
+        } else {
+            let Some(verb) = optional(HKCU.open_subkey_transacted(path, &tx))? else {
+                continue;
+            };
+            (verb, REG_OPENED_EXISTING_KEY)
+        };
+        if disposition == REG_OPENED_EXISTING_KEY {
+            let current_exe;
+            let owners: &[&Path] = if legacy {
+                current_exe = std::env::current_exe()
+                    .and_then(|p| crate::registry::canonicalize_clean(&p))
+                    .map_err(registry_error)?;
+                &[expected, &current_exe]
+            } else {
+                &[expected]
+            };
+            verify_menu_verb(&verb, &tx, owners, label, args, legacy)?;
+        }
+        if install {
+            verb.set_value("", &label).map_err(registry_error)?;
+            let (command, _) = verb
+                .create_subkey_transacted("command", &tx)
+                .map_err(registry_error)?;
+            command
+                .set_value("", &format!("\"{}\" {args}", expected.display()))
+                .map_err(registry_error)?;
+            installed.push(key);
+        } else {
+            drop(verb);
+            HKCU.delete_subkey_transacted(format!(r"{path}\command"), &tx)
+                .map_err(registry_error)?;
+            HKCU.delete_subkey_transacted(path, &tx)
+                .map_err(registry_error)?;
+        }
+    }
+    tx.commit().map_err(registry_error)?;
+    Ok(installed)
+}
+
+fn verify_menu_verb(
+    verb: &RegKey,
+    tx: &Transaction,
+    owners: &[&Path],
+    label: &str,
+    args: &str,
+    allow_missing_label: bool,
+) -> Result<(), RpinError> {
+    let foreign = || RpinError::policy_denied("Explorer verb contains data not owned by Rootpin");
+    let info = verb.query_info().map_err(registry_error)?;
+    let owned_label = match optional(verb.get_raw_value(""))? {
+        Some(stored) => info.values == 1 && stored == label.to_reg_value(),
+        None => info.values == 0 && allow_missing_label,
+    };
+    if info.sub_keys != 1 || !owned_label {
+        return Err(foreign());
+    }
+    let command = optional(verb.open_subkey_transacted("command", tx))?.ok_or_else(foreign)?;
+    let info = command.query_info().map_err(registry_error)?;
+    if info.sub_keys != 0 || info.values != 1 {
+        return Err(foreign());
+    }
+    let value = optional(command.get_raw_value(""))?.ok_or_else(foreign)?;
+    verify_command(&value, owners, Some(args))
 }

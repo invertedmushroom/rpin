@@ -19,12 +19,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::audit::CaptureOutcome;
+pub use crate::capture::{CaptureOptions, CaptureRevision};
 use crate::reference::{
     ErrorKind, Fragment, ParseError, Reference, generate_asset_id, is_asset_id, parse_alias,
     parse_asset_ident, validate_member,
 };
-use crate::{CaptureOutputFlags, application::CaptureSource};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpinError {
@@ -253,20 +252,6 @@ pub struct ListFilter {
     pub root: Option<String>,
     pub tags: Vec<String>,
     pub query: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CaptureRevision {
-    Head,
-    Commit(String),
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CaptureOptions {
-    pub add: AddOptions,
-    pub revision: Option<CaptureRevision>,
-    pub fragment: Option<Fragment>,
-    pub folder_member: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -502,52 +487,6 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to configure read-only audit: {e}")))?;
         Ok(Self { conn })
     }
-    /// Recheck captured bytes, then establish an absent unpinned baseline.
-    /// A pinned reference carries its own verified Git fingerprint.
-    pub(crate) fn persist_capture_fingerprint(
-        tx: &Transaction<'_>,
-        record: &AssetRecord,
-        canonical_file: &Path,
-        expected_sha256: &str,
-        expected_size_bytes: u64,
-        pinned: bool,
-    ) -> Result<(), RpinError> {
-        let (sha256, size_bytes) = compute_file_sha256(canonical_file)?;
-        if sha256 != expected_sha256 || size_bytes != expected_size_bytes {
-            return Err(RpinError::missing_file(
-                "captured file changed while its reference was being created",
-            ));
-        }
-        if let Some(expected) = &record.sha256 {
-            if !pinned && expected != &sha256 {
-                return Err(RpinError::missing_file(
-                    "captured file content no longer matches recorded SHA-256",
-                ));
-            }
-            return Ok(());
-        }
-        let size_db = i64::try_from(size_bytes)
-            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-        let metadata = fs::metadata(canonical_file).map_err(|e| {
-            RpinError::missing_file(format!(
-                "failed to inspect captured file '{}': {e}",
-                canonical_file.display()
-            ))
-        })?;
-        tx.execute(
-            "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
-                 WHERE asset_id = ?4 AND sha256 IS NULL",
-            params![
-                sha256,
-                size_db,
-                extract_mtime_ns(&metadata),
-                record.asset_id
-            ],
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
-        Ok(())
-    }
-
     /// Open or initialize the machine-local SQLite registry at `db_path`.
     ///
     /// # Errors
@@ -639,59 +578,7 @@ impl Registry {
              ON capture_history(asset_id, event_id DESC);",
         )
         .map_err(|e| RpinError::invalid(format!("failed to initialize registry schema: {e}")))?;
-        ensure_metadata_columns(&conn)?;
         Ok(Self { conn })
-    }
-
-    /// Append one successful capture to machine-local durable history.
-    ///
-    /// This method does not monitor or modify the operating-system clipboard.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the event cannot be serialized or inserted.
-    pub(crate) fn record_capture_history(
-        tx: &Transaction<'_>,
-        outcome: &CaptureOutcome,
-        source: CaptureSource,
-        output: CaptureOutputFlags,
-    ) -> Result<(), RpinError> {
-        let members_json = serde_json::to_string(&outcome.members)
-            .map_err(|e| RpinError::invalid(format!("failed to serialize capture members: {e}")))?;
-        let fragment_json = outcome
-            .fragment
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| {
-                RpinError::invalid(format!("failed to serialize capture fragment: {e}"))
-            })?;
-        let copied_form = output
-            .copy
-            .then_some(if output.markdown { "markdown" } else { "uri" });
-        tx.execute(
-            "INSERT INTO capture_history (
-                     created_at, asset_id, canonical_reference, markdown_link,
-                     root_name, relative_path, members_json, fragment_json, source,
-                     copy_requested, copied_form, asset_created
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                current_unix_seconds(),
-                outcome.asset_id,
-                outcome.canonical_reference,
-                outcome.markdown_link,
-                outcome.root,
-                outcome.relative_path,
-                members_json,
-                fragment_json,
-                source.as_str(),
-                i32::from(output.copy),
-                copied_form,
-                i32::from(outcome.created),
-            ],
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to record capture history: {e}")))?;
-        Ok(())
     }
 
     /// List durable capture history, newest first.
@@ -1169,24 +1056,6 @@ impl Registry {
         };
 
         Ok((self.load_asset(&asset_id)?, created))
-    }
-
-    /// Capture a canonical `Reference` for `path`, reusing an enclosing folder
-    /// asset or existing file asset when present, or registering `path` as a
-    /// new asset.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed [`RpinError`] if `path` is missing, outside configured
-    /// roots, fails Git revision verification, or has an out-of-bounds line
-    /// range.
-    pub fn capture_reference(
-        &mut self,
-        path: &Path,
-        options: &CaptureOptions,
-    ) -> Result<Reference, RpinError> {
-        let outcome = self.capture_outcome(path, options)?;
-        crate::reference::parse(&outcome.canonical_reference).map_err(RpinError::from)
     }
 
     /// Issue a human-readable alias for an existing asset.
@@ -2014,28 +1883,6 @@ impl Registry {
 
         Ok(matches)
     }
-}
-
-fn ensure_metadata_columns(conn: &Connection) -> Result<(), RpinError> {
-    let mut stmt = conn
-        .prepare("PRAGMA table_info(assets)")
-        .map_err(|e| RpinError::invalid(format!("failed to inspect assets table: {e}")))?;
-    let cols: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| RpinError::invalid(format!("failed to read assets columns: {e}")))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| RpinError::invalid(format!("column row error: {e}")))?;
-    for (col, ty) in [
-        ("title", "TEXT"),
-        ("notes", "TEXT"),
-        ("captured_at", "INTEGER"),
-    ] {
-        if !cols.iter().any(|existing| existing == col) {
-            conn.execute_batch(&format!("ALTER TABLE assets ADD COLUMN {col} {ty};"))
-                .map_err(|e| RpinError::invalid(format!("failed to add column '{col}': {e}")))?;
-        }
-    }
-    Ok(())
 }
 
 /// Validate and trim a single-line asset display title.
