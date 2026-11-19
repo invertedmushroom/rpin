@@ -100,6 +100,29 @@ impl TestEnv {
 }
 
 #[test]
+fn failed_capture_history_insert_rolls_back_registration() {
+    let env = TestEnv::new();
+    let file = env.root().join("manual.txt");
+    fs::write(&file, b"manual").unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let db = rusqlite::Connection::open(&env.db_path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_history BEFORE INSERT ON capture_history BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;").unwrap();
+    let args = [
+        "capture",
+        file.to_str().unwrap(),
+        "--alias",
+        "manual",
+        "--copy",
+        "--json",
+    ];
+    env.run_err(args, 10, "invalid_reference");
+    assert_eq!(env.run_json(["list"]), serde_json::json!([]));
+    assert!(!env.clipboard_file.exists());
+    db.execute_batch("DROP TRIGGER fail_history").unwrap();
+    assert_eq!(env.run_json(args)["created"], true);
+}
+
+#[test]
 fn capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end() {
     let env = TestEnv::new();
     let manuals_dir = env.root().join("manuals");

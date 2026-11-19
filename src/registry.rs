@@ -12,7 +12,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -500,28 +502,29 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to configure read-only audit: {e}")))?;
         Ok(Self { conn })
     }
-    /// Persist a standalone capture fingerprint, rejecting changed content
-    /// when the asset has already been fingerprinted.
+    /// Recheck captured bytes, then establish an absent unpinned baseline.
+    /// A pinned reference carries its own verified Git fingerprint.
     pub(crate) fn persist_capture_fingerprint(
-        &mut self,
-        asset_id: &str,
+        tx: &Transaction<'_>,
+        record: &AssetRecord,
         canonical_file: &Path,
         expected_sha256: &str,
         expected_size_bytes: u64,
+        pinned: bool,
     ) -> Result<(), RpinError> {
-        let record = self.load_asset(asset_id)?;
         let (sha256, size_bytes) = compute_file_sha256(canonical_file)?;
         if sha256 != expected_sha256 || size_bytes != expected_size_bytes {
             return Err(RpinError::missing_file(
                 "captured file changed while its reference was being created",
             ));
         }
-        if let Some(expected) = record.sha256
-            && expected != sha256
-        {
-            return Err(RpinError::missing_file(
-                "captured file content no longer matches recorded SHA-256",
-            ));
+        if let Some(expected) = &record.sha256 {
+            if !pinned && expected != &sha256 {
+                return Err(RpinError::missing_file(
+                    "captured file content no longer matches recorded SHA-256",
+                ));
+            }
+            return Ok(());
         }
         let size_db = i64::try_from(size_bytes)
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
@@ -531,24 +534,17 @@ impl Registry {
                 canonical_file.display()
             ))
         })?;
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
+        tx.execute(
+            "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
                  WHERE asset_id = ?4 AND sha256 IS NULL",
-                params![sha256, size_db, extract_mtime_ns(&metadata), asset_id],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
-        if changed == 0 {
-            let current = self.load_asset(asset_id)?;
-            if current.sha256.as_deref() != Some(expected_sha256)
-                || current.size_bytes != Some(expected_size_bytes)
-            {
-                return Err(RpinError::missing_file(
-                    "captured file fingerprint changed concurrently before publication",
-                ));
-            }
-        }
+            params![
+                sha256,
+                size_db,
+                extract_mtime_ns(&metadata),
+                record.asset_id
+            ],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
         Ok(())
     }
 
@@ -655,7 +651,7 @@ impl Registry {
     ///
     /// Returns an error if the event cannot be serialized or inserted.
     pub(crate) fn record_capture_history(
-        &mut self,
+        tx: &Transaction<'_>,
         outcome: &CaptureOutcome,
         source: CaptureSource,
         output: CaptureOutputFlags,
@@ -673,29 +669,28 @@ impl Registry {
         let copied_form = output
             .copy
             .then_some(if output.markdown { "markdown" } else { "uri" });
-        self.conn
-            .execute(
-                "INSERT INTO capture_history (
+        tx.execute(
+            "INSERT INTO capture_history (
                      created_at, asset_id, canonical_reference, markdown_link,
                      root_name, relative_path, members_json, fragment_json, source,
                      copy_requested, copied_form, asset_created
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    current_unix_seconds(),
-                    outcome.asset_id,
-                    outcome.canonical_reference,
-                    outcome.markdown_link,
-                    outcome.root,
-                    outcome.relative_path,
-                    members_json,
-                    fragment_json,
-                    source.as_str(),
-                    i32::from(output.copy),
-                    copied_form,
-                    i32::from(outcome.created),
-                ],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to record capture history: {e}")))?;
+            params![
+                current_unix_seconds(),
+                outcome.asset_id,
+                outcome.canonical_reference,
+                outcome.markdown_link,
+                outcome.root,
+                outcome.relative_path,
+                members_json,
+                fragment_json,
+                source.as_str(),
+                i32::from(output.copy),
+                copied_form,
+                i32::from(outcome.created),
+            ],
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to record capture history: {e}")))?;
         Ok(())
     }
 
@@ -1088,6 +1083,24 @@ impl Registry {
         path: &Path,
         options: &AddOptions,
     ) -> Result<AssetRecord, RpinError> {
+        let tx = self.registration_transaction()?;
+        let (record, _) = self.register_asset_tx(&tx, path, options)?;
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit asset: {e}")))?;
+        Ok(record)
+    }
+
+    pub(crate) fn registration_transaction(&self) -> Result<Transaction<'_>, RpinError> {
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| RpinError::invalid(format!("failed to start registration: {e}")))
+    }
+
+    pub(crate) fn register_asset_tx(
+        &self,
+        tx: &Transaction<'_>,
+        path: &Path,
+        options: &AddOptions,
+    ) -> Result<(AssetRecord, bool), RpinError> {
         let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
         let validated_title = options.title.as_deref().map(validate_title).transpose()?;
         let validated_notes = options.notes.as_deref().map(validate_notes).transpose()?;
@@ -1127,14 +1140,10 @@ impl Registry {
             .map(|id| self.load_asset(&id))
             .transpose()?;
 
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| RpinError::invalid(format!("failed to start transaction: {e}")))?;
-
+        let created = existing_record.is_none();
         let asset_id = if let Some(existing) = existing_record {
             apply_existing_asset_updates_tx(
-                &tx,
+                tx,
                 &existing,
                 validated_alias.as_deref(),
                 options,
@@ -1145,7 +1154,7 @@ impl Registry {
             existing.asset_id
         } else {
             insert_new_asset_tx(
-                &tx,
+                tx,
                 entry_kind,
                 &root_name,
                 &relative_path,
@@ -1159,10 +1168,7 @@ impl Registry {
             )?
         };
 
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit asset: {e}")))?;
-
-        self.load_asset(&asset_id)
+        Ok((self.load_asset(&asset_id)?, created))
     }
 
     /// Capture a canonical `Reference` for `path`, reusing an enclosing folder
@@ -1383,7 +1389,7 @@ impl Registry {
         let canonical_root = self.resolve_root_dir(&record.root_name)?;
         let asset_base = join_relative(&canonical_root, &record.relative_path);
 
-        match record.entry_kind {
+        let mut resolution = match record.entry_kind {
             EntryKind::File => self.resolve_file_asset(
                 reference,
                 record,
@@ -1393,7 +1399,7 @@ impl Registry {
                 &canonical_root,
                 &asset_base,
             ),
-            EntryKind::Directory => self.resolve_directory_asset(
+            EntryKind::Directory => Self::resolve_directory_asset(
                 reference,
                 record,
                 aliases,
@@ -1402,7 +1408,81 @@ impl Registry {
                 &canonical_root,
                 &asset_base,
             ),
+        }?;
+        if resolution.entry_kind == EntryKind::File {
+            resolution.policy = self.effective_file_policy(&resolution)?;
         }
+        Ok(resolution)
+    }
+
+    fn effective_file_policy(&self, resolution: &Resolution) -> Result<Policy, RpinError> {
+        let target = Path::new(&resolution.location.resolved_path);
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| RpinError::invalid(format!("failed to read file policies: {e}")))?;
+        let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
+        let mut stmt = tx
+            .prepare(
+                "SELECT relative_path, sensitivity, license, quarantine FROM assets
+             WHERE root_name = ?1 AND entry_kind = 'file'
+               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
+                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
+                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
+            )
+            .map_err(|e| {
+                RpinError::invalid(format!("failed to prepare file policy lookup: {e}"))
+            })?;
+        for (root_path, name, relative) in self.matching_root_locations(target)? {
+            let rows = stmt
+                .query_map(
+                    params![
+                        name,
+                        policy.quarantine,
+                        policy.license.as_str(),
+                        policy.sensitivity.as_str()
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, bool>(3)?,
+                        ))
+                    },
+                )
+                .map_err(|e| RpinError::invalid(format!("failed to query file policies: {e}")))?;
+            for row in rows {
+                let (stored, sensitivity, license, quarantine) = row
+                    .map_err(|e| RpinError::invalid(format!("failed to read file policy: {e}")))?;
+                if stored != relative {
+                    // Imports retain portable spelling, including case differences and symlinks.
+                    match canonicalize_clean(&join_relative(&root_path, &stored)) {
+                        Ok(path) if path == target => {}
+                        Ok(_) => continue,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(e) => {
+                            return Err(RpinError::policy_denied(format!(
+                                "unable to verify file policy at '{name}/{stored}': {e}"
+                            )));
+                        }
+                    }
+                }
+                policy = policy.merge_restrictive(Policy {
+                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
+                    license: License::parse_str(&license)?,
+                    quarantine,
+                });
+            }
+        }
+        Ok(policy)
     }
 
     /// Resolve a batch of raw `rpin:` reference strings in a single call,
@@ -1565,9 +1645,7 @@ impl Registry {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_directory_asset(
-        &self,
         reference: &Reference,
         record: AssetRecord,
         aliases: Vec<String>,
@@ -1612,24 +1690,6 @@ impl Registry {
             &current_path,
             target_meta.is_file(),
         )?;
-        let policy = if entry_kind == EntryKind::File {
-            let resolved_relative = relative_components_within(&current_path, canonical_root)
-                .map(|parts| parts.join("/"));
-            if let Some(exact_asset) = resolved_relative
-                .as_deref()
-                .map(|relative| self.find_asset_by_location(&record.root_name, relative))
-                .transpose()?
-                .flatten()
-            {
-                record
-                    .policy
-                    .merge_restrictive(self.load_asset(&exact_asset)?.policy)
-            } else {
-                record.policy
-            }
-        } else {
-            record.policy
-        };
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -1656,7 +1716,7 @@ impl Registry {
                 resolved_path,
             },
             verification,
-            policy,
+            policy: record.policy,
             title: record.title,
             notes: record.notes,
             tags: record.tags,
@@ -1907,6 +1967,30 @@ impl Registry {
         &self,
         canonical_target: &Path,
     ) -> Result<(String, String), RpinError> {
+        let matches = self.matching_root_locations(canonical_target)?;
+        // Roots are ordered by name. Keep the first name on equal depth.
+        let (_, name, relative) = matches
+            .into_iter()
+            .rev()
+            .max_by_key(|(root, _, _)| root.components().count())
+            .ok_or_else(|| {
+                RpinError::unmapped_root(format!(
+                    "path '{}' is not inside any registered storage root",
+                    canonical_target.display()
+                ))
+            })?;
+        if relative.is_empty() {
+            return Err(RpinError::invalid(
+                "cannot register a storage root directory itself as an asset",
+            ));
+        }
+        Ok((name, relative))
+    }
+
+    fn matching_root_locations(
+        &self,
+        canonical_target: &Path,
+    ) -> Result<Vec<(PathBuf, String, String)>, RpinError> {
         let mut stmt = self
             .conn
             .prepare("SELECT name, local_path FROM roots ORDER BY name")
@@ -1917,35 +2001,18 @@ impl Registry {
             })
             .map_err(|e| RpinError::invalid(format!("failed to read roots: {e}")))?;
 
-        let mut best_match: Option<(usize, String, String)> = None;
+        let mut matches = Vec::new();
         for row in rows {
             let (name, local_path) =
                 row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
             let root_path = PathBuf::from(&local_path);
             let canonical_root = canonicalize_clean(&root_path).unwrap_or(root_path);
-            let root_depth = canonical_root.components().count();
             if let Some(rel_parts) = relative_components_within(canonical_target, &canonical_root) {
-                if rel_parts.is_empty() {
-                    return Err(RpinError::invalid(
-                        "cannot register a storage root directory itself as an asset",
-                    ));
-                }
-                let rel_joined = rel_parts.join("/");
-                if best_match
-                    .as_ref()
-                    .is_none_or(|(best_depth, _, _)| root_depth > *best_depth)
-                {
-                    best_match = Some((root_depth, name, rel_joined));
-                }
+                matches.push((canonical_root, name, rel_parts.join("/")));
             }
         }
 
-        best_match.map(|(_, name, rel)| (name, rel)).ok_or_else(|| {
-            RpinError::unmapped_root(format!(
-                "path '{}' is not inside any registered storage root",
-                canonical_target.display()
-            ))
-        })
+        Ok(matches)
     }
 }
 

@@ -83,9 +83,9 @@ impl Application {
         out_flags: CaptureOutputFlags,
         source: CaptureSource,
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
-        let mut registry = Registry::open(&self.db_path)?;
-        let outcome = registry.capture_outcome(target_path, options)?;
-        registry.record_capture_history(&outcome, source, out_flags)?;
+        let registry = Registry::open(&self.db_path)?;
+        let outcome =
+            registry.capture_with_history(target_path, options, Some((source, out_flags)))?;
 
         if out_flags.copy {
             let copy_text = if out_flags.markdown {

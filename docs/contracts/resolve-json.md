@@ -61,7 +61,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
 - `verification`:
   - `state`:
     - `"verified"` when a standalone file asset is verified against its recorded SHA-256 fingerprint or when a file (including a folder member) is verified against a pinned `@<revision>` Git commit blob.
-    - `"folder_member"` when an unpinned file member is resolved inside a registered directory asset (`rpin:<folder>/member...`); its current `sha256` and `size_bytes` are computed on disk, but the member does not have its own individual recorded asset fingerprint in `assets`.
+    - `"folder_member"` when an unpinned folder reference addresses a file. Its digest and size describe the current bytes. A separate registration for the file contributes policy to this reference.
     - `"directory"` when the resolved target is a directory.
   - `sha256`: 64-character lowercase hex SHA-256 digest (`null` when `entry_kind` is `"directory"`).
   - `size_bytes`: file size in bytes (`null` when `entry_kind` is `"directory"`).
@@ -70,6 +70,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `sensitivity`: `"public"`, `"internal"`, or `"confidential"`.
   - `license`: `"unrestricted"` or `"restricted"`.
   - `quarantine`: boolean (`true` forces file-manager reveal only).
+  - For a file, the resolver merges the addressed asset's policy with the most restrictive values from standalone registrations for that canonical path under all containing roots.
 - `fragment`: `null` when no fragment is present, or a tagged object:
   - `{"type": "pdf_page", "page": 142}`
   - `{"type": "lines", "start": 220, "end": 246}`
@@ -218,8 +219,8 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
-- Standalone file capture computes the SHA-256 baseline before registration and verifies that the file still matches before reporting success. This differs from `rpin add`, which retains lazy hashing.
-- Every successful capture appends one `capture_history` event before the optional clipboard write. The event stores the logical root, relative path, source adapter, output form, and reference but does not monitor or snapshot the operating-system clipboard.
+- Standalone file capture rechecks the SHA-256 before committing. An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
+- CLI and adapter captures commit registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
 - A later clipboard failure can make the command fail while the successful capture event remains durable.
 
 ## `rpin history [--limit <1..=500>] [--asset <asset>] [--json]` response (`schema_version: 1` entries)

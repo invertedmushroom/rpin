@@ -304,6 +304,28 @@ fn standalone_capture_persists_content_fingerprint_before_reporting_success() {
     env.run_text(["capture", file.to_str().unwrap(), "--alias", "same-size"]);
     fs::write(&file, b"other").unwrap();
     env.run_err(["resolve", "rpin:same-size"], 22, "missing_file");
+    env.run_err(
+        [
+            "capture",
+            file.to_str().unwrap(),
+            "--alias",
+            "unused",
+            "--title",
+            "Rejected",
+        ],
+        22,
+        "missing_file",
+    );
+    let assets = env.run_json(["list"]);
+    assert_eq!(assets[0]["aliases"], serde_json::json!(["same-size"]));
+    assert!(assets[0]["title"].is_null());
+    assert_eq!(
+        env.run_json(["history", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -410,15 +432,18 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     run_git(&repo_dir, &["add", "."]);
     run_git(&repo_dir, &["commit", "-m", "Update spindle logic"]);
     let commit2_full = run_git(&repo_dir, &["rev-parse", "HEAD"]);
-    let commit2_short = &commit2_full[..7];
-
-    let resolved_v2 = env.run_json([
-        "resolve",
-        &format!("rpin:machine-17-ladder@{commit2_short}#L3-L8"),
+    let captured_v2 = env.run_text([
+        "capture",
+        st_file.to_str().unwrap(),
+        "--pin-git",
+        "--lines",
+        "3-8",
     ]);
     assert_eq!(
-        resolved_v2["canonical_reference"],
+        captured_v2,
         format!("rpin:machine-17-ladder@{commit2_full}#L3-L8")
     );
+    let resolved_v2 = env.run_json(["resolve", &captured_v2]);
     assert_eq!(resolved_v2["verification"]["revision"], commit2_full);
+    env.run_err(["resolve", "rpin:machine-17-ladder"], 22, "missing_file");
 }

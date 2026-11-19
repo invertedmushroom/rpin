@@ -14,6 +14,10 @@ use std::process::Command;
 use crate::hide_console_window;
 use crate::registry::{RpinError, canonicalize_clean};
 
+#[cfg(windows)]
+mod registration;
+
+#[cfg(windows)]
 const DEFAULT_REG_KEY: &str = r"HKCU\Software\Classes\rpin";
 const DEFAULT_CLASSES_ROOT: &str = r"HKCU\Software\Classes";
 
@@ -86,45 +90,19 @@ pub fn install_protocol_for_binary(rpin_open: &Path) -> Result<String, RpinError
         ));
     }
 
-    let base_key = target_registry_key()?;
-    verify_command_ownership(&format!(r"{base_key}\shell\open\command"), &canonical)?;
-
-    let command_key = format!(r"{base_key}\shell\open\command");
     let command_value = format!("\"{exe_str}\" \"%1\"");
-
-    run_reg(&[
-        "add",
-        &base_key,
-        "/ve",
-        "/t",
-        "REG_SZ",
-        "/d",
-        "URL:rpin Protocol",
-        "/f",
-    ])?;
-    run_reg(&[
-        "add",
-        &base_key,
-        "/v",
-        "URL Protocol",
-        "/t",
-        "REG_SZ",
-        "/d",
-        "",
-        "/f",
-    ])?;
-    run_reg(&[
-        "add",
-        &command_key,
-        "/ve",
-        "/t",
-        "REG_SZ",
-        "/d",
-        &command_value,
-        "/f",
-    ])?;
-
-    Ok(command_value)
+    #[cfg(windows)]
+    {
+        registration::install(&target_registry_key()?, &canonical, &command_value)?;
+        Ok(command_value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command_value;
+        Err(RpinError::handler_unavailable(
+            "protocol installation requires Windows",
+        ))
+    }
 }
 
 /// Remove the per-user `rpin:` protocol handler registration if it is owned by
@@ -135,17 +113,17 @@ pub fn install_protocol_for_binary(rpin_open: &Path) -> Result<String, RpinError
 /// Returns `PolicyDenied` (31) if the protocol key is owned by another
 /// application, or `HandlerUnavailable` (30) if registry deletion fails.
 pub fn uninstall_protocol() -> Result<(), RpinError> {
-    let rpin_open = canonicalize_clean(&locate_rpin_open()?).map_err(|e| {
-        RpinError::handler_unavailable(format!("failed to canonicalize rpin-open: {e}"))
-    })?;
-    let base_key = target_registry_key()?;
-    if !registry_key_exists(&base_key)? {
-        return Ok(());
+    #[cfg(windows)]
+    {
+        let rpin_open = canonicalize_clean(&locate_rpin_open()?).map_err(|e| {
+            RpinError::handler_unavailable(format!("failed to canonicalize rpin-open: {e}"))
+        })?;
+        registration::uninstall(&target_registry_key()?, &rpin_open)
     }
-
-    let command_key = format!(r"{base_key}\shell\open\command");
-    verify_command_ownership_required(&command_key, &rpin_open)?;
-    run_reg(&["delete", &command_key, "/ve", "/f"])
+    #[cfg(not(windows))]
+    Err(RpinError::handler_unavailable(
+        "protocol removal requires Windows",
+    ))
 }
 
 /// Install per-user Windows Explorer actions for copying references and tracking
@@ -297,33 +275,6 @@ fn verify_command_ownership(
     }
 }
 
-fn verify_command_ownership_required(
-    command_key: &str,
-    expected_executable: &Path,
-) -> Result<(), RpinError> {
-    let reg = reg_exe_path();
-    let mut cmd = Command::new(&reg);
-    let output = hide_console_window(cmd.args(["query", command_key, "/ve"]))
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke reg.exe: {e}")))?;
-    if !output.status.success() {
-        return Err(RpinError::policy_denied(format!(
-            "registry key '{command_key}' has no positively verified Rootpin command"
-        )));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let owned = registry_command_value(&stdout)
-        .and_then(command_executable)
-        .is_some_and(|actual| executable_paths_equal(Path::new(actual), expected_executable));
-    if owned {
-        Ok(())
-    } else {
-        Err(RpinError::policy_denied(format!(
-            "registry key '{command_key}' is registered to another application; refusing to remove it"
-        )))
-    }
-}
-
 fn verify_context_verb_ownership(
     verb_key: &str,
     expected_executable: &Path,
@@ -449,6 +400,7 @@ fn executable_paths_equal(left: &Path, right: &Path) -> bool {
     }
 }
 
+#[cfg(windows)]
 fn target_registry_key() -> Result<String, RpinError> {
     if let Some(custom) = env::var_os("RPIN_PROTOCOL_REG_KEY") {
         let key = custom.to_string_lossy().into_owned();

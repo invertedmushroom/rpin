@@ -18,6 +18,7 @@ use crate::registry::{
     normalize_tags, relative_components_within, resolve_git_head, scan_directory_for_hash,
     validate_file_fragment, validate_notes, validate_title, verify_git_revision,
 };
+use crate::{CaptureOutputFlags, application::CaptureSource};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CaptureOutcome {
@@ -283,6 +284,63 @@ pub struct MetaOutcome {
     pub captured_at: Option<u64>,
 }
 
+struct CaptureContent {
+    entry_kind: EntryKind,
+    revision: Option<String>,
+    fingerprint: Option<(String, u64)>,
+}
+
+impl CaptureContent {
+    fn verify(root: &Path, path: &Path, options: &CaptureOptions) -> Result<Self, RpinError> {
+        let metadata = fs::metadata(path).map_err(|e| {
+            RpinError::missing_file(format!(
+                "cannot inspect capture path '{}': {e}",
+                path.display()
+            ))
+        })?;
+        let entry_kind = if metadata.is_file() {
+            EntryKind::File
+        } else if metadata.is_dir() {
+            EntryKind::Directory
+        } else {
+            return Err(RpinError::invalid(
+                "capture path must be a regular file or directory",
+            ));
+        };
+        if options.fragment.is_some() && entry_kind != EntryKind::File {
+            return Err(RpinError::invalid(
+                "fragment selector requires a regular file target",
+            ));
+        }
+        validate_file_fragment(path, options.fragment.as_ref())?;
+        if let Some(revision) = &options.revision {
+            if entry_kind != EntryKind::File {
+                return Err(RpinError::invalid(
+                    "git revision pinning requires a regular file target",
+                ));
+            }
+            let revision = match revision {
+                CaptureRevision::Head => resolve_git_head(root, path)?,
+                CaptureRevision::Commit(rev) => rev.clone(),
+            };
+            let (commit, sha, size) = verify_git_revision(root, path, &revision, true)?;
+            return Ok(Self {
+                entry_kind,
+                revision: Some(commit),
+                fingerprint: Some((sha, size)),
+            });
+        }
+        let fingerprint = (entry_kind == EntryKind::File && !options.folder_member)
+            .then(|| compute_file_sha256(path))
+            .transpose()?;
+        Ok(Self {
+            entry_kind,
+            revision: None,
+            fingerprint,
+        })
+    }
+}
+
 impl Registry {
     /// Capture a structured [`CaptureOutcome`] for `path`, validating any
     /// requested Git revision or fragment selector before writing to the
@@ -298,67 +356,56 @@ impl Registry {
         path: &Path,
         options: &CaptureOptions,
     ) -> Result<CaptureOutcome, RpinError> {
-        let metadata = fs::metadata(path).map_err(|_| {
-            RpinError::missing_file(format!("capture path does not exist: {}", path.display()))
-        })?;
-        let entry_kind = if metadata.is_file() {
-            EntryKind::File
-        } else if metadata.is_dir() {
-            EntryKind::Directory
-        } else {
-            return Err(RpinError::invalid(
-                "capture path must be a regular file or directory",
-            ));
-        };
+        self.capture_with_history(path, options, None)
+    }
 
+    pub(crate) fn capture_with_history(
+        &self,
+        path: &Path,
+        options: &CaptureOptions,
+        history: Option<(CaptureSource, CaptureOutputFlags)>,
+    ) -> Result<CaptureOutcome, RpinError> {
         let canonical_target = canonicalize_clean(path).map_err(|e| {
             RpinError::missing_file(format!("failed to canonicalize capture path: {e}"))
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
         let canonical_root = self.resolve_root_dir(&root_name)?;
 
-        let revision = if let Some(ref rev_opt) = options.revision {
-            if entry_kind != EntryKind::File {
-                return Err(RpinError::invalid(
-                    "git revision pinning requires a regular file target",
-                ));
-            }
-            let raw_rev = match rev_opt {
-                CaptureRevision::Head => resolve_git_head(&canonical_root, &canonical_target)?,
-                CaptureRevision::Commit(rev) => rev.clone(),
-            };
-            let (full_commit, _, _) =
-                verify_git_revision(&canonical_root, &canonical_target, &raw_rev, true)?;
-            Some(full_commit)
-        } else {
-            None
-        };
-
-        if options.fragment.is_some() && entry_kind != EntryKind::File {
-            return Err(RpinError::invalid(
-                "fragment selector requires a regular file target",
-            ));
+        let CaptureContent {
+            entry_kind,
+            revision,
+            fingerprint,
+        } = CaptureContent::verify(&canonical_root, &canonical_target, options)?;
+        let tx = self.registration_transaction()?;
+        if self.map_path_to_root(&canonical_target)? != (root_name.clone(), relative_path.clone())
+            || self.resolve_root_dir(&root_name)? != canonical_root
+        {
+            return Err(RpinError::invalid("storage root changed during capture"));
         }
-        validate_file_fragment(&canonical_target, options.fragment.as_ref())?;
-        let capture_fingerprint = (entry_kind == EntryKind::File && !options.folder_member)
-            .then(|| compute_file_sha256(&canonical_target))
-            .transpose()?;
-
         let (record, members, created) = self.resolve_or_register_capture_target(
+            &tx,
             &canonical_target,
             &root_name,
             &relative_path,
             options,
         )?;
-        if let Some((expected_sha, expected_size)) = capture_fingerprint {
-            self.persist_capture_fingerprint(
-                &record.asset_id,
+        if !options.folder_member && record.entry_kind != entry_kind {
+            return Err(RpinError::missing_file(
+                "capture target differs from the registered entry kind",
+            ));
+        }
+        if !options.folder_member
+            && let Some((expected_sha, expected_size)) = fingerprint
+        {
+            Self::persist_capture_fingerprint(
+                &tx,
+                &record,
                 &canonical_target,
                 &expected_sha,
                 expected_size,
+                revision.is_some(),
             )?;
         }
-        let record = self.load_asset(&record.asset_id)?;
 
         let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
             parse_alias(explicit_alias)?
@@ -377,6 +424,7 @@ impl Registry {
             fragment: options.fragment.clone(),
         };
         let canonical_reference = reference.to_string();
+        crate::reference::parse(&canonical_reference)?;
         let label = if members.is_empty()
             && let Some(ref title) = record.title
         {
@@ -388,7 +436,7 @@ impl Registry {
         };
         let markdown_link = format!("[{label}]({canonical_reference})");
 
-        Ok(CaptureOutcome {
+        let outcome = CaptureOutcome {
             schema_version: 1,
             canonical_reference,
             markdown_link,
@@ -404,17 +452,23 @@ impl Registry {
             tags: record.tags,
             captured_at: record.captured_at,
             created,
-        })
+        };
+        if let Some((source, flags)) = history {
+            Self::record_capture_history(&tx, &outcome, source, flags)?;
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
+        Ok(outcome)
     }
 
     fn resolve_or_register_capture_target(
-        &mut self,
+        &self,
+        tx: &Transaction<'_>,
         path: &Path,
         root_name: &str,
         relative_path: &str,
         options: &CaptureOptions,
     ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
-        let exact_existing = self.find_asset_by_location(root_name, relative_path)?;
         if options.folder_member {
             if options.add.alias.is_some()
                 || options.add.has_explicit_policy()
@@ -436,9 +490,13 @@ impl Registry {
                 ))
             }
         } else {
-            let was_new = exact_existing.is_none();
-            let rec = self.add_asset(path, &options.add)?;
-            Ok((rec, Vec::new(), was_new))
+            let (record, created) = self.register_asset_tx(tx, path, &options.add)?;
+            if record.root_name != root_name || record.relative_path != relative_path {
+                return Err(RpinError::missing_file(
+                    "capture target changed location during registration",
+                ));
+            }
+            Ok((record, Vec::new(), created))
         }
     }
 
@@ -1341,7 +1399,7 @@ fn check_existing_repair_target(
     check_existing_file_outcome(record, &canonical_current)
 }
 
-fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {
+pub(crate) fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {
     let (sens_raw, lic_raw, quarantine_int): (String, String, i64) = tx
         .query_row(
             "SELECT sensitivity, license, quarantine FROM assets WHERE asset_id = ?1",

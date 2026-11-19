@@ -15,7 +15,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Resolve]: rpin resolve [--json] [--batch] <uri>... -> single? Registry::resolve => Resolution | batch/multi? Registry::resolve_batch => BatchResolveReport (exit 0 when ok, else first error code)
 
-@FLOW [Capture]: rpin capture <path> | rpin-open capture | plugin capture -> Application::capture -> Registry::capture_outcome (idempotent; preserves quarantine/sensitivity/license) :: assets,aliases -> Registry::record_capture_history :: capture_history => CaptureOutcome -> --copy? copy_to_clipboard | --json? stdout
+@FLOW [Capture]: rpin capture <path> | rpin-open capture | plugin capture -> Application::capture -> Registry::capture_with_history -> verify bytes and commit registration + history :: assets,aliases,asset_tags,capture_history => CaptureOutcome -> --copy? copy_to_clipboard | --json? stdout
 
 @FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | ok => AuditReport [--json]
 

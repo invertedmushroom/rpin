@@ -370,6 +370,26 @@ fn folder_reference_inherits_a_stricter_standalone_member_policy() {
     assert_eq!(resolution["policy"]["quarantine"], true);
     let plan = env.run_json(["open", "--dry-run", "rpin:incoming/vendor.pdf#page=3"]);
     assert_eq!(plan["action"], "reveal_in_file_manager");
+
+    // A second logical root can register the same member under another relative path.
+    env.run_text(["root", "add", "nested", folder.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        pdf.to_str().unwrap(),
+        "--sensitivity",
+        "confidential",
+    ]);
+    let merged = env.run_json(["resolve", "rpin:incoming/vendor.pdf"]);
+    assert_eq!(merged["policy"]["sensitivity"], "confidential");
+    assert_eq!(merged["policy"]["quarantine"], true);
+    let private_file = folder.join("flagged.pdf");
+    fs::write(&private_file, b"nested").unwrap();
+    env.run_text(["add", private_file.to_str().unwrap(), "--quarantine"]);
+    let plan = env.run_json(["open", "--dry-run", "rpin:incoming/flagged.pdf"]);
+    assert_eq!(plan["action"], "reveal_in_file_manager");
+    fs::write(folder.join("unflagged.pdf"), b"other").unwrap();
+    let other = env.run_json(["resolve", "rpin:incoming/unflagged.pdf"]);
+    assert_eq!(other["policy"]["quarantine"], false);
 }
 
 #[cfg(windows)]
@@ -471,59 +491,54 @@ fn error_exit_codes_cover_unknown_asset_missing_handler_and_invalid_fragments() 
 #[test]
 fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     let env = TestEnv::new();
-    let test_reg_key = format!(r"HKCU\Software\Classes\rpin-test-{}", std::process::id());
-
-    let install_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["install-protocol"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_PROTOCOL_REG_KEY", &test_reg_key)
-        .output()
-        .unwrap();
-    assert_eq!(
-        install_out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&install_out.stderr)
-    );
-    let command_str = String::from_utf8_lossy(&install_out.stdout);
+    let base = format!(r"HKCU\Software\Classes\rpin-test-{}", std::process::id());
+    let command = format!(r"{base}\shell\open\command");
+    let protocol = |verb: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .arg(verb)
+            .env("RPIN_DB", &env.db_path)
+            .env("RPIN_PROTOCOL_REG_KEY", &base)
+            .output()
+            .unwrap()
+    };
+    let reg = |args: &[&str]| Command::new("reg.exe").args(args).output().unwrap();
+    let install = protocol("install-protocol");
     assert!(
-        command_str.contains("rpin-open.exe") && command_str.contains("\"%1\""),
-        "unexpected command string: {command_str}"
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
     );
+    let installed = String::from_utf8_lossy(&install.stdout);
+    assert!(installed.contains("rpin-open.exe") && installed.contains("\"%1\""));
+    assert!(reg(&["query", &command, "/ve"]).status.success());
+    assert!(protocol("uninstall-protocol").status.success());
+    assert!(!reg(&["query", &base]).status.success());
+    assert!(protocol("install-protocol").status.success());
 
-    // Verify with `reg.exe query` that the command subkey exists.
-    let cmd_key = format!(r"{test_reg_key}\shell\open\command");
-    let query_installed = Command::new("reg.exe")
-        .args(["query", &cmd_key])
-        .output()
-        .unwrap();
-    assert!(query_installed.status.success());
-
-    // Uninstall removes the owned command while preserving unrelated base-key data.
-    let uninstall_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["uninstall-protocol"])
-        .env("RPIN_DB", &env.db_path)
-        .env("RPIN_PROTOCOL_REG_KEY", &test_reg_key)
-        .output()
-        .unwrap();
-    assert_eq!(uninstall_out.status.code(), Some(0));
-
-    let query_removed = Command::new("reg.exe")
-        .args(["query", &cmd_key, "/ve"])
-        .output()
-        .unwrap();
-    assert!(
-        !String::from_utf8_lossy(&query_removed.stdout).contains("rpin-open.exe"),
-        "owned command value must be removed"
-    );
-    let query_base = Command::new("reg.exe")
-        .args(["query", &test_reg_key])
-        .output()
-        .unwrap();
-    assert!(query_base.status.success());
-    let _ = Command::new("reg.exe")
-        .args(["delete", &test_reg_key, "/f"])
-        .output();
+    let open = format!(r"{base}\shell\open");
+    let foreign_value = "Rootpin.ReinstallCommand.0";
+    for key in [&base, &open, &command] {
+        assert!(
+            reg(&["add", key, "/v", foreign_value, "/d", "preserve", "/f"])
+                .status
+                .success()
+        );
+        assert!(protocol("uninstall-protocol").status.success());
+        let removed = reg(&["query", &command, "/ve"]);
+        assert!(!String::from_utf8_lossy(&removed.stdout).contains("rpin-open.exe"));
+        assert!(reg(&["query", key, "/v", foreign_value]).status.success());
+        let reinstall = protocol("install-protocol");
+        if !reinstall.status.success() {
+            reg(&["delete", &base, "/f"]);
+            panic!(
+                "reinstall failed: {}",
+                String::from_utf8_lossy(&reinstall.stderr)
+            );
+        }
+        let preserved = reg(&["query", key, "/v", foreign_value]);
+        assert!(String::from_utf8_lossy(&preserved.stdout).contains("preserve"));
+    }
+    assert!(reg(&["delete", &base, "/f"]).status.success());
 }
 
 fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
