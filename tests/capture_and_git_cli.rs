@@ -123,6 +123,17 @@ fn run_git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
 #[test]
 fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
     let env = TestEnv::new();
@@ -195,8 +206,8 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
     let jobs_dir = env.root().join("jobs");
     let photos_dir = jobs_dir.join("repair-2026-10").join("photos");
     fs::create_dir_all(&photos_dir).unwrap();
-    let photo = photos_dir.join("žica 038.jpg");
-    fs::write(&photo, b"jpeg bytes").unwrap();
+    let photo = photos_dir.join("žica 038.png");
+    fs::write(&photo, synthetic_png(400, 300)).unwrap();
 
     let drop_pdf = jobs_dir.join("vendor.pdf");
     fs::write(&drop_pdf, b"%PDF-1.7 vendor").unwrap();
@@ -253,7 +264,7 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
     ]);
     assert_eq!(
         cap_photo_member,
-        "[žica 038.jpg](rpin:repair-2026-10-photos/%C5%BEica%20038.jpg#xywh=10,20,300,200)"
+        "[žica 038.png](rpin:repair-2026-10-photos/%C5%BEica%20038.png#xywh=10,20,300,200)"
     );
 
     // Verify `rpin list` still has only 2 registered assets after `--folder-member` capture.

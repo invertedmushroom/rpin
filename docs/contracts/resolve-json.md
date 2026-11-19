@@ -74,7 +74,9 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `{"type": "pdf_page", "page": 142}`
   - `{"type": "lines", "start": 220, "end": 246}`
   - `{"type": "time", "start_ms": 125000, "end_ms": 175000}`
-  - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}` (validated against oriented pixel dimensions when PNG, GIF, BMP, or JPEG/EXIF header metadata is present)
+  - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}` (accepted only when `rpin` can prove oriented pixel dimensions; malformed, unreadable, WebP, TIFF, and other unprobed formats are rejected)
+
+Content verification is point-in-time: the resolver proves that the resolved path matched the recorded or pinned content immediately before launch planning. It does not keep the file handle stable or guarantee that another process cannot replace the path between planning and the external viewer reading it.
 
 ## `rpin resolve [--json] [--batch] <ref1> <ref2> [...]` batch response (`schema_version: 1`)
 
@@ -200,7 +202,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 {
   "schema_version": 1,
   "canonical_reference": "rpin:okuma-svc#page=142",
-  "markdown_link": "[osp-p300.pdf (p. 142)](rpin:okuma-svc#page=142)",
+  "markdown_link": "[osp-p300.pdf](rpin:okuma-svc#page=142)",
   "asset_id": "0123456789ABCDEFGHJKMNPQRS",
   "entry_kind": "file",
   "root": "manuals",
@@ -256,7 +258,6 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
   "healthy": false,
   "summary": {
     "total_roots": 2,
-    "online_roots": 1,
     "offline_roots": 1,
     "total_assets": 3,
     "ok_assets": 1,
@@ -269,26 +270,29 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
     {
       "root": "archive",
       "local_path": "Z:\\archive",
-      "status": "offline_root"
+      "status": "offline"
     },
     {
       "root": "manuals",
       "local_path": "F:\\manuals",
-      "status": "ok"
+      "status": "online"
     }
   ],
   "assets": [
     {
       "asset_id": "0123456789ABCDEFGHJKMNPQRS",
       "canonical_reference": "rpin:okuma-svc",
-      "aliases": ["okuma-svc"],
       "entry_kind": "file",
       "root": "manuals",
       "relative_path": "okuma/osp-p300.pdf",
       "status": "missing_file",
-      "expected_path": "F:\\manuals\\okuma\\osp-p300.pdf",
       "recorded_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "detail": "registered file does not exist at expected path"
+      "detail": "target does not exist at registered relative path",
+      "policy": {
+        "sensitivity": "internal",
+        "license": "unrestricted",
+        "quarantine": false
+      }
     }
   ]
 }
@@ -299,7 +303,8 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
 Scans online roots for relocation candidates matching each missing file's recorded `(size_bytes, sha256)`:
 
 - With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
-- Without `--dry-run`, applies unique SHA-256 matches (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`) and fails closed with exit code `23` (`ambiguous_relocation`) if any target has multiple identical SHA-256 candidates.
+- Without `--dry-run`, preflights every selected asset and applies all unique SHA-256 relocations in one transaction (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`). If any target has multiple identical SHA-256 candidates, if a scan cannot inspect a reachable entry, or if a candidate escapes its root, the command changes no registry locations and exits with the applicable typed error.
+- Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
 
 ## `rpin revalidate [--dry-run] [--json] <asset>` response (`schema_version: 1`)
 
@@ -324,9 +329,11 @@ Previews (`--dry-run`) or explicitly accepts (`--json`) an updated on-disk SHA-2
 - When `--dry-run` is set, no SQLite rows are modified.
 - When neither `--dry-run` nor `--json` is passed, `rpin revalidate <asset>` updates the recorded fingerprint and prints `rpin:<asset_id>`.
 
-## `rpin policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine] [--json]` response (`schema_version: 1`)
+## `rpin policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json]` response (`schema_version: 1`)
 
-Monotonically tightens the sensitivity (`public` -> `internal` -> `confidential`), license (`unrestricted` -> `restricted`), or quarantine status of a registered asset after initial registration or capture. Any requested downgrade of `sensitivity` or `license` fails closed with `policy_denied` (`31`):
+Normal policy updates monotonically tighten sensitivity (`public` -> `internal` -> `confidential`), license (`unrestricted` -> `restricted`), or quarantine status. Requested sensitivity/license downgrades and `--unquarantine` fail with `policy_denied` (`31`).
+
+An intentional downgrade or unquarantine requires both `--admin` and a non-empty `--reason`. These flags provide explicit operator intent and an audit record; they are not an authentication or authorization boundary for the local CLI. Every change made by `rpin policy` is recorded in the machine-local `policy_events` table with the previous and new policy, override flag, reason, and timestamp:
 
 ```json
 {
@@ -348,6 +355,8 @@ Monotonically tightens the sensitivity (`public` -> `internal` -> `confidential`
 ```
 
 - When `--json` is omitted, `rpin policy` updates the asset policy and prints `rpin:<asset_id>`.
+- Administrative JSON responses additionally include `admin_override: true` and `reason`.
+- Re-add and capture operations always merge policy restrictively and cannot use the administrative override.
 
 ## `rpin meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json]` response (`schema_version: 1`)
 
@@ -405,7 +414,7 @@ Exports a metadata-only `PortableManifest` containing logical root names, immuta
 
 ## `rpin import [--dry-run] [--map-root <from>=<to>] <file>` response (`schema_version: 1`)
 
-Validates and previews (`--dry-run`) or transactionally imports a `PortableManifest` into the local registry, supporting logical root remapping (`--map-root <from>=<to>`), on-disk presence and SHA-256 checks, monotonic policy merging, and deterministic conflict reporting:
+Validates and previews (`--dry-run`) or transactionally imports a `PortableManifest` into the local registry, supporting logical root remapping (`--map-root <from>=<to>`), on-disk presence and SHA-256 checks, monotonic policy merging, and deterministic conflict reporting. Policy and metadata writes use the authoritative values inside the transaction; an import cannot overwrite a concurrent tightening:
 
 ```json
 {

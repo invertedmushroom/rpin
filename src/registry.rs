@@ -463,6 +463,19 @@ impl Registry {
                  asset_id TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
                  tag TEXT NOT NULL CHECK (length(tag) > 0),
                  PRIMARY KEY (asset_id, tag)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS policy_events (
+                 event_id INTEGER PRIMARY KEY,
+                 asset_id TEXT NOT NULL REFERENCES assets(asset_id),
+                 previous_sensitivity TEXT NOT NULL,
+                 previous_license TEXT NOT NULL,
+                 previous_quarantine INTEGER NOT NULL CHECK (previous_quarantine IN (0, 1)),
+                 sensitivity TEXT NOT NULL,
+                 license TEXT NOT NULL,
+                 quarantine INTEGER NOT NULL CHECK (quarantine IN (0, 1)),
+                 admin_override INTEGER NOT NULL CHECK (admin_override IN (0, 1)),
+                 reason TEXT,
+                 created_at INTEGER NOT NULL
              ) STRICT;",
         )
         .map_err(|e| RpinError::invalid(format!("failed to initialize registry schema: {e}")))?;
@@ -1771,15 +1784,25 @@ fn apply_existing_asset_updates_tx(
         bind_alias_tx(tx, &existing.asset_id, alias)?;
     }
     if options.has_explicit_policy() {
-        let updated = options.resolved_policy(existing.policy);
+        let requested = options.resolved_policy(existing.policy);
         tx.execute(
             "UPDATE assets
-             SET sensitivity = ?1, license = ?2, quarantine = ?3
+             SET sensitivity = CASE
+                     WHEN (CASE sensitivity
+                         WHEN 'public' THEN 0 WHEN 'internal' THEN 1 ELSE 2 END)
+                       < (CASE ?1
+                         WHEN 'public' THEN 0 WHEN 'internal' THEN 1 ELSE 2 END)
+                     THEN ?1 ELSE sensitivity END,
+                 license = CASE
+                     WHEN (CASE license WHEN 'unrestricted' THEN 0 ELSE 1 END)
+                       < (CASE ?2 WHEN 'unrestricted' THEN 0 ELSE 1 END)
+                     THEN ?2 ELSE license END,
+                 quarantine = MAX(quarantine, ?3)
              WHERE asset_id = ?4",
             params![
-                updated.sensitivity.as_str(),
-                updated.license.as_str(),
-                i32::from(updated.quarantine),
+                requested.sensitivity.as_str(),
+                requested.license.as_str(),
+                i32::from(requested.quarantine),
                 existing.asset_id
             ],
         )
@@ -2361,21 +2384,33 @@ pub(crate) fn scan_directory_for_hash(
     })?;
 
     for entry_res in entries {
-        let Ok(entry) = entry_res else {
-            continue;
-        };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
+        let entry = entry_res.map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to inspect directory entry in '{}': {e}",
+                current_dir.display()
+            ))
+        })?;
+        let file_type = entry.file_type().map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to inspect file type for '{}': {e}",
+                entry.path().display()
+            ))
+        })?;
         if file_type.is_symlink() {
             continue;
         }
         let path = entry.path();
-        let Ok(canonical_entry) = canonicalize_clean(&path) else {
-            continue;
-        };
+        let canonical_entry = canonicalize_clean(&path).map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to canonicalize scan candidate '{}': {e}",
+                path.display()
+            ))
+        })?;
         let Some(rel_parts) = relative_components_within(&canonical_entry, canonical_root) else {
-            continue;
+            return Err(RpinError::missing_file(format!(
+                "scan candidate '{}' escapes storage root",
+                canonical_entry.display()
+            )));
         };
         if rel_parts.is_empty() {
             continue;
@@ -2389,15 +2424,17 @@ pub(crate) fn scan_directory_for_hash(
                 matches,
             )?;
         } else if file_type.is_file() {
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
+            let metadata = entry.metadata().map_err(|e| {
+                RpinError::missing_file(format!(
+                    "failed to inspect scan candidate '{}': {e}",
+                    path.display()
+                ))
+            })?;
             if metadata.len() != expected_size {
                 continue;
             }
-            if let Ok((sha, _)) = compute_file_sha256(&canonical_entry)
-                && sha == expected_sha
-            {
+            let (sha, _) = compute_file_sha256(&canonical_entry)?;
+            if sha == expected_sha {
                 matches.push((rel_parts.join("/"), extract_mtime_ns(&metadata)));
             }
         }

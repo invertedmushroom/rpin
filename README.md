@@ -36,6 +36,7 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 - `rpin audit [--json]` — read-only health check across all roots and assets, distinguishing offline storage roots from missing files and in-place hash mismatches.
 - `rpin repair [--dry-run] [<asset>]` — scan online roots for SHA-256 relocation candidates, listing ambiguous candidates or applying unique relocations.
 - `rpin revalidate [--dry-run] [--json] <asset>` — preview or explicitly accept an updated SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
+- `rpin policy <asset> [--admin --reason <text>] ...` — tighten sensitivity, license, or quarantine. Administrative downgrade or unquarantine requires an explicit reason and creates a local audit event.
 - `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
 
 ### Portable Identities (Cross-Machine Manifests)

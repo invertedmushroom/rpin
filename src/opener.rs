@@ -601,22 +601,25 @@ pub fn validate_image_region_fragment(
             "video/audio assets only support #t= time fragments",
         ));
     }
-    if let Some((img_w, img_h)) = read_image_dimensions(path) {
-        let right = u64::from(x) + u64::from(width);
-        let bottom = u64::from(y) + u64::from(height);
-        if right > u64::from(img_w) || bottom > u64::from(img_h) {
-            return Err(RpinError::invalid(format!(
-                "image region xywh={x},{y},{width},{height} exceeds image dimensions ({img_w}x{img_h})"
-            )));
-        }
+    let Some((img_w, img_h)) = read_image_dimensions(path) else {
+        return Err(RpinError::invalid(
+            "image dimensions could not be verified for #xywh region",
+        ));
+    };
+    let right = u64::from(x) + u64::from(width);
+    let bottom = u64::from(y) + u64::from(height);
+    if right > u64::from(img_w) || bottom > u64::from(img_h) {
+        return Err(RpinError::invalid(format!(
+            "image region xywh={x},{y},{width},{height} exceeds image dimensions ({img_w}x{img_h})"
+        )));
     }
     Ok(())
 }
 
 /// Inspect the header of a raster image (PNG, GIF, BMP, or JPEG with EXIF
 /// orientation `1..=8`) to determine its display `(width, height)` in pixels.
-/// Other raster formats (e.g., WebP, TIFF) are not probed; callers skip
-/// bounds validation when dimensions are unavailable.
+/// Other raster formats (e.g., WebP, TIFF) are not probed; callers reject
+/// fragments whose bounds cannot be proven.
 #[must_use]
 pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     let mut file = File::open(path).ok()?;

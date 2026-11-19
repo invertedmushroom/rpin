@@ -262,7 +262,11 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
     let photos_dir = jobs_dir.join("repair-2026-10").join("photos");
     fs::create_dir_all(&photos_dir).unwrap();
     let photo_file = photos_dir.join("žica A.jpg");
-    fs::write(&photo_file, b"\xFF\xD8\xFF\xE0 fake jpeg").unwrap();
+    fs::write(
+        &photo_file,
+        synthetic_jpeg_with_exif_orientation(400, 300, 1),
+    )
+    .unwrap();
 
     env.run_text(["root", "add", "jobs", jobs_dir.to_str().unwrap()]);
     env.run_text([
@@ -509,6 +513,7 @@ fn w3c_media_fragments_mpv_video_opener_and_exif_image_region_bounds() {
     let video_path = media_dir.join("atc-troubleshoot.mp4");
     let png_path = media_dir.join("schematic.png");
     let rotated_jpg = media_dir.join("gearbox-mark.jpg");
+    let webp_path = media_dir.join("schematic.webp");
     fs::write(&video_path, b"\x00\x00\x00\x18ftypmp42 video").unwrap();
     fs::write(&png_path, synthetic_png(400, 300)).unwrap();
     // Raw sensor 400x300 rotated 90 CW (EXIF orientation 6) -> oriented 300x400
@@ -517,6 +522,7 @@ fn w3c_media_fragments_mpv_video_opener_and_exif_image_region_bounds() {
         synthetic_jpeg_with_exif_orientation(400, 300, 6),
     )
     .unwrap();
+    fs::write(&webp_path, b"RIFF\0\0\0\0WEBP").unwrap();
 
     env.run_text(["root", "add", "media", media_dir.to_str().unwrap()]);
     let cap_vid = env.run_json([
@@ -590,6 +596,18 @@ fn w3c_media_fragments_mpv_video_opener_and_exif_image_region_bounds() {
     assert_eq!(resolved_rot["mime"], "image/jpeg");
     env.run_err(
         ["resolve", "rpin:gearbox-mark#xywh=0,0,400,300"],
+        10,
+        "invalid_reference",
+    );
+
+    env.run_text([
+        "add",
+        webp_path.to_str().unwrap(),
+        "--alias",
+        "schematic-webp",
+    ]);
+    env.run_err(
+        ["resolve", "rpin:schematic-webp#xywh=0,0,1,1"],
         10,
         "invalid_reference",
     );

@@ -369,6 +369,76 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     assert_eq!(audit_clean["healthy"], true);
 }
 
+#[test]
+fn repair_all_assets_rolls_back_when_any_candidate_is_ambiguous() {
+    let env = TestEnv::new();
+    let manuals = env.root().join("manuals");
+    fs::create_dir_all(&manuals).unwrap();
+    let unique_original = manuals.join("unique.pdf");
+    let ambiguous_original = manuals.join("ambiguous.pdf");
+    fs::write(&unique_original, b"unique repair bytes").unwrap();
+    fs::write(&ambiguous_original, b"ambiguous repair bytes").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        unique_original.to_str().unwrap(),
+        "--alias",
+        "unique",
+    ]);
+    env.run_text([
+        "add",
+        ambiguous_original.to_str().unwrap(),
+        "--alias",
+        "ambiguous",
+    ]);
+    env.run_json(["resolve", "rpin:unique"]);
+    env.run_json(["resolve", "rpin:ambiguous"]);
+
+    let moved = manuals.join("moved");
+    let copies_a = manuals.join("copies-a");
+    let copies_b = manuals.join("copies-b");
+    fs::create_dir_all(&moved).unwrap();
+    fs::create_dir_all(&copies_a).unwrap();
+    fs::create_dir_all(&copies_b).unwrap();
+    fs::rename(&unique_original, moved.join("unique.pdf")).unwrap();
+    fs::rename(&ambiguous_original, copies_a.join("ambiguous.pdf")).unwrap();
+    fs::write(copies_b.join("ambiguous.pdf"), b"ambiguous repair bytes").unwrap();
+
+    env.run_err(["repair"], 23, "ambiguous_relocation");
+    env.run_err(["resolve", "rpin:unique"], 22, "missing_file");
+    let dry_unique = env.run_json(["repair", "--dry-run", "unique"]);
+    assert_eq!(
+        dry_unique["entries"][0]["previous_relative_path"],
+        "unique.pdf"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn repair_refuses_registered_file_paths_that_resolve_outside_the_root() {
+    let env = TestEnv::new();
+    let manuals = env.root().join("manuals");
+    let outside = env.root().join("outside");
+    fs::create_dir_all(&manuals).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let registered = manuals.join("manual.pdf");
+    let external = outside.join("manual.pdf");
+    let content = b"same content outside root";
+    fs::write(&registered, content).unwrap();
+    fs::write(&external, content).unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals.to_str().unwrap()]);
+    env.run_text(["add", registered.to_str().unwrap(), "--alias", "manual"]);
+    env.run_json(["resolve", "rpin:manual"]);
+    fs::remove_file(&registered).unwrap();
+    if std::os::windows::fs::symlink_file(&external, &registered).is_err() {
+        return;
+    }
+
+    env.run_err(["repair", "manual"], 22, "missing_file");
+}
+
 #[cfg(windows)]
 #[test]
 fn protocol_installer_and_uninstaller_refuse_foreign_handler() {
@@ -377,7 +447,7 @@ fn protocol_installer_and_uninstaller_refuse_foreign_handler() {
     let foreign_key = format!(r"HKCU\Software\Classes\rpin-test-foreign-{pid}");
     let foreign_cmd_key = format!(r"{foreign_key}\shell\open\command");
 
-    // Seed a foreign protocol handler that does not belong to `rpin-open`.
+    // A foreign executable containing the expected token is still not ours.
     let seed = Command::new("reg.exe")
         .args([
             "add",
@@ -386,7 +456,7 @@ fn protocol_installer_and_uninstaller_refuse_foreign_handler() {
             "/t",
             "REG_SZ",
             "/d",
-            r#""C:\OtherVendor\foreign.exe" "%1""#,
+            r#""C:\OtherVendor\rpin-open-helper.exe" "%1""#,
             "/f",
         ])
         .output()
@@ -424,6 +494,12 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
     let classes_root = format!(r"HKCU\Software\Classes\rpin-ctx-test-{pid}");
     let obsolete_pdf_cmd =
         format!(r"{classes_root}\SystemFileAssociations\.pdf\shell\rpin.copy.page\command");
+    let current_rpin =
+        rpin::registry::canonicalize_clean(Path::new(env!("CARGO_BIN_EXE_rpin"))).unwrap();
+    let obsolete_value = format!(
+        "\"{}\" capture \"%1\" --prompt-page --markdown --copy",
+        current_rpin.display()
+    );
 
     // Seed the obsolete PDF page verb owned by rpin to verify `install-context-menu` cleans it up.
     let seed_obsolete = Command::new("reg.exe")
@@ -434,7 +510,7 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
             "/t",
             "REG_SZ",
             "/d",
-            r#""C:\Users\user\.cargo\bin\rpin.exe" capture "%1" --prompt-page --markdown --copy"#,
+            &obsolete_value,
             "/f",
         ])
         .output()
@@ -485,6 +561,44 @@ fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs()
         .output()
         .unwrap();
     assert_eq!(uninstall_out.status.code(), Some(0));
+
+    let _ = Command::new("reg.exe")
+        .args(["delete", &classes_root, "/f"])
+        .output();
+}
+
+#[cfg(windows)]
+#[test]
+fn obsolete_context_menu_cleanup_refuses_same_named_foreign_binary() {
+    let env = TestEnv::new();
+    let classes_root = format!(
+        r"HKCU\Software\Classes\rpin-ctx-foreign-{}",
+        std::process::id()
+    );
+    let command_key =
+        format!(r"{classes_root}\SystemFileAssociations\.pdf\shell\rpin.copy.page\command");
+    let seed = Command::new("reg.exe")
+        .args([
+            "add",
+            &command_key,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            r#""C:\OtherVendor\rpin.exe" capture "%1" --prompt-page --markdown --copy"#,
+            "/f",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed.status.success());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["install-context-menu"])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(31));
 
     let _ = Command::new("reg.exe")
         .args(["delete", &classes_root, "/f"])
@@ -544,7 +658,58 @@ fn policy_command_tightens_sensitivity_license_and_quarantine_and_refuses_downgr
         "policy_denied",
     );
 
+    // Re-registration must also preserve the stricter policy.
+    env.run_text([
+        "add",
+        vendor_pdf.to_str().unwrap(),
+        "--sensitivity",
+        "public",
+        "--license",
+        "unrestricted",
+    ]);
+    let preserved = env.run_json(["resolve", "rpin:vendor-pdf"]);
+    assert_eq!(preserved["policy"]["sensitivity"], "confidential");
+    assert_eq!(preserved["policy"]["license"], "restricted");
+    assert_eq!(preserved["policy"]["quarantine"], true);
+
+    env.run_err(
+        ["policy", "vendor-pdf", "--sensitivity", "public", "--admin"],
+        10,
+        "invalid_reference",
+    );
+    let downgraded = env.run_json([
+        "policy",
+        "vendor-pdf",
+        "--sensitivity",
+        "public",
+        "--license",
+        "unrestricted",
+        "--unquarantine",
+        "--admin",
+        "--reason",
+        "approved vendor document after manual review",
+        "--json",
+    ]);
+    assert_eq!(downgraded["admin_override"], true);
+    assert_eq!(downgraded["policy"]["sensitivity"], "public");
+    assert_eq!(downgraded["policy"]["license"], "unrestricted");
+    assert_eq!(downgraded["policy"]["quarantine"], false);
+    let conn = rusqlite::Connection::open(&env.db_path).unwrap();
+    let (admin_override, reason): (i64, String) = conn
+        .query_row(
+            "SELECT admin_override, reason
+             FROM policy_events
+             ORDER BY event_id DESC
+             LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(admin_override, 1);
+    assert_eq!(reason, "approved vendor document after manual review");
+
     // Opening the newly quarantined PDF must only reveal in Explorer and never launch SumatraPDF.
+    env.run_text(["policy", "vendor-pdf", "--quarantine"]);
     let launch_plan = env.run_json(["open", "--dry-run", "rpin:vendor-pdf#page=1"]);
     assert_eq!(launch_plan["action"], "reveal_in_file_manager");
 }

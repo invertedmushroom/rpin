@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::reference::{Fragment, Reference, parse_alias};
@@ -214,12 +214,15 @@ pub struct PolicyUpdate {
     pub sensitivity: Option<Sensitivity>,
     pub license: Option<License>,
     pub quarantine: bool,
+    pub unquarantine: bool,
+    pub admin: bool,
+    pub reason: Option<String>,
 }
 
 impl PolicyUpdate {
     #[must_use]
     pub const fn has_any(&self) -> bool {
-        self.sensitivity.is_some() || self.license.is_some() || self.quarantine
+        self.sensitivity.is_some() || self.license.is_some() || self.quarantine || self.unquarantine
     }
 }
 
@@ -231,6 +234,10 @@ pub struct PolicyOutcome {
     pub asset_id: String,
     pub previous_policy: Policy,
     pub policy: Policy,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub admin_override: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -613,11 +620,12 @@ impl Registry {
         let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
 
         let Ok(canonical_root) = self.resolve_root_dir(&record.root_name) else {
+            let (status, detail) = self.audit_unavailable_root(&record.root_name)?;
             return Ok(make_audit_entry(
                 record,
                 canonical_reference,
-                AuditStatus::OfflineRoot,
-                "storage root directory is offline or unmapped",
+                status,
+                &detail,
                 None,
             ));
         };
@@ -692,6 +700,37 @@ impl Registry {
         ))
     }
 
+    fn audit_unavailable_root(&self, root_name: &str) -> Result<(AuditStatus, String), RpinError> {
+        let local_path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT local_path FROM roots WHERE name = ?1",
+                params![root_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+        let Some(local_path) = local_path else {
+            return Ok((
+                AuditStatus::OfflineRoot,
+                "storage root is not mapped".to_owned(),
+            ));
+        };
+        if fs::metadata(&local_path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            Ok((
+                AuditStatus::PermissionDenied,
+                format!("permission denied accessing storage root '{local_path}'"),
+            ))
+        } else {
+            Ok((
+                AuditStatus::OfflineRoot,
+                "storage root directory is offline or unmapped".to_owned(),
+            ))
+        }
+    }
+
     /// Inspect or repair relocated file assets by scanning their storage root
     /// for unique full SHA-256 matches (`rpin repair [--dry-run] [<asset>]`).
     ///
@@ -727,9 +766,88 @@ impl Registry {
         };
 
         let mut entries = Vec::with_capacity(ids.len());
-        for id in ids {
-            let entry = self.repair_single_asset(&id, dry_run)?;
-            entries.push(entry);
+        for id in &ids {
+            entries.push(self.repair_single_asset(id, true)?);
+        }
+
+        if dry_run {
+            return Ok(RepairReport {
+                schema_version: 1,
+                dry_run,
+                entries,
+            });
+        }
+
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.outcome == RepairOutcome::AmbiguousCandidates)
+        {
+            return Err(RpinError::ambiguous_relocation(format!(
+                "found {} identical candidates for '{}' in root '{}': {}",
+                entry.candidates.len(),
+                entry.canonical_reference,
+                entry.root,
+                entry.candidates.join(", ")
+            )));
+        }
+
+        let mut verified_repairs = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.outcome != RepairOutcome::UniqueCandidateFound {
+                continue;
+            }
+            let Some(new_rel) = entry.candidates.first() else {
+                continue;
+            };
+            let canonical_root = self.resolve_root_dir(&entry.root)?;
+            let candidate = join_relative(&canonical_root, new_rel);
+            let canonical_candidate = canonicalize_clean(&candidate).map_err(|_| {
+                RpinError::missing_file("repair candidate changed during preflight")
+            })?;
+            if relative_components_within(&canonical_candidate, &canonical_root).is_none() {
+                return Err(RpinError::missing_file(
+                    "repair candidate changed to escape its storage root",
+                ));
+            }
+            let record = self.load_asset(&entry.asset_id)?;
+            let Some(expected_sha) = record.sha256 else {
+                return Err(RpinError::invalid(
+                    "repair candidate no longer has a recorded SHA-256",
+                ));
+            };
+            let (actual_sha, _) = compute_file_sha256(&canonical_candidate)?;
+            if actual_sha != expected_sha {
+                return Err(RpinError::missing_file(
+                    "repair candidate content changed during preflight",
+                ));
+            }
+            let metadata = fs::metadata(&canonical_candidate).map_err(|e| {
+                RpinError::missing_file(format!(
+                    "failed to re-inspect repair candidate '{}': {e}",
+                    canonical_candidate.display()
+                ))
+            })?;
+            let mtime_ns = extract_mtime_ns(&metadata);
+            verified_repairs.push((index, new_rel.clone(), mtime_ns));
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| RpinError::invalid(format!("failed to start repair transaction: {e}")))?;
+        for (index, new_rel, mtime_ns) in &verified_repairs {
+            let entry = &entries[*index];
+            tx.execute(
+                "UPDATE assets SET relative_path = ?1, mtime_ns = ?2 WHERE asset_id = ?3",
+                params![new_rel, mtime_ns, entry.asset_id],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to update repaired path: {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit repair transaction: {e}")))?;
+        for (index, new_rel, _) in verified_repairs {
+            entries[index].repaired_relative_path = Some(new_rel);
+            entries[index].outcome = RepairOutcome::Repaired;
         }
 
         Ok(RepairReport {
@@ -764,7 +882,7 @@ impl Registry {
 
         let current_path = join_relative(&canonical_root, &record.relative_path);
         if current_path.is_file() {
-            let outcome = check_existing_file_outcome(&record, &current_path)?;
+            let outcome = check_existing_repair_target(&record, &current_path, &canonical_root)?;
             return Ok(make_repair_entry(
                 record,
                 canonical_reference,
@@ -949,59 +1067,59 @@ impl Registry {
                 "rpin policy requires at least one of --sensitivity, --license, or --quarantine",
             ));
         }
+        if update.quarantine && update.unquarantine {
+            return Err(RpinError::invalid(
+                "--quarantine and --unquarantine cannot be combined",
+            ));
+        }
+        if update.admin != update.reason.is_some() {
+            return Err(RpinError::invalid(
+                "--admin and --reason must be provided together",
+            ));
+        }
         let record = self.load_asset(asset)?;
         let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+        let reason = update.reason.as_deref().map(validate_title).transpose()?;
 
-        if let Some(requested_sensitivity) = update.sensitivity
-            && requested_sensitivity < record.policy.sensitivity
-        {
-            return Err(RpinError::policy_denied(format!(
-                "cannot downgrade sensitivity for '{}' from '{}' to '{}'",
-                canonical_reference,
-                record.policy.sensitivity.as_str(),
-                requested_sensitivity.as_str()
-            )));
-        }
-
-        if let Some(requested_license) = update.license
-            && requested_license < record.policy.license
-        {
-            return Err(RpinError::policy_denied(format!(
-                "cannot downgrade license for '{}' from '{}' to '{}'",
-                canonical_reference,
-                record.policy.license.as_str(),
-                requested_license.as_str()
-            )));
-        }
-
-        let new_policy = Policy {
-            sensitivity: update.sensitivity.unwrap_or(record.policy.sensitivity),
-            license: update.license.unwrap_or(record.policy.license),
-            quarantine: record.policy.quarantine || update.quarantine,
-        };
-        let changed = new_policy != record.policy;
-
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| RpinError::invalid(format!("failed to start policy transaction: {e}")))?;
+        let previous_policy = load_policy_tx(&tx, &record.asset_id)?;
+        let new_policy = resolve_policy_update(update, previous_policy, &canonical_reference)?;
+        let changed = new_policy != previous_policy;
         if changed {
-            self.conn
-                .execute(
-                    "UPDATE assets SET sensitivity = ?1, license = ?2, quarantine = ?3 WHERE asset_id = ?4",
-                    params![
-                        new_policy.sensitivity.as_str(),
-                        new_policy.license.as_str(),
-                        i64::from(new_policy.quarantine),
-                        record.asset_id
-                    ],
-                )
-                .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+            tx.execute(
+                "UPDATE assets SET sensitivity = ?1, license = ?2, quarantine = ?3 WHERE asset_id = ?4",
+                params![
+                    new_policy.sensitivity.as_str(),
+                    new_policy.license.as_str(),
+                    i64::from(new_policy.quarantine),
+                    record.asset_id
+                ],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+            record_policy_event_tx(
+                &tx,
+                &record.asset_id,
+                previous_policy,
+                new_policy,
+                update.admin,
+                reason.as_deref(),
+            )?;
         }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit policy transaction: {e}")))?;
 
         Ok(PolicyOutcome {
             schema_version: 1,
             changed,
             canonical_reference,
             asset_id: record.asset_id,
-            previous_policy: record.policy,
+            previous_policy,
             policy: new_policy,
+            admin_override: update.admin,
+            reason,
         })
     }
 
@@ -1132,6 +1250,109 @@ fn check_existing_file_outcome(
     } else {
         Ok(RepairOutcome::Ok)
     }
+}
+
+fn check_existing_repair_target(
+    record: &AssetRecord,
+    current_path: &Path,
+    canonical_root: &Path,
+) -> Result<RepairOutcome, RpinError> {
+    let canonical_current = canonicalize_clean(current_path)
+        .map_err(|_| RpinError::missing_file("failed to canonicalize repair target"))?;
+    if relative_components_within(&canonical_current, canonical_root).is_none() {
+        return Err(RpinError::missing_file(
+            "registered repair target escapes its storage root",
+        ));
+    }
+    check_existing_file_outcome(record, &canonical_current)
+}
+
+fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {
+    let (sens_raw, lic_raw, quarantine_int): (String, String, i64) = tx
+        .query_row(
+            "SELECT sensitivity, license, quarantine FROM assets WHERE asset_id = ?1",
+            params![asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to reload asset policy: {e}")))?;
+    Ok(Policy {
+        sensitivity: Sensitivity::parse_str(&sens_raw)?,
+        license: License::parse_str(&lic_raw)?,
+        quarantine: quarantine_int != 0,
+    })
+}
+
+fn resolve_policy_update(
+    update: &PolicyUpdate,
+    previous: Policy,
+    canonical_reference: &str,
+) -> Result<Policy, RpinError> {
+    if !update.admin {
+        if update.unquarantine {
+            return Err(RpinError::policy_denied(
+                "unquarantine requires --admin with --reason",
+            ));
+        }
+        if let Some(requested) = update.sensitivity
+            && requested < previous.sensitivity
+        {
+            return Err(RpinError::policy_denied(format!(
+                "cannot downgrade sensitivity for '{}' from '{}' to '{}'",
+                canonical_reference,
+                previous.sensitivity.as_str(),
+                requested.as_str()
+            )));
+        }
+        if let Some(requested) = update.license
+            && requested < previous.license
+        {
+            return Err(RpinError::policy_denied(format!(
+                "cannot downgrade license for '{}' from '{}' to '{}'",
+                canonical_reference,
+                previous.license.as_str(),
+                requested.as_str()
+            )));
+        }
+    }
+    Ok(Policy {
+        sensitivity: update.sensitivity.unwrap_or(previous.sensitivity),
+        license: update.license.unwrap_or(previous.license),
+        quarantine: if update.unquarantine {
+            false
+        } else {
+            previous.quarantine || update.quarantine
+        },
+    })
+}
+
+fn record_policy_event_tx(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+    previous: Policy,
+    new: Policy,
+    admin_override: bool,
+    reason: Option<&str>,
+) -> Result<(), RpinError> {
+    tx.execute(
+        "INSERT INTO policy_events (
+             asset_id, previous_sensitivity, previous_license, previous_quarantine,
+             sensitivity, license, quarantine, admin_override, reason, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            asset_id,
+            previous.sensitivity.as_str(),
+            previous.license.as_str(),
+            i64::from(previous.quarantine),
+            new.sensitivity.as_str(),
+            new.license.as_str(),
+            i64::from(new.quarantine),
+            i64::from(admin_override),
+            reason,
+            crate::registry::current_unix_seconds()
+        ],
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to record policy audit event: {e}")))?;
+    Ok(())
 }
 
 fn make_audit_entry(

@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::reference::{is_asset_id, parse_alias, validate_member};
@@ -700,13 +700,13 @@ impl Registry {
 
         let tx = self
             .conn
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start import transaction: {e}")))?;
 
         for entry in &manifest.assets {
             let eff_root = effective_root_name(&entry.root, root_mappings);
             if let Some(existing) = existing_records.get(&entry.asset_id) {
-                merge_existing_asset_tx(&tx, existing, entry)?;
+                merge_existing_asset_tx(&tx, existing, entry, &eff_root)?;
             } else {
                 insert_imported_asset_tx(&tx, entry, &eff_root)?;
             }
@@ -784,39 +784,71 @@ fn merge_existing_asset_tx(
     tx: &Transaction<'_>,
     existing: &AssetRecord,
     entry: &PortableAssetEntry,
+    eff_root: &str,
 ) -> Result<(), RpinError> {
-    let merged_policy = existing.policy.merge_restrictive(entry.policy);
-    let merged_sha = existing.sha256.clone().or_else(|| entry.sha256.clone());
-    let merged_size = existing.size_bytes.or(entry.size_bytes);
-    let size_db = merged_size
+    let (kind_raw, root, relative_path, current_sha): (String, String, String, Option<String>) = tx
+        .query_row(
+            "SELECT entry_kind, root_name, relative_path, sha256
+             FROM assets WHERE asset_id = ?1",
+            params![existing.asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to recheck imported asset: {e}")))?;
+    if kind_raw != entry.entry_kind.as_str()
+        || root != eff_root
+        || relative_path != entry.relative_path
+        || current_sha
+            .as_ref()
+            .zip(entry.sha256.as_ref())
+            .is_some_and(|(current, incoming)| current != incoming)
+    {
+        return Err(RpinError::invalid(format!(
+            "asset '{}' changed concurrently during import",
+            entry.asset_id
+        )));
+    }
+    let size_db = entry
+        .size_bytes
         .map(i64::try_from)
         .transpose()
         .map_err(|_| RpinError::invalid("size_bytes exceeds SQLite integer range"))?;
     let entry_title = entry.title.as_deref().map(validate_title).transpose()?;
     let entry_notes = entry.notes.as_deref().map(validate_notes).transpose()?;
-    let merged_title = existing.title.clone().or(entry_title);
-    let merged_notes = existing.notes.clone().or(entry_notes);
-    let merged_captured_at = match (existing.captured_at, entry.captured_at) {
-        (Some(a), Some(b)) if a > 0 && b > 0 => Some(a.min(b)),
-        (Some(a), _) if a > 0 => Some(a),
-        (_, Some(b)) if b > 0 => Some(b),
-        _ => None,
-    }
-    .and_then(|v| i64::try_from(v).ok());
+    let entry_captured_at = entry
+        .captured_at
+        .filter(|value| *value > 0)
+        .and_then(|value| i64::try_from(value).ok());
     tx.execute(
         "UPDATE assets
-         SET size_bytes = ?1, sha256 = ?2, sensitivity = ?3, license = ?4, quarantine = ?5,
-             title = ?6, notes = ?7, captured_at = ?8
+         SET size_bytes = COALESCE(size_bytes, ?1),
+             sha256 = COALESCE(sha256, ?2),
+             sensitivity = CASE
+                 WHEN (CASE sensitivity
+                     WHEN 'public' THEN 0 WHEN 'internal' THEN 1 ELSE 2 END)
+                   < (CASE ?3
+                     WHEN 'public' THEN 0 WHEN 'internal' THEN 1 ELSE 2 END)
+                 THEN ?3 ELSE sensitivity END,
+             license = CASE
+                 WHEN (CASE license WHEN 'unrestricted' THEN 0 ELSE 1 END)
+                   < (CASE ?4 WHEN 'unrestricted' THEN 0 ELSE 1 END)
+                 THEN ?4 ELSE license END,
+             quarantine = MAX(quarantine, ?5),
+             title = COALESCE(title, ?6),
+             notes = COALESCE(notes, ?7),
+             captured_at = CASE
+                 WHEN captured_at IS NULL THEN ?8
+                 WHEN ?8 IS NOT NULL AND ?8 > 0 AND ?8 < captured_at THEN ?8
+                 ELSE captured_at END
          WHERE asset_id = ?9",
         params![
             size_db,
-            merged_sha,
-            merged_policy.sensitivity.as_str(),
-            merged_policy.license.as_str(),
-            i32::from(merged_policy.quarantine),
-            merged_title,
-            merged_notes,
-            merged_captured_at,
+            entry.sha256,
+            entry.policy.sensitivity.as_str(),
+            entry.policy.license.as_str(),
+            i32::from(entry.policy.quarantine),
+            entry_title,
+            entry_notes,
+            entry_captured_at,
             existing.asset_id,
         ],
     )
@@ -852,6 +884,18 @@ fn upsert_imported_aliases_tx(
             params![alias, entry.asset_id],
         )
         .map_err(|e| RpinError::invalid(format!("failed to import alias '{alias}': {e}")))?;
+        let owner: String = tx
+            .query_row(
+                "SELECT asset_id FROM aliases WHERE alias = ?1",
+                params![alias],
+                |row| row.get(0),
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to verify alias '{alias}': {e}")))?;
+        if owner != entry.asset_id {
+            return Err(RpinError::invalid(format!(
+                "alias '{alias}' is already bound to another asset_id"
+            )));
+        }
     }
     for retired_alias in &entry.retired_aliases {
         tx.execute(
@@ -865,6 +909,20 @@ fn upsert_imported_aliases_tx(
                 "failed to import retired alias '{retired_alias}': {e}"
             ))
         })?;
+        let owner: String = tx
+            .query_row(
+                "SELECT asset_id FROM aliases WHERE alias = ?1",
+                params![retired_alias],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                RpinError::invalid(format!("failed to verify alias '{retired_alias}': {e}"))
+            })?;
+        if owner != entry.asset_id {
+            return Err(RpinError::invalid(format!(
+                "alias '{retired_alias}' is already bound to another asset_id"
+            )));
+        }
     }
     Ok(())
 }
