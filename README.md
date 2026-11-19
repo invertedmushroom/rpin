@@ -44,6 +44,44 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 - `rpin export [--root <name>] [--out <file>]` — export a metadata-only, versioned `PortableManifest` (`schema_version: 1`) containing logical roots, asset IDs, active and retired aliases, relative paths, SHA-256 hashes, and policies (never local paths or file bytes).
 - `rpin import [--dry-run] [--map-root <from>=<to>] <file>` — preview (`--dry-run`) or transactionally import a portable manifest with logical root remapping, on-disk verification and absent-file reporting, monotonic policy merging, and deterministic conflict refusal.
 
+## Development Installation
+
+Build both binaries from the repository:
+
+```powershell
+rtk cargo build
+```
+
+Register the debug `rpin-open.exe` as the per-user protocol handler and Explorer integration:
+
+```powershell
+.\target\debug\rpin.exe install-protocol
+.\target\debug\rpin.exe install-context-menu
+```
+
+Rebuilds at the same paths need no reinstall. The registry continues to point to:
+
+```text
+target\debug\rpin-open.exe
+```
+
+When moving development binaries to another directory, unregister with the old binary first:
+
+```powershell
+& "E:\packages\cargo\bin\rpin.exe" uninstall-protocol
+& "E:\packages\cargo\bin\rpin.exe" uninstall-context-menu
+```
+
+Then register with the new binary. Exact executable ownership is intentional: `install-*` and `uninstall-*` refuse to replace a handler that does not point to the current `rpin-open.exe`.
+
+Run the VS Code extension in development mode with:
+
+```powershell
+code --extensionDevelopmentPath="$PWD\editors\vscode-rpin"
+```
+
+The extension's `rpin.executablePath` setting can point to the absolute development `rpin.exe` path when `rpin` is not on `PATH`.
+
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md): implemented architecture.
