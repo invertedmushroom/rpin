@@ -54,6 +54,7 @@ When a task or modified file matches a signal below, load the mapped skill and o
 
 | Phase | Observable Signal / Path Glob | Required Skill (Tier 2) | Owning Reference / Contract (Tier 3) |
 | :--- | :--- | :--- | :--- |
+| **Exploration** | Map the existing system, trace a feature, or explain a change’s impact | [`codebase-map`](.agents/skills/codebase-map/SKILL.md) | [`docs/architecture.md`](docs/architecture.md) |
 | **Pre-Change** | Designing/restructuring modules, interfaces, or seams | [`codebase-design`](.agents/skills/codebase-design/SKILL.md) | [`docs/architecture.md`](docs/architecture.md), [`docs/contracts/`](docs/contracts/README.md) |
 | **Pre-Change** | Ambiguous domain rules, ownership, or state transitions | [`domain-modeling`](.agents/skills/domain-modeling/SKILL.md) | [`docs/invariants.md`](docs/invariants.md), [`docs/adr/`](docs/adr/README.md) |
 | **Pre-Change** | Hard-to-reverse auth, migration, concurrency, or unverified claim | [`doubt-driven-development`](.agents/skills/doubt-driven-development/SKILL.md) | [`docs/invariants.md`](docs/invariants.md), [`docs/contracts/`](docs/contracts/README.md) |
