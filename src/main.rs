@@ -15,7 +15,7 @@ use rpin::{
     capture_with_db_source, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [--text] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -350,16 +350,31 @@ fn run_audit(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 }
 
 fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
-    let (dry_run, target) = match rest {
-        [] => (false, None),
-        [flag] if flag == "--dry-run" => (true, None),
-        [asset] => (false, Some(asset.as_str())),
-        [flag, asset] if flag == "--dry-run" => (true, Some(asset.as_str())),
-        [asset, flag] if flag == "--dry-run" => (true, Some(asset.as_str())),
-        _ => return Err(CliFailure::Usage),
-    };
+    let mut dry_run = false;
+    let mut text = false;
+    let mut target = None;
+    for arg in rest {
+        match arg.as_str() {
+            "--dry-run" if !dry_run => dry_run = true,
+            "--text" if !text => text = true,
+            asset if !asset.starts_with('-') && target.is_none() => target = Some(asset),
+            _ => return Err(CliFailure::Usage),
+        }
+    }
     let report = Registry::open(db_path)?.repair(target, dry_run)?;
-    print_json(&report)?;
+    if text {
+        let heading = if dry_run {
+            "Repair preview"
+        } else {
+            "Repair result"
+        };
+        println!("{heading} (assets: {})", report.entries.len());
+        for entry in report.entries {
+            println!("{entry}");
+        }
+    } else {
+        print_json(&report)?;
+    }
     Ok(())
 }
 

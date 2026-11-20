@@ -35,7 +35,7 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 ### Inspection, Audit & Recovery
 - `rpin of <path>` — reverse-lookup an on-disk file or folder to inspect its registered asset ID, aliases, policy, and live verification state (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`).
 - `rpin audit [--json]` — read-only health check across all roots and assets, distinguishing offline storage roots from missing files and in-place hash mismatches.
-- `rpin repair [--dry-run] [<asset>]` — scan online roots for SHA-256 relocation candidates, listing ambiguous candidates or applying unique relocations.
+- `rpin repair [--dry-run] [--text] [<asset>]` — scan for a moved file by size and SHA-256. Use `rpin repair --dry-run --text` to see what matched and what to do next. The default output is JSON.
 - `rpin revalidate [--dry-run] [--json] <asset>` — preview or explicitly accept an updated SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
 - `rpin policy <asset> [--admin --reason <text>] ...` — tighten sensitivity, license, or quarantine. Administrative downgrade or unquarantine requires an explicit reason and creates a local audit event.
 - `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.

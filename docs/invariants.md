@@ -41,7 +41,7 @@
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open`.
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`
   - **Invariant (`!INVARIANT`):** Only a complete, root-contained, unique full SHA-256 match repairs a missing file location during `relink --scan` or `repair`; size equality only shortlists candidates. Any ambiguity, scan-inspection failure, or root escape aborts without modifying stored locations, and non-dry-run multi-asset `repair` applies the complete preflight result atomically.
-  - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::repair_single_asset()`.
+  - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::{inspect_repair_asset, apply_verified_repairs}`.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** A `@<revision>` prefix resolves strictly against Git commit object IDs inside the asset's storage root (never branch or tag names), rejects ambiguous commit prefixes with `invalid_reference` (10), and fails with `missing_file` (22) when the working-tree file does not match the committed blob.

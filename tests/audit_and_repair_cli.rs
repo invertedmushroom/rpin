@@ -411,6 +411,10 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
         serde_json::json!(["relocated/okuma-moved.pdf"])
     );
 
+    let preview = env.run_text(["repair", "okuma-svc", "--text", "--dry-run"]);
+    assert!(preview.contains("One matching file"));
+    assert!(preview.contains("relocated/okuma-moved.pdf"));
+
     // Create a duplicate copy so repair encounters ambiguity.
     let dup_pdf = manuals_dir.join("dup-okuma.pdf");
     fs::write(&dup_pdf, b"%PDF-1.7 okuma original bytes").unwrap();
@@ -423,7 +427,14 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     );
 
     // Non-dry-run `repair` must fail closed with `ambiguous_relocation` (23).
-    env.run_err(["repair", "okuma-svc"], 23, "ambiguous_relocation");
+    let blocked = env.run_err(["repair", "okuma-svc"], 23, "ambiguous_relocation");
+    let preview = env.run_text(["repair", "--dry-run", "--text", "okuma-svc"]);
+    for message in [&preview, &blocked] {
+        assert!(message.contains("2 matching files"));
+        assert!(message.contains("dup-okuma.pdf"));
+        assert!(message.contains("relocated/okuma-moved.pdf"));
+        assert!(message.contains("rpin relink"));
+    }
 
     // Remove the duplicate and run `rpin repair okuma-svc`.
     fs::remove_file(&dup_pdf).unwrap();
@@ -523,6 +534,56 @@ fn repair_all_assets_rolls_back_when_any_candidate_is_ambiguous() {
         dry_unique["entries"][0]["previous_relative_path"],
         "unique.pdf"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn repair_explains_why_a_match_is_insufficient_when_another_file_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let env = TestEnv::new();
+    let root = env.root().join("manuals");
+    fs::create_dir(&root).unwrap();
+    let original = root.join("original.pdf");
+    fs::write(&original, b"abcd").unwrap();
+    env.run_text(["root", "add", "manuals", root.to_str().unwrap()]);
+    env.run_json([
+        "capture",
+        original.to_str().unwrap(),
+        "--alias",
+        "manual",
+        "--json",
+    ]);
+    fs::rename(original, root.join("moved.pdf")).unwrap();
+    let other = root.join("other.pdf");
+    fs::write(&other, b"1234").unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&other)
+        .unwrap();
+
+    for args in [
+        vec!["repair", "--dry-run", "manual"],
+        vec!["repair", "manual"],
+    ] {
+        let error = env.run_err(args, 22, "missing_file");
+        assert!(error.contains("incomplete scan"), "{error}");
+        assert!(
+            error.contains("rpin:manual") && error.contains("other.pdf"),
+            "{error}"
+        );
+        assert!(error.contains("cannot establish a unique match"), "{error}");
+    }
+    drop(lock);
+    let preview = env.run_json(["repair", "--dry-run", "manual"]);
+    assert_eq!(
+        preview["entries"][0]["previous_relative_path"],
+        "original.pdf"
+    );
+    assert_eq!(preview["entries"][0]["outcome"], "unique_candidate_found");
+    let applied = env.run_text(["repair", "manual", "--text"]);
+    assert!(applied.contains("Updated the registry path") && applied.contains("moved.pdf"));
 }
 
 #[cfg(windows)]

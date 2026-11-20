@@ -2,7 +2,7 @@
 //! (`audit`), guided relocation candidate inspection (`repair`), and explicit
 //! in-place content revalidation (`revalidate`).
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
@@ -158,6 +158,49 @@ pub struct RepairEntry {
     pub repaired_relative_path: Option<String>,
     pub outcome: RepairOutcome,
     pub candidates: Vec<String>,
+}
+
+impl fmt::Display for RepairEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let asset = &self.canonical_reference;
+        write!(
+            f,
+            "{asset} ({}/{}): ",
+            self.root, self.previous_relative_path
+        )?;
+        match self.outcome {
+            RepairOutcome::Ok => f.write_str("File present at its recorded path."),
+            RepairOutcome::OfflineRoot => {
+                f.write_str("Root unavailable. Check its mapping and connection.")
+            }
+            RepairOutcome::UnhashedCannotScan => {
+                f.write_str("The registry lacks the fingerprint needed to find this file.")
+            }
+            RepairOutcome::HashMismatchNeedsRevalidate => write!(
+                f,
+                "Contents have changed at the recorded path. Inspect the file before using rpin revalidate {asset}."
+            ),
+            RepairOutcome::NoCandidates => {
+                f.write_str("Scan complete. No file matched the recorded size and SHA-256.")
+            }
+            RepairOutcome::UniqueCandidateFound => write!(
+                f,
+                "One matching file by size and SHA-256. Run rpin repair {asset} to recheck it and update the registry path."
+            ),
+            RepairOutcome::AmbiguousCandidates => write!(
+                f,
+                "{} matching files. Choose the intended file with rpin relink {asset} <full-path>.",
+                self.candidates.len()
+            ),
+            RepairOutcome::Repaired => {
+                f.write_str("Updated the registry path to the matching file.")
+            }
+        }?;
+        for path in &self.candidates {
+            write!(f, "\n  {path}")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -607,7 +650,7 @@ impl Registry {
 
         let mut entries = Vec::with_capacity(ids.len());
         for id in &ids {
-            entries.push(self.repair_single_asset(id, true)?);
+            entries.push(self.inspect_repair_asset(id)?);
         }
 
         if dry_run {
@@ -622,13 +665,7 @@ impl Registry {
             .iter()
             .find(|entry| entry.outcome == RepairOutcome::AmbiguousCandidates)
         {
-            return Err(RpinError::ambiguous_relocation(format!(
-                "found {} identical candidates for '{}' in root '{}': {}",
-                entry.candidates.len(),
-                entry.canonical_reference,
-                entry.root,
-                entry.candidates.join(", ")
-            )));
+            return Err(RpinError::ambiguous_relocation(entry.to_string()));
         }
 
         let verified_repairs = self.verify_repair_candidates(&entries)?;
@@ -746,11 +783,7 @@ impl Registry {
         Ok(())
     }
 
-    fn repair_single_asset(
-        &mut self,
-        asset_id: &str,
-        dry_run: bool,
-    ) -> Result<RepairEntry, RpinError> {
+    fn inspect_repair_asset(&self, asset_id: &str) -> Result<RepairEntry, RpinError> {
         let record = self.load_asset(asset_id)?;
         if record.entry_kind != EntryKind::File {
             return Err(RpinError::invalid(
@@ -763,7 +796,6 @@ impl Registry {
             return Ok(make_repair_entry(
                 record,
                 canonical_reference,
-                None,
                 RepairOutcome::OfflineRoot,
                 Vec::new(),
             ));
@@ -775,7 +807,6 @@ impl Registry {
             return Ok(make_repair_entry(
                 record,
                 canonical_reference,
-                None,
                 outcome,
                 Vec::new(),
             ));
@@ -786,7 +817,6 @@ impl Registry {
             return Ok(make_repair_entry(
                 record,
                 canonical_reference,
-                None,
                 RepairOutcome::UnhashedCannotScan,
                 Vec::new(),
             ));
@@ -799,60 +829,27 @@ impl Registry {
             expected_size,
             &expected_sha,
             &mut raw_matches,
-        )?;
-        raw_matches.sort_by(|a, b| a.0.cmp(&b.0));
-        let candidates: Vec<String> = raw_matches.iter().map(|(rel, _)| rel.clone()).collect();
-
-        match raw_matches.as_slice() {
-            [] => Ok(make_repair_entry(
-                record,
-                canonical_reference,
-                None,
-                RepairOutcome::NoCandidates,
-                candidates,
-            )),
-            [(new_rel, mtime_ns)] if dry_run => {
-                let _ = (new_rel, mtime_ns);
-                Ok(make_repair_entry(
-                    record,
-                    canonical_reference,
-                    None,
-                    RepairOutcome::UniqueCandidateFound,
-                    candidates,
-                ))
-            }
-            [(new_rel, mtime_ns)] => {
-                self.conn
-                    .execute(
-                        "UPDATE assets SET relative_path = ?1, mtime_ns = ?2 WHERE asset_id = ?3",
-                        params![new_rel, mtime_ns, record.asset_id],
-                    )
-                    .map_err(|e| {
-                        RpinError::invalid(format!("failed to update repaired path: {e}"))
-                    })?;
-                Ok(make_repair_entry(
-                    record,
-                    canonical_reference,
-                    Some(new_rel.clone()),
-                    RepairOutcome::Repaired,
-                    candidates,
-                ))
-            }
-            _ if dry_run => Ok(make_repair_entry(
-                record,
-                canonical_reference,
-                None,
-                RepairOutcome::AmbiguousCandidates,
-                candidates,
-            )),
-            _ => Err(RpinError::ambiguous_relocation(format!(
-                "found {} identical candidates for '{}' in root '{}': {}",
-                candidates.len(),
-                canonical_reference,
-                record.root_name,
-                candidates.join(", ")
-            ))),
-        }
+        )
+        .map_err(|error| {
+            let root = &record.root_name;
+            let cause = error.detail;
+            RpinError::new(error.kind, format!(
+                "incomplete scan for {canonical_reference} in root '{root}': {cause}. Repair cannot establish a unique match. Resolve the scan error and retry."
+            ))
+        })?;
+        let mut candidates: Vec<_> = raw_matches.into_iter().map(|(path, _)| path).collect();
+        candidates.sort();
+        let outcome = match candidates.len() {
+            0 => RepairOutcome::NoCandidates,
+            1 => RepairOutcome::UniqueCandidateFound,
+            _ => RepairOutcome::AmbiguousCandidates,
+        };
+        Ok(make_repair_entry(
+            record,
+            canonical_reference,
+            outcome,
+            candidates,
+        ))
     }
 
     /// Explicitly accept (or preview with `dry_run = true`) the updated SHA-256,
@@ -1268,7 +1265,6 @@ fn make_audit_entry(
 fn make_repair_entry(
     record: AssetRecord,
     canonical_reference: String,
-    repaired_relative_path: Option<String>,
     outcome: RepairOutcome,
     candidates: Vec<String>,
 ) -> RepairEntry {
@@ -1277,7 +1273,7 @@ fn make_repair_entry(
         canonical_reference,
         root: record.root_name,
         previous_relative_path: record.relative_path,
-        repaired_relative_path,
+        repaired_relative_path: None,
         outcome,
         candidates,
     }

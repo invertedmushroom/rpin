@@ -1,7 +1,7 @@
 # Local CLI JSON contracts v1 (`resolve`, `open --dry-run`, `capture --json`, `history`, `of`, `audit --json`, `repair`, `revalidate`, `export`, `import`, `root list`, `list`)
 
 - **Status:** Implemented in `src/registry.rs`, `src/audit.rs`, `src/manifest.rs`, and `src/opener.rs`.
-- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin history [--limit <n>] [--asset <asset>]`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
+- **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin history [--limit <n>] [--asset <asset>]`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [--text] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
 ## `rpin resolve [--json] <ref>` response (`schema_version: 1`)
@@ -341,6 +341,8 @@ Scans online roots for relocation candidates matching each missing file's record
 - With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
 - Without `--dry-run`, preflights every selected asset and applies all unique SHA-256 relocations in one transaction (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`). If any target has multiple identical SHA-256 candidates, if a scan cannot inspect a reachable entry, or if a candidate escapes its root, the command changes no registry locations and exits with the applicable typed error.
 - Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
+
+The default output is JSON. `--text` renders the same outcomes and root-relative candidates as a readable preview or result. An ambiguous apply exits with `ambiguous_relocation` (23), lists the matches, and directs the caller to explicit `relink`. An interrupted candidate scan fails in both preview and apply. Its error identifies the asset, root, and underlying failure and explains why repair cannot establish uniqueness. Failures go to stderr with empty stdout.
 
 ## `rpin revalidate [--dry-run] [--json] <asset>` response (`schema_version: 1`)
 

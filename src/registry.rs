@@ -2368,8 +2368,8 @@ fn compute_bytes_sha256(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), RpinError> {
-    let mut file = File::open(path).map_err(|_| {
-        RpinError::missing_file(format!("unable to open file '{}'", path.display()))
+    let mut file = File::open(path).map_err(|e| {
+        RpinError::missing_file(format!("unable to open file '{}': {e}", path.display()))
     })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
