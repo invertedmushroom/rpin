@@ -22,7 +22,7 @@
 - **Scope (`@MODULE`):** `src/application.rs`, `src/capture.rs`, `src/registry.rs`
   - **Invariant (`!INVARIANT`):** Every successful capture appends one durable `capture_history` event before any optional clipboard write. `capture_history` records Rootpin capture activity and never represents or guarantees the current contents of the operating-system clipboard.
   - **Enforcement Location:** `application::Application::capture()`, `capture::Registry::capture()`, and the `capture_history` table.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/audit_and_repair_cli.rs::capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end`; `tests/audit_and_repair_cli.rs::capture_history_survives_a_later_clipboard_failure`.
+  - **Canonical Source:** [Capture and history JSON](contracts/resolve-json.md) and the [CLI regressions](../tests/audit_and_repair_cli.rs) `failed_capture_history_insert_rolls_back_registration`, `capture_history_survives_a_later_clipboard_failure`, and `capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end`.
 - **Scope (`@MODULE`):** `src/application.rs`, `src/bin/rpin-open.rs`, `src/protocol.rs`
   - **Invariant (`!INVARIANT`):** Interactive folder tracking is explicit and never automatically chooses or remaps an existing logical root. Reusing an existing root name succeeds only when that name already resolves to the same canonical folder; otherwise the operation fails with `policy_denied` (`31`).
   - **Enforcement Location:** `application::Application::track_root()` and the `rpin-open track-folder` adapter.

@@ -6,6 +6,10 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 
 `rpin` (Rootpin) is a local-first asset registry and reference resolver. Immutable 128-bit Crockford Base32 asset IDs (plus active/retired aliases) map to `(root_name, relative_path)` locations in `%LOCALAPPDATA%\rpin\registry.sqlite3` (`RPIN_DB` / `--db <path>` override), accompanied by typed descriptive metadata (`title`, `notes`, normalized `tags`, `captured_at`) and append-only capture history. Standalone capture establishes a point-in-time SHA-256 baseline before success; ordinary `add` remains lazy. Git `@<revision>` verification and fail-closed `#xywh=` dimensions guard opening. Subsystems: capture and safe opening (CLI, windowless `rpin:` protocol handler `rpin-open`, Explorer context menu, [VS Code](../editors/vscode-rpin/README.md) and [SumatraPDF](../editors/sumatrapdf/README.md) capture integrations, `mpv` `#t=` video/audio playback, and `RPIN_IMAGE_VIEWER` `#xywh=` region viewing); single and batch resolution (`resolve [--json] [--batch] <ref>...`); filtered listing and durable capture activity (`list`, `history`), inspection, audited CLI policy overrides, metadata curation, and repair (`of`, `audit`, `repair`, `relink`, `revalidate`, `policy`, `meta`); metadata-only portable manifests (`export` / `import`).
 
+### Local registry schema
+
+The pre-release SQLite registry contains only development and test data. Update the creation schema in [`Registry::open`](../src/registry.rs) directly. Resetting an existing database requires its owner's approval. Revisit upgrade compatibility before the first release that stores user data.
+
 ## Execution Flows
 
 Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `->` sync step, `=>` return/emission, `::` state read/write, `|` branch/fallback, `&` parallel.

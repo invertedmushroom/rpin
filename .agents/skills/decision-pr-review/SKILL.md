@@ -37,7 +37,7 @@ Prioritize, in order:
 Cross-examine available sources of truth to identify **mismatches**, not merely missing explanations:
 
 - **PR / Issue / ADR:** Declared intent, scope, and documented architectural decisions.
-- **Deviations & Review Lore (`docs/plan/deviations.md`):** Prior rejected trade-offs and review hardening in the touched subsystem.
+- **Load-bearing rationale (`docs/invariants.md`):** Check the rejected simplifications and regression evidence for the touched subsystem.
 - **Coding-Session Decision Log (Optional):** Why specific choices were made, including rejected alternatives.
 - **Code, Comments & Tests:** Implemented behavior, load-bearing warnings, actual control flow, and observable assumptions.
 
