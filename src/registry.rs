@@ -680,6 +680,19 @@ impl Registry {
         Ok(captures)
     }
 
+    pub(crate) fn history_clipboard_text(&self, event_id: i64) -> Result<String, RpinError> {
+        self.conn
+            .query_row(
+                "SELECT CASE copied_form WHEN 'markdown' THEN markdown_link ELSE canonical_reference END
+                 FROM capture_history WHERE event_id = ?1",
+                [event_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| RpinError::invalid(format!("failed to read capture event {event_id}: {e}")))?
+            .ok_or_else(|| RpinError::invalid(format!("capture history event {event_id} does not exist")))
+    }
+
     /// Resolve the default machine-local SQLite registry path, honoring
     /// `RPIN_DB` when set in the environment.
     ///
@@ -1830,6 +1843,15 @@ impl Registry {
                 "failed to canonicalize storage root '{root_name}' at {local_path}"
             ))
         })
+    }
+
+    /// Check whether a registered storage root contains this canonical path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registry error if the configured roots cannot be read.
+    pub fn has_storage_root(&self, canonical_target: &Path) -> Result<bool, RpinError> {
+        Ok(!self.matching_root_locations(canonical_target)?.is_empty())
     }
 
     pub(crate) fn map_path_to_root(

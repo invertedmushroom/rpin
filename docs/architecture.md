@@ -21,6 +21,10 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Capture]: rpin capture <path> | rpin-open capture | plugin capture -> Application::capture -> Registry::capture -> verify bytes and commit registration + history :: assets,aliases,asset_tags,capture_history => CaptureOutcome -> --copy? copy_to_clipboard | --json? stdout
 
+@FLOW [ClipboardRetry]: post-commit clipboard error -> rpin history copy <event-id> -> read saved representation :: capture_history -> clipboard
+
+@FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root -> retry original capture | cancel before registration => no changes
+
 @FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | ok => AuditReport [--json]
 
 @FLOW [Repair]: rpin repair [<asset>] -> preflight every selected asset -> complete scan -> root-contained unique sha256 match -> one transaction :: assets.relative_path | scan error / ambiguous_relocation(23) => abort, no mutation

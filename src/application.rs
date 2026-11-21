@@ -87,7 +87,7 @@ impl Application {
         source: CaptureSource,
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
         let registry = Registry::open(&self.db_path)?;
-        let outcome = registry.capture(target_path, options, source, out_flags)?;
+        let (outcome, event_id) = registry.capture(target_path, options, source, out_flags)?;
 
         if out_flags.copy {
             let copy_text = if out_flags.markdown {
@@ -95,7 +95,12 @@ impl Application {
             } else {
                 &outcome.canonical_reference
             };
-            copy_to_clipboard(copy_text)?;
+            copy_to_clipboard(copy_text).map_err(|error| {
+                RpinError::handler_unavailable(format!(
+                    "Capture saved as {}. Clipboard copy failed: {}. To retry the copy, run rpin history copy {event_id} using the same registry ({}).",
+                    outcome.canonical_reference, error.detail, self.db_path.display()
+                ))
+            })?;
         }
         Ok((outcome, out_flags))
     }
@@ -107,6 +112,16 @@ impl Application {
     /// Returns a typed error if the filter or registry query is invalid.
     pub fn history(&self, filter: &HistoryFilter) -> Result<Vec<StoredCapture>, RpinError> {
         Registry::open(&self.db_path)?.list_capture_history(filter)
+    }
+
+    /// Copy the saved text of one history event without recapturing the asset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the event cannot be read or the clipboard is unavailable.
+    pub fn copy_history_event(&self, event_id: i64) -> Result<(), RpinError> {
+        let registry = Registry::open_readonly(&self.db_path)?;
+        copy_to_clipboard(&registry.history_clipboard_text(event_id)?)
     }
 
     /// Register a root from an interactive adapter without silently remapping an

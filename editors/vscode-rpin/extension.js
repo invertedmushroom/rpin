@@ -58,13 +58,30 @@ async function captureActiveSelection(pinGit) {
       return;
     }
 
+    let textToCopy;
     try {
       const outcome = JSON.parse(stdout);
-      const textToCopy = copyAsMarkdown ? outcome.markdown_link : outcome.canonical_reference;
-      await vscode.env.clipboard.writeText(textToCopy);
-      vscode.window.showInformationMessage(`Copied: ${textToCopy}`);
+      textToCopy = copyAsMarkdown ? outcome.markdown_link : outcome.canonical_reference;
+      if (typeof textToCopy !== "string" || !textToCopy) {
+        throw new Error("Missing reference in capture response");
+      }
     } catch (parseErr) {
       vscode.window.showErrorMessage(`Rootpin: Unexpected CLI output (${parseErr.message})`);
+      return;
+    }
+
+    for (;;) {
+      try {
+        await vscode.env.clipboard.writeText(textToCopy);
+      } catch (copyErr) {
+        const action = await vscode.window.showErrorMessage(
+          `Rootpin saved the capture. Clipboard copy failed: ${copyErr.message}`, "Retry Copy"
+        );
+        if (action === "Retry Copy") continue;
+        return;
+      }
+      vscode.window.showInformationMessage(`Copied: ${textToCopy}`);
+      return;
     }
   });
 }

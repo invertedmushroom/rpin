@@ -221,7 +221,8 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 - Standalone file capture rechecks the SHA-256 before committing. An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
 - Every capture through `Application::capture` commits registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
-- A later clipboard failure can make the command fail while the successful capture event remains durable.
+- A clipboard failure after commit leaves stdout empty and exits with `handler_unavailable` (30). The error identifies the saved reference and the event ID for `rpin history copy <event-id>` in the same registry.
+- On Windows, interactive `rpin-open capture` offers a folder picker for an existing file outside all registered roots. It starts in the file’s parent. The chosen directory must contain the file after canonicalization. Canceling the picker, name, or tag prompt leaves roots, assets, history, and clipboard untouched. Confirming registers the root before retrying the original capture once. The confirmed root remains registered if that capture later fails. Terminal capture stays noninteractive.
 
 ## `rpin history [--limit <1..=500>] [--asset <asset>] [--json]` response (`schema_version: 1` entries)
 
@@ -253,6 +254,7 @@ Returns an array ordered newest first:
 - `--limit` defaults to `50`.
 - `--asset` accepts an asset alias or immutable asset ID.
 - `copied_form` is `"uri"` or `"markdown"` only when copying was requested. It records intent, not proof that the operating-system clipboard still contains the value.
+- `rpin history copy <event-id>` reads the specified event from the same registry and copies its stored Markdown if the original copy requested Markdown, otherwise its stored URI. It exits silently on success. It neither resolves the file nor appends a history event.
 - `source` identifies the adapter (`cli`, `windowless`, `vscode`, `sumatrapdf`, `explorer`, `tui`, or `desktop`).
 
 ## `rpin of <path>` reverse-lookup response (`schema_version: 1`)

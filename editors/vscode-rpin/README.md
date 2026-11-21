@@ -7,6 +7,7 @@ Thin VS Code wrapper around the `rpin` CLI for capturing durable line-range refe
 
 ## Behavior & Guarantees
 
+- If clipboard delivery fails after capture, **Retry Copy** copies the saved selection reference again without creating another history entry.
 - **Saved-buffer requirement:** Both capture commands require the active editor buffer to be saved (`!editor.document.isDirty`). Because `rpin capture` reads the saved file on disk to validate `#Lx-Ly` line bounds and compute SHA-256 fingerprints, blocking capture on dirty buffers prevents line-number drift between the editor view and the file on disk.
 - **Reopening `#Lx-Ly` ranges:** When opening a `#Lx-Ly` reference, `rpin` validates that the full `[start, end]` line range exists on disk and launches VS Code with `--reuse-window --goto <path>:<start>:1`, which navigates the cursor to the start line (`<start>`) of the referenced range.
 

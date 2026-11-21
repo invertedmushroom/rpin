@@ -223,7 +223,7 @@ impl Registry {
         options: &CaptureOptions,
         source: CaptureSource,
         output: CaptureOutputFlags,
-    ) -> Result<CaptureOutcome, RpinError> {
+    ) -> Result<(CaptureOutcome, i64), RpinError> {
         let canonical_target = canonicalize_clean(path).map_err(|e| {
             RpinError::missing_file(format!("failed to canonicalize capture path: {e}"))
         })?;
@@ -307,9 +307,10 @@ impl Registry {
             created,
         };
         outcome.record_history(&tx, source, output)?;
+        let event_id = tx.last_insert_rowid();
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
-        Ok(outcome)
+        Ok((outcome, event_id))
     }
 
     fn resolve_or_register_capture_target(

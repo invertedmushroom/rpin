@@ -15,7 +15,7 @@ use rpin::{
     capture_with_db_source, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [--text] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
+const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history copy <event-id> | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [--text] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -123,6 +123,16 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
 }
 
 fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    if let [cmd, id] = rest
+        && cmd == "copy"
+    {
+        let event_id = id.parse::<i64>().map_err(|_| CliFailure::Usage)?;
+        if event_id <= 0 {
+            return Err(CliFailure::Usage);
+        }
+        Application::new(db_path).copy_history_event(event_id)?;
+        return Ok(());
+    }
     let mut filter = HistoryFilter {
         limit: 50,
         asset: None,

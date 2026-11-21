@@ -115,7 +115,8 @@ fn failed_capture_history_insert_rolls_back_registration() {
         "--copy",
         "--json",
     ];
-    env.run_err(args, 10, "invalid_reference");
+    let error = env.run_err(args, 10, "invalid_reference");
+    assert!(!error.contains("Capture saved") && !error.contains("history copy"));
     assert_eq!(env.run_json(["list"]), serde_json::json!([]));
     assert!(!env.clipboard_file.exists());
     db.execute_batch("DROP TRIGGER fail_history").unwrap();
@@ -237,6 +238,9 @@ fn capture_history_survives_a_later_clipboard_failure() {
             pdf.to_str().unwrap(),
             "--alias",
             "history",
+            "--page",
+            "4",
+            "--markdown",
             "--copy",
         ])
         .env("RPIN_DB", &env.db_path)
@@ -244,11 +248,101 @@ fn capture_history_survives_a_later_clipboard_failure() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(30));
+    assert_eq!(output.stdout, b"");
 
     let history = env.run_json(["history", "--asset", "history"]);
     assert_eq!(history.as_array().unwrap().len(), 1);
-    assert_eq!(history[0]["canonical_reference"], "rpin:history");
+    assert_eq!(history[0]["canonical_reference"], "rpin:history#page=4");
     assert_eq!(history[0]["copy_requested"], true);
+    let id = history[0]["event_id"].to_string();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("Capture saved as rpin:history#page=4"),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("rpin history copy {id}")),
+        "{error}"
+    );
+
+    // A later capture for the same asset must not change what a retry copies.
+    env.run_text(["capture", pdf.to_str().unwrap(), "--page", "9"]);
+    fs::remove_file(pdf).unwrap();
+    let before = env.run_json(["history"]);
+    let latest = before[0]["event_id"].to_string();
+    env.run_text(["history", "copy", &id]);
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        history[0]["markdown_link"].as_str().unwrap()
+    );
+    env.run_text(["history", "copy", &latest]);
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "rpin:history#page=9"
+    );
+    env.run_err(["history", "copy", "999999"], 10, "invalid_reference");
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "rpin:history#page=9"
+    );
+    assert_eq!(env.run_json(["history"]), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn windowless_capture_tracks_only_a_confirmed_containing_folder() {
+    let env = TestEnv::new();
+    let root = env.root().join("Projekt žaga");
+    let parent = root.join("parts");
+    let sibling = env.root().join("Projekt");
+    fs::create_dir_all(&parent).unwrap();
+    fs::create_dir(&sibling).unwrap();
+    let file = parent.join("skica.pdf");
+    fs::write(&file, b"sketch").unwrap();
+    let capture = |folder: &Path, tags: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
+        cmd.args([
+            "capture",
+            file.to_str().unwrap(),
+            "--alias",
+            "skica",
+            "--page",
+            "7",
+            "--markdown",
+            "--copy",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .env("RPIN_TRACK_ROOT_FOLDER", folder)
+        .env("RPIN_TRACK_ROOT_NAME", "work")
+        .env_remove("RPIN_TRACK_ROOT_TAGS");
+        if let Some(tags) = tags {
+            cmd.env("RPIN_TRACK_ROOT_TAGS", tags);
+        }
+        cmd.output().unwrap().status.code()
+    };
+
+    assert_eq!(capture(Path::new(""), Some("parts")), Some(0)); // Cancel picker
+    assert_eq!(capture(&root, None), Some(0)); // Cancel tag prompt
+    assert_eq!(capture(&sibling, Some("parts")), Some(10));
+    assert_eq!(env.run_json(["root", "list"]), serde_json::json!([]));
+    assert_eq!(env.run_json(["history"]), serde_json::json!([]));
+    assert!(!env.clipboard_file.exists());
+
+    assert_eq!(capture(&root, Some("parts")), Some(0));
+    assert_eq!(
+        env.run_json(["root", "list"])[0]["tags"],
+        serde_json::json!(["parts"])
+    );
+    let history = env.run_json(["history"]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["root"], "work");
+    assert_eq!(history[0]["relative_path"], "parts/skica.pdf");
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "[skica.pdf](rpin:skica#page=7)"
+    );
 }
 
 #[cfg(windows)]

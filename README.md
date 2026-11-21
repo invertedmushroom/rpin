@@ -26,9 +26,10 @@ A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report
 ### Capture & Opening
 - `rpin capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy]` — idempotently register or reuse a standalone file asset (or address an enclosing folder asset with `--folder-member`), emit a canonical reference, Markdown link, or structured JSON, and optionally copy to the clipboard.
 - `rpin history [--limit <1..=500>] [--asset <asset>]` — inspect recent durable capture events without monitoring the operating-system clipboard.
+- `rpin history copy <event-id>` — copy a saved capture again. A clipboard failure prints the event’s retry command. It works even after the source file moves.
 - `rpin open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in `SumatraPDF`, open code/text/PLC files at `#Lx-Ly` in `VS Code`, or reveal quarantined/unhandled files in the file manager.
 - `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
-- `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer actions for copying file/folder references and for tracking a selected or current folder. `Track Folder` prompts for a logical root name and optional tags through `rpin-open`.
+- `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer actions for copying references and tracking folders. When copying a file outside registered roots, choose its containing storage folder in the native picker, then confirm a logical name and optional tags. **Track Folder** uses the folder already selected in Explorer.
 - [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) — VS Code extension providing `Rootpin: Copy Reference to Selection` and `Rootpin: Copy Git-Pinned Reference to Selection`.
 - [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) — `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) with a single shortcut inside the PDF viewer.
 
