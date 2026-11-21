@@ -1,3 +1,0 @@
-interface:
-  display_name: "Codebase Map"
-  short_description: "Trace how a feature works and what a change affects"

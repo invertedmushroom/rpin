@@ -1,6 +1,7 @@
 ---
 name: codebase-map
-description: Map an existing codebase, trace a user action to its effects, or explain which callers, outputs, and tests a change could affect.
+description: Maps how an existing application fits together, tracing a user action to its effects and a change to its callers. Use when mapping a codebase, tracing a request or user action path, or explaining change impact.
+whenToUse: Map a codebase, trace a user action to its effects, or explain which callers and behaviors a change could affect.
 ---
 
 # Codebase Map
@@ -19,7 +20,7 @@ Use the architecture overview for names and the local graph for candidate caller
 
 Distinguish what the evidence establishes:
 
-- **Confirmed in source** means the binding is visible. Name the operation precisely, such as “enqueues a receipt” or “commits the order.” An import alone establishes a dependency.
+- **Confirmed in source** means the binding is visible. Name the operation precisely, such as "enqueues a receipt" or "commits the order." An import alone establishes a dependency.
 - **Observed** means a test or trace exercised the path. Identify the check and any substituted external service. A test with a fake mailer can demonstrate dispatch to the mailer interface.
 - **Inferred or unknown** means a link depends on missing wiring, deployment settings, or an external system. Mark the uncertain hop where it occurs and name the evidence that would settle it.
 
