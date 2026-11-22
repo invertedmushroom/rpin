@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::reference::Reference;
 use crate::registry::{
     AssetRecord, EntryKind, License, Policy, Registry, RpinError, ScannedRoot, Sensitivity,
-    canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative, normalize_tags,
-    relative_components_within, validate_notes, validate_title,
+    canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative, load_policy_tx,
+    normalize_tags, relative_components_within, validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -1176,21 +1176,6 @@ fn check_existing_repair_target(
         ))
     })?;
     check_existing_file_outcome(record, &canonical_current, &metadata)
-}
-
-pub(crate) fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {
-    tx.query_row(
-        "SELECT sensitivity, license, quarantine FROM assets WHERE asset_id = ?1",
-        params![asset_id],
-        |row| {
-            Ok(Policy {
-                sensitivity: row.get(0)?,
-                license: row.get(1)?,
-                quarantine: row.get::<_, i64>(2)? != 0,
-            })
-        },
-    )
-    .map_err(|e| RpinError::invalid(format!("failed to reload asset policy: {e}")))
 }
 
 fn resolve_policy_update(

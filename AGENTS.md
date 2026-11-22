@@ -83,7 +83,7 @@ Use the installed skill that matches the task. Check project-specific claims aga
 | Change | Owning contract | Focused regression coverage |
 | --- | --- | --- |
 | [Capture](src/capture.rs) or [clipboard delivery](src/application.rs) | [Capture and history JSON](docs/contracts/resolve-json.md) | [History failure rolls back registration, clipboard failure preserves history](tests/audit_and_repair_cli.rs), [Git pins and the unpinned fingerprint](tests/capture_and_git_cli.rs) |
-| [File resolution](src/registry.rs) or [launch planning](src/opener.rs) | [Quarantine and file policy](docs/invariants.md) | [Folder-member policy across roots and reveal-only opening](tests/registry_and_open_cli.rs) |
+| [File resolution](src/registry/resolve.rs) or [launch planning](src/opener.rs) | [Quarantine and file policy](docs/invariants.md) | [Folder-member policy across roots and reveal-only opening](tests/registry_and_open_cli.rs) |
 | [Windows registration](src/protocol/registration.rs) | [Protocol and Explorer ownership](docs/invariants.md) | [Protocol reinstall](tests/registry_and_open_cli.rs), [foreign handlers and Explorer rollback](tests/audit_and_repair_cli.rs) |
 
 ```powershell

@@ -89,7 +89,7 @@ impl Registry {
             .conn
             .transaction()
             .sql_err("failed to read asset policies")?;
-        let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
+        let mut policy = super::store::load_policy_tx(&tx, &resolution.asset_id)?;
         if resolution.entry_kind == EntryKind::File {
             policy = merge_stricter_policies_tx(
                 &tx,
