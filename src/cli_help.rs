@@ -159,6 +159,8 @@ Options:
   --markdown             Print a Markdown link instead of a bare URI
   --json                 Print full structured capture outcome as JSON
   --copy                 Copy the formatted reference or Markdown link to clipboard
+  --copied-form <form>   Record external-adapter clipboard intent (uri | markdown)
+                         in capture history without writing the clipboard from rpin
 
 Examples:
   rpin capture D:\\manuals\\okuma.pdf --alias okuma-svc --page 142 --markdown --copy

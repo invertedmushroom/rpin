@@ -4,7 +4,7 @@
 
 use std::fmt::{self, Write as _};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -13,7 +13,8 @@ use crate::reference::Reference;
 use crate::registry::{
     AssetRecord, EntryKind, License, Policy, Registry, RpinError, Sensitivity, canonicalize_clean,
     compute_file_sha256, extract_mtime_ns, join_relative, normalize_tags,
-    relative_components_within, scan_directory_for_hash, validate_notes, validate_title,
+    relative_components_within, resolve_root_dir_conn, same_filesystem_entry,
+    scan_directory_for_hash, validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -215,6 +216,7 @@ struct VerifiedRepair {
     new_relative_path: String,
     mtime_ns: Option<i64>,
     expected_root: String,
+    expected_canonical_root: PathBuf,
     expected_path: String,
     expected_sha: String,
 }
@@ -732,6 +734,7 @@ impl Registry {
                 new_relative_path: new_rel.clone(),
                 mtime_ns,
                 expected_root: record.root_name,
+                expected_canonical_root: canonical_root,
                 expected_path: record.relative_path,
                 expected_sha,
             });
@@ -750,6 +753,13 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to start repair transaction: {e}")))?;
         for repair in &verified_repairs {
             let entry = &entries[repair.entry_index];
+            let current_root = resolve_root_dir_conn(&tx, &repair.expected_root)?;
+            if !same_filesystem_entry(&current_root, &repair.expected_canonical_root) {
+                return Err(RpinError::invalid(format!(
+                    "storage root '{}' changed concurrently during repair",
+                    repair.expected_root
+                )));
+            }
             let changed = tx
                 .execute(
                     "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
@@ -1325,4 +1335,69 @@ pub fn format_audit_text(report: &AuditReport) -> String {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::AddOptions;
+    use tempfile::TempDir;
+
+    #[test]
+    fn apply_verified_repairs_aborts_when_physical_root_was_remapped() {
+        let temp = TempDir::new().unwrap();
+        let db_path = temp.path().join("rpin.sqlite3");
+        let root_a = temp.path().join("root-a");
+        let root_b = temp.path().join("root-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        let original = root_a.join("manual.pdf");
+        fs::write(&original, b"%PDF-1.7 repair root remap").unwrap();
+
+        let mut reg = Registry::open(&db_path).unwrap();
+        let canonical_a = reg.set_root("manuals", &root_a).unwrap();
+        let added = reg
+            .add_asset(
+                &original,
+                &AddOptions {
+                    alias: Some("manual".to_owned()),
+                    ..AddOptions::default()
+                },
+            )
+            .unwrap();
+        let parsed = crate::reference::parse("rpin:manual").unwrap();
+        reg.resolve(&parsed).unwrap();
+        let record = reg.load_asset(&added.asset_id).unwrap();
+        let expected_sha = record.sha256.clone().unwrap();
+
+        reg.set_root("manuals", &root_b).unwrap();
+
+        let mut entries = vec![make_repair_entry(
+            record.clone(),
+            "rpin:manual".to_owned(),
+            RepairOutcome::UniqueCandidateFound,
+            vec!["moved/manual.pdf".to_owned()],
+        )];
+        let verified = vec![VerifiedRepair {
+            entry_index: 0,
+            new_relative_path: "moved/manual.pdf".to_owned(),
+            mtime_ns: None,
+            expected_root: "manuals".to_owned(),
+            expected_canonical_root: canonical_a,
+            expected_path: record.relative_path,
+            expected_sha,
+        }];
+        let err = reg
+            .apply_verified_repairs(&mut entries, verified)
+            .unwrap_err();
+        assert!(
+            err.detail.contains("changed concurrently"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(
+            reg.load_asset(&added.asset_id).unwrap().relative_path,
+            "manual.pdf"
+        );
+    }
 }

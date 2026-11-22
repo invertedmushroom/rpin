@@ -2,7 +2,7 @@
 
 use rusqlite::{Transaction, params};
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::SystemTime};
 
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
@@ -10,9 +10,9 @@ use crate::registry::{
     compute_file_sha256, current_unix_seconds, extract_mtime_ns,
     find_enclosing_directory_asset_conn, list_aliases_split_conn, load_asset_conn,
     map_path_to_root_conn, register_asset_tx, resolve_git_head, resolve_root_dir_conn,
-    validate_file_fragment, verify_git_revision,
+    same_filesystem_entry, validate_file_fragment, verify_git_revision,
 };
-use crate::{CaptureOutputFlags, application::CaptureSource};
+use crate::{CaptureOutputFlags, CopiedForm, application::CaptureSource};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureRevision {
@@ -70,9 +70,7 @@ impl CaptureOutcome {
             .map_err(|e| {
                 RpinError::invalid(format!("failed to serialize capture fragment: {e}"))
             })?;
-        let copied_form = output
-            .copy
-            .then_some(if output.markdown { "markdown" } else { "uri" });
+        let copied_form = output.effective_copied_form().map(CopiedForm::as_str);
         tx.execute(
             "INSERT INTO capture_history (
                      created_at, asset_id, canonical_reference, markdown_link,
@@ -89,7 +87,7 @@ impl CaptureOutcome {
                 members_json,
                 fragment_json,
                 source.as_str(),
-                i32::from(output.copy),
+                i32::from(output.copy_requested()),
                 copied_form,
                 i32::from(self.created),
             ],
@@ -103,13 +101,13 @@ enum CapturedBytes {
     WorkingFile {
         sha256: String,
         size_bytes: u64,
-        mtime_ns: Option<i64>,
+        modified: Option<SystemTime>,
     },
     GitBlob {
         commit: String,
         sha256: String,
         size_bytes: u64,
-        mtime_ns: Option<i64>,
+        modified: Option<SystemTime>,
     },
 }
 
@@ -141,7 +139,7 @@ impl CapturedBytes {
         }
         validate_file_fragment(path, options.fragment.as_ref())?;
         let size_before = metadata_before.len();
-        let mtime_before = extract_mtime_ns(&metadata_before);
+        let modified_before = metadata_before.modified().ok();
         if let Some(revision) = &options.revision {
             if entry_kind != EntryKind::File {
                 return Err(RpinError::invalid(
@@ -164,7 +162,7 @@ impl CapturedBytes {
                     commit,
                     sha256,
                     size_bytes,
-                    mtime_ns: mtime_before,
+                    modified: modified_before,
                 }),
             ));
         }
@@ -178,7 +176,7 @@ impl CapturedBytes {
             Some(Self::WorkingFile {
                 sha256,
                 size_bytes,
-                mtime_ns: mtime_before,
+                modified: modified_before,
             })
         } else {
             None
@@ -186,7 +184,7 @@ impl CapturedBytes {
         Ok((entry_kind, bytes))
     }
 
-    /// Verify `(size_bytes, mtime_ns)` inside `BEGIN IMMEDIATE` without
+    /// Verify `(size_bytes, modified)` inside `BEGIN IMMEDIATE` without
     /// re-hashing the file under the SQLite write lock, then establish an
     /// absent unpinned baseline.
     fn accept_standalone(
@@ -195,18 +193,18 @@ impl CapturedBytes {
         record: &AssetRecord,
         canonical_file: &Path,
     ) -> Result<(), RpinError> {
-        let (expected_sha256, expected_size_bytes, expected_mtime_ns) = match self {
+        let (expected_sha256, expected_size_bytes, expected_modified) = match self {
             Self::WorkingFile {
                 sha256,
                 size_bytes,
-                mtime_ns,
+                modified,
             }
             | Self::GitBlob {
                 sha256,
                 size_bytes,
-                mtime_ns,
+                modified,
                 ..
-            } => (sha256, *size_bytes, *mtime_ns),
+            } => (sha256, *size_bytes, *modified),
         };
         let metadata = fs::metadata(canonical_file).map_err(|e| {
             RpinError::missing_file(format!(
@@ -214,11 +212,11 @@ impl CapturedBytes {
                 canonical_file.display()
             ))
         })?;
-        let current_mtime_ns = extract_mtime_ns(&metadata);
+        let current_modified = metadata.modified().ok();
         if !metadata.is_file()
             || metadata.len() != expected_size_bytes
-            || expected_mtime_ns.is_none()
-            || current_mtime_ns != expected_mtime_ns
+            || expected_modified.is_none()
+            || current_modified != expected_modified
         {
             return Err(RpinError::missing_file(
                 "captured file changed while its reference was being created",
@@ -234,6 +232,7 @@ impl CapturedBytes {
         }
         let size_db = i64::try_from(expected_size_bytes)
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+        let current_mtime_ns = extract_mtime_ns(&metadata);
         tx.execute(
             "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
                  WHERE asset_id = ?4 AND sha256 IS NULL",
@@ -263,7 +262,7 @@ impl Registry {
         let tx = self.registration_transaction()?;
         if map_path_to_root_conn(&tx, &canonical_target)?
             != (root_name.clone(), relative_path.clone())
-            || resolve_root_dir_conn(&tx, &root_name)? != canonical_root
+            || !same_filesystem_entry(&resolve_root_dir_conn(&tx, &root_name)?, &canonical_root)
         {
             return Err(RpinError::invalid("storage root changed during capture"));
         }

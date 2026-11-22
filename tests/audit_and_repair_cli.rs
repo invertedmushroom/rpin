@@ -261,7 +261,10 @@ fn capture_history_survives_a_later_clipboard_failure() {
         "{error}"
     );
     assert!(
-        error.contains(&format!("rpin history copy {id}")),
+        error.contains(&format!(
+            "rpin --db \"{}\" history copy {id}",
+            env.db_path.display()
+        )),
         "{error}"
     );
 
@@ -1246,5 +1249,191 @@ fn repair_dry_run_flags_size_changed_unhashed_file_matching_audit() {
     assert_eq!(
         repair["entries"][0]["outcome"],
         "hash_mismatch_needs_revalidate"
+    );
+}
+
+#[test]
+fn clipboard_retry_command_targets_the_captured_registry_not_default() {
+    let env = TestEnv::new();
+    let red_db = env.root().join("red reg").join("red.sqlite3");
+    let blue_db = env.root().join("blue reg").join("blue.sqlite3");
+    let docs = env.root().join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let red_pdf = docs.join("red.pdf");
+    let blue_pdf = docs.join("blue.pdf");
+    fs::write(&red_pdf, b"%PDF-1.7 red").unwrap();
+    fs::write(&blue_pdf, b"%PDF-1.7 blue").unwrap();
+
+    // Seed default registry (`RPIN_DB = red_db`) with event 1 = `rpin:red`.
+    let run_with_default = |args: &[&str], clip: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(args)
+            .env("RPIN_DB", &red_db)
+            .env("RPIN_CLIPBOARD_FILE", clip)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        run_with_default(
+            &["root", "add", "docs", docs.to_str().unwrap()],
+            &env.clipboard_file
+        )
+        .status
+        .success()
+    );
+    assert!(
+        run_with_default(
+            &[
+                "capture",
+                red_pdf.to_str().unwrap(),
+                "--alias",
+                "red",
+                "--copy"
+            ],
+            &env.clipboard_file
+        )
+        .status
+        .success()
+    );
+
+    // Capture `rpin:blue` in `blue_db` via `--db`, with an unusable clipboard.
+    assert!(
+        run_with_default(
+            &[
+                "--db",
+                blue_db.to_str().unwrap(),
+                "root",
+                "add",
+                "docs",
+                docs.to_str().unwrap()
+            ],
+            &env.clipboard_file,
+        )
+        .status
+        .success()
+    );
+    let unusable_clipboard = env.root().join("clipboard-dir");
+    fs::create_dir_all(&unusable_clipboard).unwrap();
+    let failed = run_with_default(
+        &[
+            "--db",
+            blue_db.to_str().unwrap(),
+            "capture",
+            blue_pdf.to_str().unwrap(),
+            "--alias",
+            "blue",
+            "--copy",
+        ],
+        &unusable_clipboard,
+    );
+    assert_eq!(failed.status.code(), Some(30));
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    let expected_cmd = format!("rpin --db \"{}\" history copy 1", blue_db.display());
+    assert!(stderr.contains(&expected_cmd), "stderr: {stderr}");
+
+    // Running the suggested `--db` command with `RPIN_DB` still pointing at `red_db`
+    // must copy `rpin:blue`, not `rpin:red`.
+    let retry = run_with_default(
+        &["--db", blue_db.to_str().unwrap(), "history", "copy", "1"],
+        &env.clipboard_file,
+    );
+    assert_eq!(retry.status.code(), Some(0));
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "rpin:blue"
+    );
+}
+
+#[test]
+fn external_adapter_copied_form_records_markdown_and_replays_from_history() {
+    let env = TestEnv::new();
+    let src_dir = env.root().join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+    let code_file = src_dir.join("main.rs");
+    fs::write(&code_file, b"fn main() {\n    println!(\"ok\");\n}\n").unwrap();
+    env.run_text(["root", "add", "src", src_dir.to_str().unwrap()]);
+
+    // Simulate VS Code capture with `copyAsMarkdown: true`: passes `--copied-form markdown`
+    // without `--copy` so VS Code performs clipboard delivery itself.
+    let md_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args([
+            "capture",
+            code_file.to_str().unwrap(),
+            "--alias",
+            "main-rs",
+            "--lines",
+            "1-2",
+            "--json",
+            "--copied-form",
+            "markdown",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_CAPTURE_SOURCE", "vscode")
+        .output()
+        .unwrap();
+    assert_eq!(
+        md_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&md_out.stderr)
+    );
+    assert!(
+        !env.clipboard_file.exists(),
+        "--copied-form must not invoke rpin clipboard delivery"
+    );
+
+    // Also simulate `copyAsMarkdown: false` (`--copied-form uri`).
+    let uri_out = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args([
+            "capture",
+            code_file.to_str().unwrap(),
+            "--lines",
+            "2-3",
+            "--json",
+            "--copied-form",
+            "uri",
+        ])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_CAPTURE_SOURCE", "vscode")
+        .output()
+        .unwrap();
+    assert_eq!(uri_out.status.code(), Some(0));
+
+    let history = env.run_json(["history", "--asset", "main-rs"]);
+    let events = history.as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["source"], "vscode");
+    assert_eq!(events[0]["copy_requested"], true);
+    assert_eq!(events[0]["copied_form"], "uri");
+    assert_eq!(events[1]["source"], "vscode");
+    assert_eq!(events[1]["copy_requested"], true);
+    assert_eq!(events[1]["copied_form"], "markdown");
+
+    let md_event_id = events[1]["event_id"].to_string();
+    let uri_event_id = events[0]["event_id"].to_string();
+    env.run_text(["history", "copy", &md_event_id]);
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "[main.rs](rpin:main-rs#L1-L2)"
+    );
+    env.run_text(["history", "copy", &uri_event_id]);
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "rpin:main-rs#L2-L3"
+    );
+
+    // Combining `--copy` and `--copied-form` is rejected.
+    env.run_err(
+        [
+            "capture",
+            code_file.to_str().unwrap(),
+            "--copy",
+            "--copied-form",
+            "markdown",
+        ],
+        10,
+        "invalid_reference",
     );
 }

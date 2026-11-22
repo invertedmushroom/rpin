@@ -5,6 +5,7 @@
 //! resolution of `rpin:` references to local filesystem locations. Asset files
 //! on disk are strictly read-only.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
@@ -652,7 +653,7 @@ impl Registry {
             .optional()
             .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
         match existing {
-            Some(existing_path) if !paths_equal_platform(Path::new(&existing_path), canonical) => {
+            Some(existing_path) if !same_filesystem_entry(Path::new(&existing_path), canonical) => {
                 return Err(RpinError::policy_denied(format!(
                     "root name '{root_name}' is already mapped to another folder; choose another name"
                 )));
@@ -1010,41 +1011,13 @@ impl Registry {
                     ))
                 })?;
                 let mtime_ns = extract_mtime_ns(&metadata);
-                let tx = self
-                    .conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| {
-                        RpinError::invalid(format!("failed to start relink transaction: {e}"))
-                    })?;
-                let changed = tx
-                    .execute(
-                        "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
-                         WHERE asset_id = ?3
-                           AND root_name = ?4
-                           AND relative_path = ?5
-                           AND sha256 = ?6",
-                        params![
-                            relative_path,
-                            mtime_ns,
-                            record.asset_id,
-                            record.root_name,
-                            record.relative_path,
-                            expected_sha,
-                        ],
-                    )
-                    .map_err(|e| {
-                        RpinError::invalid(format!("failed to update relinked path: {e}"))
-                    })?;
-                if changed != 1 {
-                    return Err(RpinError::invalid(format!(
-                        "asset '{}' changed concurrently during relink",
-                        record.asset_id
-                    )));
-                }
-                tx.commit().map_err(|e| {
-                    RpinError::invalid(format!("failed to commit relink transaction: {e}"))
-                })?;
-                self.load_asset(&record.asset_id)
+                self.commit_relinked_path(
+                    &record,
+                    &canonical_root,
+                    relative_path,
+                    expected_sha,
+                    mtime_ns,
+                )
             }
             _ => Err(RpinError::ambiguous_relocation(format!(
                 "found {} identical copies in storage root '{}'; location unchanged",
@@ -1052,6 +1025,53 @@ impl Registry {
                 record.root_name
             ))),
         }
+    }
+
+    fn commit_relinked_path(
+        &mut self,
+        record: &AssetRecord,
+        scanned_canonical_root: &Path,
+        relative_path: &str,
+        expected_sha: &str,
+        mtime_ns: Option<i64>,
+    ) -> Result<AssetRecord, RpinError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| RpinError::invalid(format!("failed to start relink transaction: {e}")))?;
+        let current_root = resolve_root_dir_conn(&tx, &record.root_name)?;
+        if !same_filesystem_entry(&current_root, scanned_canonical_root) {
+            return Err(RpinError::invalid(format!(
+                "storage root '{}' changed concurrently during relink",
+                record.root_name
+            )));
+        }
+        let changed = tx
+            .execute(
+                "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
+                 WHERE asset_id = ?3
+                   AND root_name = ?4
+                   AND relative_path = ?5
+                   AND sha256 = ?6",
+                params![
+                    relative_path,
+                    mtime_ns,
+                    record.asset_id,
+                    record.root_name,
+                    record.relative_path,
+                    expected_sha,
+                ],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to update relinked path: {e}")))?;
+        if changed != 1 {
+            return Err(RpinError::invalid(format!(
+                "asset '{}' changed concurrently during relink",
+                record.asset_id
+            )));
+        }
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to commit relink transaction: {e}")))?;
+        self.load_asset(&record.asset_id)
     }
 
     /// Resolve a parsed `Reference` to its current filesystem path, fragment,
@@ -1094,17 +1114,38 @@ impl Registry {
 
     fn effective_asset_policy(&mut self, resolution: &Resolution) -> Result<Policy, RpinError> {
         let target = Path::new(&resolution.location.resolved_path);
+        let target_handle = same_file::Handle::from_path(target).map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to inspect resolved target '{}': {e}",
+                target.display()
+            ))
+        })?;
+        let ancestor_start = if resolution.entry_kind == EntryKind::Directory {
+            Some(target)
+        } else {
+            target.parent()
+        };
+        let ancestor_handles: Vec<same_file::Handle> = ancestor_start
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .filter_map(|dir| same_file::Handle::from_path(dir).ok())
+            .collect();
+
         let tx = self
             .conn
             .transaction()
             .map_err(|e| RpinError::invalid(format!("failed to read asset policies: {e}")))?;
         let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
-        let matching_roots = matching_root_locations_conn(&tx, target)?;
+        let mut root_cache = HashMap::new();
 
         if resolution.entry_kind == EntryKind::File {
-            policy = merge_matching_file_policies_tx(&tx, target, &matching_roots, policy)?;
+            policy = merge_stricter_policies_tx(&tx, "file", &mut root_cache, policy, |h| {
+                *h == target_handle
+            })?;
         }
-        policy = merge_enclosing_directory_policies_tx(&tx, target, &matching_roots, policy)?;
+        policy = merge_stricter_policies_tx(&tx, "directory", &mut root_cache, policy, |h| {
+            ancestor_handles.contains(h)
+        })?;
         Ok(policy)
     }
 
@@ -1756,7 +1797,13 @@ fn matching_root_locations_conn(
         let root_path = PathBuf::from(&local_path);
         let canonical_root = canonicalize_clean(&root_path).unwrap_or(root_path);
         if let Some(rel_parts) = relative_components_within(canonical_target, &canonical_root) {
-            matches.push((canonical_root, name, rel_parts.join("/")));
+            let matched_prefix: PathBuf = canonical_target
+                .components()
+                .take(canonical_root.components().count())
+                .collect();
+            if same_filesystem_entry(&matched_prefix, &canonical_root) {
+                matches.push((canonical_root, name, rel_parts.join("/")));
+            }
         }
     }
 
@@ -1993,182 +2040,92 @@ fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
     }
 }
 
-/// Check whether `target` lies inside (or equals) `root`, comparing path
-/// components case-insensitively on Windows.
+/// Check whether two paths refer to the same accessible filesystem entry
+/// (same volume/device and file index/inode).
+pub(crate) fn same_filesystem_entry(left: &Path, right: &Path) -> bool {
+    same_file::is_same_file(left, right).unwrap_or(false)
+}
+
+/// Check whether `target` lies inside (or equals) `root`, verifying OS
+/// filesystem identity when `root` is accessible on disk.
 #[must_use]
 pub fn path_is_within(target: &Path, root: &Path) -> bool {
+    if let Ok(root_handle) = same_file::Handle::from_path(root) {
+        return target.ancestors().any(|ancestor| {
+            same_file::Handle::from_path(ancestor).is_ok_and(|h| h == root_handle)
+        });
+    }
     relative_components_within(target, root).is_some()
 }
 
-fn paths_equal_platform(left: &Path, right: &Path) -> bool {
-    let mut left_iter = left.components();
-    let mut right_iter = right.components();
-    loop {
-        match (left_iter.next(), right_iter.next()) {
-            (Some(l), Some(r)) if components_equal(l, r) => {}
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
+fn cached_root_dir<'a>(
+    cache: &'a mut HashMap<String, Option<PathBuf>>,
+    root_name: &str,
+    local_path: &str,
+) -> Option<&'a Path> {
+    cache
+        .entry(root_name.to_owned())
+        .or_insert_with(|| canonicalize_clean(Path::new(local_path)).ok())
+        .as_deref()
 }
 
-fn relative_paths_equal_platform(left: &str, right: &str) -> bool {
-    if cfg!(windows) {
-        left.to_lowercase() == right.to_lowercase()
-    } else {
-        left == right
-    }
-}
-
-fn is_ancestor_relative_platform(dir_rel: &str, target_rel: &str) -> bool {
-    if relative_paths_equal_platform(dir_rel, target_rel) {
-        return true;
-    }
-    if cfg!(windows) {
-        let dir_lower = dir_rel.to_lowercase();
-        let target_lower = target_rel.to_lowercase();
-        target_lower
-            .strip_prefix(&dir_lower)
-            .is_some_and(|rest| rest.starts_with('/'))
-    } else {
-        target_rel
-            .strip_prefix(dir_rel)
-            .is_some_and(|rest| rest.starts_with('/'))
-    }
-}
-
-fn path_has_symlink_component(root_path: &Path, relative_path: &str) -> bool {
-    let mut current = root_path.to_path_buf();
-    for segment in relative_path.split('/') {
-        if segment.is_empty() {
-            continue;
-        }
-        current.push(segment);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => return true,
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    false
-}
-
-fn merge_matching_file_policies_tx(
+fn merge_stricter_policies_tx(
     tx: &Transaction<'_>,
-    target: &Path,
-    matching_roots: &[(PathBuf, String, String)],
+    entry_kind: &str,
+    root_cache: &mut HashMap<String, Option<PathBuf>>,
     mut policy: Policy,
+    matches: impl Fn(&same_file::Handle) -> bool,
 ) -> Result<Policy, RpinError> {
     let mut stmt = tx
         .prepare(
-            "SELECT relative_path, sensitivity, license, quarantine FROM assets
-             WHERE root_name = ?1 AND entry_kind = 'file'
-               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
-                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
-                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to prepare file policy lookup: {e}")))?;
-
-    for (root_path, name, relative) in matching_roots {
-        let rows = stmt
-            .query_map(
-                params![
-                    name,
-                    policy.quarantine,
-                    policy.license.as_str(),
-                    policy.sensitivity.as_str()
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, bool>(3)?,
-                    ))
-                },
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to query file policies: {e}")))?;
-        for row in rows {
-            let (stored, sensitivity, license, quarantine) =
-                row.map_err(|e| RpinError::invalid(format!("failed to read file policy: {e}")))?;
-            let matches_target = if stored == *relative {
-                true
-            } else if relative_paths_equal_platform(&stored, relative) {
-                canonicalize_clean(&join_relative(root_path, &stored))
-                    .is_ok_and(|path| paths_equal_platform(&path, target))
-            } else if path_has_symlink_component(root_path, &stored) {
-                canonicalize_clean(&join_relative(root_path, &stored))
-                    .is_ok_and(|path| paths_equal_platform(&path, target))
-            } else {
-                false
-            };
-            if matches_target {
-                policy = policy.merge_restrictive(Policy {
-                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
-                    license: License::parse_str(&license)?,
-                    quarantine,
-                });
-            }
-        }
-    }
-    Ok(policy)
-}
-
-fn merge_enclosing_directory_policies_tx(
-    tx: &Transaction<'_>,
-    target: &Path,
-    matching_roots: &[(PathBuf, String, String)],
-    mut policy: Policy,
-) -> Result<Policy, RpinError> {
-    let mut stmt = tx
-        .prepare(
-            "SELECT relative_path, sensitivity, license, quarantine FROM assets
-             WHERE root_name = ?1 AND entry_kind = 'directory'
-               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
-                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
-                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
+            "SELECT a.root_name, r.local_path, a.relative_path,
+                    a.sensitivity, a.license, a.quarantine
+             FROM assets a
+             JOIN roots r ON r.name = a.root_name
+             WHERE a.entry_kind = ?1
+               AND (a.quarantine > ?2
+                    OR (a.license = 'restricted' AND a.license != ?3)
+                    OR (a.sensitivity = 'confidential' AND a.sensitivity != ?4)
+                    OR (a.sensitivity = 'internal' AND ?4 = 'public'))",
         )
         .map_err(|e| {
-            RpinError::invalid(format!("failed to prepare directory policy lookup: {e}"))
+            RpinError::invalid(format!("failed to prepare {entry_kind} policy lookup: {e}"))
         })?;
 
-    for (root_path, name, relative) in matching_roots {
-        let rows = stmt
-            .query_map(
-                params![
-                    name,
-                    policy.quarantine,
-                    policy.license.as_str(),
-                    policy.sensitivity.as_str()
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, bool>(3)?,
-                    ))
-                },
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to query directory policies: {e}")))?;
-        for row in rows {
-            let (stored_dir, sensitivity, license, quarantine) = row
-                .map_err(|e| RpinError::invalid(format!("failed to read directory policy: {e}")))?;
-            let encloses_target = if is_ancestor_relative_platform(&stored_dir, relative) {
-                true
-            } else if path_has_symlink_component(root_path, &stored_dir) {
-                canonicalize_clean(&join_relative(root_path, &stored_dir))
-                    .is_ok_and(|dir| relative_components_within(target, &dir).is_some())
-            } else {
-                false
-            };
-            if encloses_target {
-                policy = policy.merge_restrictive(Policy {
-                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
-                    license: License::parse_str(&license)?,
-                    quarantine,
-                });
-            }
+    let rows = stmt
+        .query_map(
+            params![
+                entry_kind,
+                policy.quarantine,
+                policy.license.as_str(),
+                policy.sensitivity.as_str()
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, bool>(5)?,
+                ))
+            },
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to query {entry_kind} policies: {e}")))?;
+
+    for row in rows {
+        let (root_name, local_path, stored, sensitivity, license, quarantine) = row
+            .map_err(|e| RpinError::invalid(format!("failed to read {entry_kind} policy: {e}")))?;
+        let Some(root_path) = cached_root_dir(root_cache, &root_name, &local_path) else {
+            continue;
+        };
+        let candidate = join_relative(root_path, &stored);
+        if same_file::Handle::from_path(&candidate).is_ok_and(|handle| matches(&handle)) {
+            policy = policy.merge_restrictive(Policy {
+                sensitivity: Sensitivity::parse_str(&sensitivity)?,
+                license: License::parse_str(&license)?,
+                quarantine,
+            });
         }
     }
     Ok(policy)
@@ -2506,4 +2463,84 @@ pub(crate) fn scan_directory_for_hash(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn commit_relinked_path_aborts_when_physical_root_was_remapped() {
+        let temp = TempDir::new().unwrap();
+        let db_path = temp.path().join("rpin.sqlite3");
+        let root_a = temp.path().join("root-a");
+        let root_b = temp.path().join("root-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        let original = root_a.join("manual.pdf");
+        fs::write(&original, b"%PDF-1.7 root remap test").unwrap();
+
+        let mut reg = Registry::open(&db_path).unwrap();
+        let canonical_a = reg.set_root("manuals", &root_a).unwrap();
+        let added = reg
+            .add_asset(
+                &original,
+                &AddOptions {
+                    alias: Some("manual".to_owned()),
+                    ..AddOptions::default()
+                },
+            )
+            .unwrap();
+        let parsed = crate::reference::parse("rpin:manual").unwrap();
+        reg.resolve(&parsed).unwrap();
+        let record = reg.load_asset(&added.asset_id).unwrap();
+        let expected_sha = record.sha256.clone().unwrap();
+
+        // Simulate a concurrent root remap while a scan was running.
+        reg.set_root("manuals", &root_b).unwrap();
+
+        let err = reg
+            .commit_relinked_path(
+                &record,
+                &canonical_a,
+                "moved/manual.pdf",
+                &expected_sha,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidReference);
+        assert!(
+            err.detail.contains("changed concurrently"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(
+            reg.load_asset(&added.asset_id).unwrap().relative_path,
+            "manual.pdf"
+        );
+    }
+
+    #[test]
+    fn track_root_with_tags_rejects_offline_existing_root_collision() {
+        let temp = TempDir::new().unwrap();
+        let db_path = temp.path().join("rpin.sqlite3");
+        let original = temp.path().join("Original");
+        let other = temp.path().join("Other");
+        fs::create_dir_all(&original).unwrap();
+        fs::create_dir_all(&other).unwrap();
+
+        let mut reg = Registry::open(&db_path).unwrap();
+        reg.set_root("work", &original).unwrap();
+        fs::remove_dir(&original).unwrap();
+
+        let err = reg
+            .track_root_with_tags(
+                "work",
+                &canonicalize_clean(&other).unwrap(),
+                &["tag".to_owned()],
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PolicyDenied);
+    }
 }

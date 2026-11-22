@@ -842,3 +842,87 @@ fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
             .output();
     }
 }
+
+#[test]
+fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
+    let env = TestEnv::new();
+    let root_dir = env.root().join("manuals");
+    fs::create_dir_all(&root_dir).unwrap();
+    let long_file = root_dir.join("very-long-quarantined-document.pdf");
+    let alias_link = root_dir.join("alternate-hardlink-name.pdf");
+    fs::write(&long_file, b"%PDF-1.7 quarantined identity bytes").unwrap();
+    fs::hard_link(&long_file, &alias_link).unwrap();
+
+    env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        alias_link.to_str().unwrap(),
+        "--alias",
+        "quarantined-link",
+        "--sensitivity",
+        "confidential",
+        "--license",
+        "restricted",
+        "--quarantine",
+    ]);
+    env.run_text([
+        "add",
+        long_file.to_str().unwrap(),
+        "--alias",
+        "long-name-doc",
+    ]);
+
+    // Resolving the other filename pointing to the same underlying file must
+    // inherit quarantine and stricter policy even with different spellings and
+    // zero symlinks.
+    let resolved = env.run_json(["resolve", "rpin:long-name-doc#page=1"]);
+    assert_eq!(resolved["policy"]["quarantine"], true);
+    assert_eq!(resolved["policy"]["sensitivity"], "confidential");
+    assert_eq!(resolved["policy"]["license"], "restricted");
+    let plan = env.run_json(["open", "--dry-run", "rpin:long-name-doc#page=1"]);
+    assert_eq!(plan["action"], "reveal_in_file_manager");
+
+    // On Windows volumes with 8.3 short-name generation enabled, also verify an
+    // asset stored with a short filename enforces quarantine when resolving the
+    // long filename.
+    #[cfg(windows)]
+    {
+        let short_out = Command::new("cmd")
+            .args([
+                "/C",
+                "for",
+                "%I",
+                "in",
+                &format!("\"{}\"", long_file.display()),
+                "do",
+                "@echo",
+                "%~snxI",
+            ])
+            .output()
+            .unwrap();
+        let short_name = String::from_utf8_lossy(&short_out.stdout).trim().to_owned();
+        if !short_name.is_empty() && short_name != "very-long-quarantined-document.pdf" {
+            let env2 = TestEnv::new();
+            env2.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
+            env2.run_text([
+                "add",
+                long_file.to_str().unwrap(),
+                "--alias",
+                "long-via-short",
+            ]);
+            // Record a separate quarantined row stored under the 8.3 short name
+            // (as could arrive from a manifest) and verify resolution catches it.
+            let conn = rusqlite::Connection::open(&env2.db_path).unwrap();
+            conn.execute(
+                "INSERT INTO assets (asset_id, entry_kind, root_name, relative_path, sensitivity, license, quarantine)
+                 VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'file', 'manuals', ?1, 'confidential', 'restricted', 1)",
+                rusqlite::params![short_name],
+            )
+            .unwrap();
+            let resolved_short = env2.run_json(["resolve", "rpin:long-via-short#page=1"]);
+            assert_eq!(resolved_short["policy"]["quarantine"], true);
+            let plan_short = env2.run_json(["open", "--dry-run", "rpin:long-via-short#page=1"]);
+            assert_eq!(plan_short["action"], "reveal_in_file_manager");
+        }
+    }
+}

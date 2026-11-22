@@ -96,9 +96,10 @@ impl Application {
                 &outcome.canonical_reference
             };
             copy_to_clipboard(copy_text).map_err(|error| {
+                let db_arg = format_cli_path_arg(&self.db_path);
                 RpinError::handler_unavailable(format!(
-                    "Capture saved as {}. Clipboard copy failed: {}. To retry the copy, run rpin history copy {event_id} using the same registry ({}).",
-                    outcome.canonical_reference, error.detail, self.db_path.display()
+                    "Capture saved as {}. Clipboard copy failed: {}. To retry the copy, run: rpin --db {db_arg} history copy {event_id}",
+                    outcome.canonical_reference, error.detail
                 ))
             })?;
         }
@@ -205,4 +206,10 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
     Err(RpinError::handler_unavailable(
         "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
     ))
+}
+
+fn format_cli_path_arg(path: &Path) -> String {
+    let raw = path.display().to_string();
+    let escaped = raw.replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }

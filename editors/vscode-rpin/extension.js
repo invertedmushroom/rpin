@@ -21,6 +21,32 @@ function selectionLineRange(selection) {
 }
 
 /**
+ * Build the argument array for `rpin capture`, recording the extension's
+ * intended clipboard format in capture history while leaving clipboard delivery
+ * to VS Code.
+ *
+ * @param {string} filePath
+ * @param {string} lineRange
+ * @param {{ pinGit: boolean, copyAsMarkdown: boolean }} options
+ * @returns {string[]}
+ */
+function buildCaptureArgs(filePath, lineRange, { pinGit, copyAsMarkdown }) {
+  const args = [
+    "capture",
+    filePath,
+    "--lines",
+    lineRange,
+    "--json",
+    "--copied-form",
+    copyAsMarkdown ? "markdown" : "uri",
+  ];
+  if (pinGit) {
+    args.push("--pin-git");
+  }
+  return args;
+}
+
+/**
  * Invoke `rpin capture` using a direct argument array (`execFile`, never a shell string).
  *
  * @param {boolean} pinGit
@@ -45,10 +71,7 @@ async function captureActiveSelection(pinGit) {
   const lineRange = selectionLineRange(editor.selection);
   const filePath = editor.document.uri.fsPath;
 
-  const args = ["capture", filePath, "--lines", lineRange, "--json"];
-  if (pinGit) {
-    args.push("--pin-git");
-  }
+  const args = buildCaptureArgs(filePath, lineRange, { pinGit, copyAsMarkdown });
 
   const env = { ...process.env, RPIN_CAPTURE_SOURCE: "vscode" };
   execFile(rpinExe, args, { windowsHide: true, env }, async (error, stdout, stderr) => {
@@ -106,4 +129,5 @@ module.exports = {
   activate,
   deactivate,
   selectionLineRange,
+  buildCaptureArgs,
 };

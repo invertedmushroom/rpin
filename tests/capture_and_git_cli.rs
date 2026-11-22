@@ -447,3 +447,41 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     assert_eq!(resolved_v2["verification"]["revision"], commit2_full);
     env.run_err(["resolve", "rpin:machine-17-ladder"], 22, "missing_file");
 }
+
+#[test]
+fn capture_succeeds_for_unchanged_file_dated_before_1970() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let env = TestEnv::new();
+    let docs_dir = env.root().join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    let archive_txt = docs_dir.join("legacy-1969.txt");
+    fs::write(&archive_txt, b"line 1\nline 2\n").unwrap();
+
+    let pre_epoch = UNIX_EPOCH
+        .checked_sub(Duration::from_secs(86_400))
+        .expect("1969-12-31 must be representable in SystemTime");
+    let file = fs::File::options().write(true).open(&archive_txt).unwrap();
+    if file.set_modified(pre_epoch).is_err() {
+        return;
+    }
+    drop(file);
+
+    env.run_text(["root", "add", "docs", docs_dir.to_str().unwrap()]);
+    let captured = env.run_json([
+        "capture",
+        archive_txt.to_str().unwrap(),
+        "--alias",
+        "legacy-1969",
+        "--lines",
+        "1-2",
+        "--json",
+    ]);
+    assert_eq!(captured["created"], true);
+    assert_eq!(captured["canonical_reference"], "rpin:legacy-1969#L1-L2");
+
+    let history = env.run_json(["history", "--asset", "legacy-1969"]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    let resolved = env.run_json(["resolve", "rpin:legacy-1969#L1-L2"]);
+    assert_eq!(resolved["verification"]["state"], "verified");
+}

@@ -33,11 +33,65 @@ use opener::{LaunchPlan, execute_launch, plan_launch};
 use reference::Fragment;
 use registry::{AddOptions, License, Registry, RpinError, Sensitivity};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopiedForm {
+    Uri,
+    Markdown,
+}
+
+impl CopiedForm {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uri => "uri",
+            Self::Markdown => "markdown",
+        }
+    }
+
+    /// Parse a CLI copy-form value (`uri` or `markdown`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidReference` for any unsupported copy form.
+    pub fn parse_str(raw: &str) -> Result<Self, RpinError> {
+        match raw {
+            "uri" => Ok(Self::Uri),
+            "markdown" => Ok(Self::Markdown),
+            _ => Err(RpinError::invalid(format!(
+                "invalid --copied-form '{raw}'; expected 'uri' or 'markdown'"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CaptureOutputFlags {
     pub markdown: bool,
     pub json: bool,
     pub copy: bool,
+    pub copied_form: Option<CopiedForm>,
+}
+
+impl CaptureOutputFlags {
+    #[must_use]
+    pub const fn copy_requested(self) -> bool {
+        self.copy || self.copied_form.is_some()
+    }
+
+    #[must_use]
+    pub const fn effective_copied_form(self) -> Option<CopiedForm> {
+        if let Some(form) = self.copied_form {
+            Some(form)
+        } else if self.copy {
+            Some(if self.markdown {
+                CopiedForm::Markdown
+            } else {
+                CopiedForm::Uri
+            })
+        } else {
+            None
+        }
+    }
 }
 
 /// Configure a background child [`Command`] so it never creates or flashes a
@@ -260,12 +314,27 @@ pub fn parse_capture_options(
                 out_flags.copy = true;
                 index += 1;
             }
+            "--copied-form" => {
+                if out_flags.copied_form.is_some() {
+                    return Err(RpinError::invalid(
+                        "cannot specify --copied-form multiple times",
+                    ));
+                }
+                let value = next_flag_value(flags, index, flag)?;
+                out_flags.copied_form = Some(CopiedForm::parse_str(value)?);
+                index += 2;
+            }
             other => {
                 return Err(RpinError::invalid(format!(
                     "unrecognized option for rpin capture: '{other}'"
                 )));
             }
         }
+    }
+    if out_flags.copy && out_flags.copied_form.is_some() {
+        return Err(RpinError::invalid(
+            "cannot combine --copy with --copied-form",
+        ));
     }
     Ok((options, out_flags))
 }
