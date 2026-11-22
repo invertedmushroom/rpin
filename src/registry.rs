@@ -9,7 +9,6 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{
@@ -20,6 +19,12 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 pub use crate::capture::{CaptureOptions, CaptureRevision};
+pub(crate) use crate::git::{resolve_git_head, verify_git_revision};
+pub use crate::history::{HistoryFilter, StoredCapture};
+pub(crate) use crate::metadata::{merge_tag_lists, normalize_tags};
+pub use crate::metadata::{
+    extract_markdown_frontmatter, parse_tag, parse_tag_list, validate_notes, validate_title,
+};
 use crate::reference::{
     ErrorKind, Fragment, ParseError, Reference, generate_asset_id, is_asset_id, parse_alias,
     parse_asset_ident, validate_member,
@@ -261,74 +266,6 @@ pub struct RootSummary {
     pub exists: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryFilter {
-    pub limit: usize,
-    pub asset: Option<String>,
-}
-
-impl Default for HistoryFilter {
-    fn default() -> Self {
-        Self {
-            limit: 50,
-            asset: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StoredCapture {
-    pub schema_version: u32,
-    pub event_id: i64,
-    pub created_at: i64,
-    pub asset_id: String,
-    pub canonical_reference: String,
-    pub markdown_link: String,
-    pub root: String,
-    pub relative_path: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub members: Vec<String>,
-    pub fragment: Option<Fragment>,
-    pub source: String,
-    pub copy_requested: bool,
-    pub copied_form: Option<String>,
-    pub asset_created: bool,
-}
-
-type CaptureHistoryRow = (
-    i64,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    bool,
-    Option<String>,
-    bool,
-);
-
-fn capture_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureHistoryRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-        row.get::<_, i32>(10)? != 0,
-        row.get(11)?,
-        row.get::<_, i32>(12)? != 0,
-    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -579,118 +516,6 @@ impl Registry {
         )
         .map_err(|e| RpinError::invalid(format!("failed to initialize registry schema: {e}")))?;
         Ok(Self { conn })
-    }
-
-    /// List durable capture history, newest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns `InvalidReference` for an invalid limit or asset identifier and
-    /// on corrupt stored history.
-    pub fn list_capture_history(
-        &self,
-        filter: &HistoryFilter,
-    ) -> Result<Vec<StoredCapture>, RpinError> {
-        if filter.limit == 0 || filter.limit > 500 {
-            return Err(RpinError::invalid(
-                "capture history limit must be between 1 and 500",
-            ));
-        }
-        let asset_id = filter
-            .asset
-            .as_deref()
-            .map(|asset| self.load_asset(asset).map(|record| record.asset_id))
-            .transpose()?;
-
-        let limit = i64::try_from(filter.limit)
-            .map_err(|_| RpinError::invalid("capture history limit is too large"))?;
-        let columns = "event_id, created_at, asset_id, canonical_reference, markdown_link,
-                       root_name, relative_path, members_json, fragment_json, source,
-                       copy_requested, copied_form, asset_created";
-        let rows: Vec<CaptureHistoryRow> = if let Some(asset_id) = asset_id {
-            let mut stmt = self
-                .conn
-                .prepare(&format!(
-                    "SELECT {columns} FROM capture_history
-                     WHERE asset_id = ?1 ORDER BY event_id DESC LIMIT ?2"
-                ))
-                .map_err(|e| {
-                    RpinError::invalid(format!("failed to prepare asset capture history: {e}"))
-                })?;
-            stmt.query_map(params![asset_id, limit], capture_history_row)
-                .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
-        } else {
-            let mut stmt = self
-                .conn
-                .prepare(&format!(
-                    "SELECT {columns} FROM capture_history
-                     ORDER BY event_id DESC LIMIT ?1"
-                ))
-                .map_err(|e| {
-                    RpinError::invalid(format!("failed to prepare capture history: {e}"))
-                })?;
-            stmt.query_map(params![limit], capture_history_row)
-                .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
-        };
-
-        let mut captures = Vec::new();
-        for row in rows {
-            let (
-                event_id,
-                created_at,
-                asset_id,
-                canonical_reference,
-                markdown_link,
-                root,
-                relative_path,
-                members_json,
-                fragment_json,
-                source,
-                copy_requested,
-                copied_form,
-                asset_created,
-            ) = row;
-            let members = serde_json::from_str(&members_json)
-                .map_err(|_| RpinError::invalid("corrupt capture history members"))?;
-            let fragment = fragment_json
-                .map(|raw| serde_json::from_str(&raw))
-                .transpose()
-                .map_err(|_| RpinError::invalid("corrupt capture history fragment"))?;
-            captures.push(StoredCapture {
-                schema_version: 1,
-                event_id,
-                created_at,
-                asset_id,
-                canonical_reference,
-                markdown_link,
-                root,
-                relative_path,
-                members,
-                fragment,
-                source,
-                copy_requested,
-                copied_form,
-                asset_created,
-            });
-        }
-        Ok(captures)
-    }
-
-    pub(crate) fn history_clipboard_text(&self, event_id: i64) -> Result<String, RpinError> {
-        self.conn
-            .query_row(
-                "SELECT CASE copied_form WHEN 'markdown' THEN markdown_link ELSE canonical_reference END
-                 FROM capture_history WHERE event_id = ?1",
-                [event_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to read capture event {event_id}: {e}")))?
-            .ok_or_else(|| RpinError::invalid(format!("capture history event {event_id} does not exist")))
     }
 
     /// Resolve the default machine-local SQLite registry path, honoring
@@ -1938,174 +1763,6 @@ fn matching_root_locations_conn(
     Ok(matches)
 }
 
-/// Validate and trim a single-line asset display title.
-///
-/// # Errors
-///
-/// Returns `InvalidReference` if the title is empty after trimming or contains
-/// newline characters.
-pub fn validate_title(raw: &str) -> Result<String, RpinError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(RpinError::invalid("title must not be empty"));
-    }
-    if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.chars().any(char::is_control) {
-        return Err(RpinError::invalid(
-            "title must be a single line without control characters",
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Validate and trim asset provenance/context notes.
-///
-/// # Errors
-///
-/// Returns `InvalidReference` if the notes string is empty after trimming.
-pub fn validate_notes(raw: &str) -> Result<String, RpinError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(RpinError::invalid("notes must not be empty"));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Validate and normalize a single tag token to lowercase ASCII (`a-z`, `0-9`,
-/// `-`, `_`, `.`, `/`).
-///
-/// # Errors
-///
-/// Returns `InvalidReference` if the tag is empty, longer than 64 characters,
-/// starts/ends with punctuation, or contains unsupported characters.
-pub fn parse_tag(raw: &str) -> Result<String, RpinError> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    if normalized.is_empty() || normalized.len() > 64 {
-        return Err(RpinError::invalid(
-            "tag must be 1..=64 characters after trimming",
-        ));
-    }
-    let bytes = normalized.as_bytes();
-    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
-        return Err(RpinError::invalid(format!(
-            "tag '{raw}' must start and end with an ASCII letter or digit"
-        )));
-    }
-    if normalized.contains("..") || normalized.contains("//") {
-        return Err(RpinError::invalid(format!(
-            "tag '{raw}' must not contain '..' or '//'"
-        )));
-    }
-    if !bytes.iter().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b'/')
-    }) {
-        return Err(RpinError::invalid(format!(
-            "tag '{raw}' contains unsupported characters (allowed: a-z, 0-9, -, _, ., /)"
-        )));
-    }
-    Ok(normalized)
-}
-
-/// Parse a tag argument that may contain a single tag or a comma/semicolon-separated
-/// list of tags (e.g. `okuma` or `plc;okuma,atc`).
-///
-/// # Errors
-///
-/// Returns `InvalidReference` if no tags are present or any tag is invalid.
-pub fn parse_tag_list(raw: &str) -> Result<Vec<String>, RpinError> {
-    let parts: Vec<&str> = raw
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return Err(RpinError::invalid("tag value must not be empty"));
-    }
-    let mut out = Vec::with_capacity(parts.len());
-    for part in parts {
-        let tag = parse_tag(part)?;
-        if !out.contains(&tag) {
-            out.push(tag);
-        }
-    }
-    Ok(out)
-}
-
-pub(crate) fn normalize_tags(raw_tags: &[String]) -> Result<Vec<String>, RpinError> {
-    let mut set = std::collections::BTreeSet::new();
-    for raw in raw_tags {
-        for tag in parse_tag_list(raw)? {
-            set.insert(tag);
-        }
-    }
-    Ok(set.into_iter().collect())
-}
-
-fn merge_tag_lists(a: &[String], b: &[String], c: &[String]) -> Vec<String> {
-    let mut set = std::collections::BTreeSet::new();
-    for item in a.iter().chain(b.iter()).chain(c.iter()) {
-        set.insert(item.clone());
-    }
-    set.into_iter().collect()
-}
-
-/// Read-only extraction of `title` and `tags` from Markdown YAML frontmatter
-/// (`---\ntitle: ...\ntags: [a, b]\n---`) at the top of `.md` / `.markdown` files.
-#[must_use]
-pub fn extract_markdown_frontmatter(path: &Path) -> (Option<String>, Vec<String>) {
-    let is_md = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
-    if !is_md {
-        return (None, Vec::new());
-    }
-    let Ok(file) = File::open(path) else {
-        return (None, Vec::new());
-    };
-    let mut buf = Vec::with_capacity(4096);
-    if file.take(4096).read_to_end(&mut buf).is_err() {
-        return (None, Vec::new());
-    }
-    // Decode the longest valid UTF-8 prefix so a 4 KB window that ends in the
-    // middle of a multi-byte character still yields the frontmatter above it.
-    let text = match std::str::from_utf8(&buf) {
-        Ok(text) => text,
-        Err(partial) => std::str::from_utf8(&buf[..partial.valid_up_to()]).unwrap_or(""),
-    };
-    parse_yaml_frontmatter_block(text)
-}
-
-fn parse_yaml_frontmatter_block(text: &str) -> (Option<String>, Vec<String>) {
-    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = stripped.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return (None, Vec::new());
-    }
-    let mut title: Option<String> = None;
-    let mut tags = std::collections::BTreeSet::new();
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
-            return (title, tags.into_iter().collect());
-        }
-        if let Some(rest) = trimmed.strip_prefix("title:") {
-            let unquoted = rest.trim().trim_matches(['"', '\'']);
-            if let Ok(valid) = validate_title(unquoted) {
-                title = Some(valid);
-            }
-        } else if let Some(rest) = trimmed.strip_prefix("tags:") {
-            let bracket_trimmed = rest.trim().trim_start_matches('[').trim_end_matches(']');
-            for token in bracket_trimmed.split([',', ';']) {
-                let candidate = token.trim().trim_matches(['"', '\'']);
-                if let Ok(valid_tag) = parse_tag(candidate) {
-                    tags.insert(valid_tag);
-                }
-            }
-        }
-    }
-    (None, Vec::new())
-}
-
 fn asset_matches_query(
     record: &AssetRecord,
     aliases: &[String],
@@ -2589,7 +2246,7 @@ fn match_member_in_dir(dir: &Path, requested: &str) -> Result<String, RpinError>
     }
 }
 
-fn compute_bytes_sha256(bytes: &[u8]) -> String {
+pub(crate) fn compute_bytes_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -2770,149 +2427,6 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
         )));
     }
     Ok(())
-}
-
-fn run_git_command(dir: &Path, args: &[&str]) -> Result<std::process::Output, RpinError> {
-    let mut cmd = Command::new("git");
-    crate::hide_console_window(cmd.arg("-C").arg(dir).args(args))
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to invoke git: {e}")))
-}
-
-fn locate_enclosing_git_repo(
-    canonical_root: &Path,
-    target_file: &Path,
-) -> Result<(PathBuf, String), RpinError> {
-    let parent_dir = target_file
-        .parent()
-        .ok_or_else(|| RpinError::missing_file("target file has no parent directory"))?;
-    let toplevel_out = run_git_command(parent_dir, &["rev-parse", "--show-toplevel"])?;
-    if !toplevel_out.status.success() {
-        return Err(RpinError::missing_file(format!(
-            "file '{}' is not inside a git repository",
-            target_file.display()
-        )));
-    }
-    let toplevel_str = String::from_utf8_lossy(&toplevel_out.stdout)
-        .trim()
-        .to_owned();
-    let canonical_repo = canonicalize_clean(Path::new(&toplevel_str)).map_err(|e| {
-        RpinError::missing_file(format!("failed to canonicalize git repository root: {e}"))
-    })?;
-    if relative_components_within(&canonical_repo, canonical_root).is_none() {
-        return Err(RpinError::missing_file(
-            "enclosing git repository is outside the asset's storage root",
-        ));
-    }
-    let repo_rel_parts = relative_components_within(target_file, &canonical_repo)
-        .ok_or_else(|| RpinError::missing_file("target file escapes its git repository root"))?;
-    if repo_rel_parts.is_empty() {
-        return Err(RpinError::invalid(
-            "git target cannot be the repository root",
-        ));
-    }
-    Ok((canonical_repo, repo_rel_parts.join("/")))
-}
-
-pub(crate) fn resolve_git_head(
-    canonical_root: &Path,
-    target_file: &Path,
-) -> Result<String, RpinError> {
-    let (canonical_repo, _) = locate_enclosing_git_repo(canonical_root, target_file)?;
-    let output = run_git_command(&canonical_repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    if !output.status.success() {
-        return Err(RpinError::missing_file("git repository has no HEAD commit"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .to_ascii_lowercase())
-}
-
-pub(crate) fn verify_git_revision(
-    canonical_root: &Path,
-    target_file: &Path,
-    rev_prefix: &str,
-) -> Result<(String, String, u64), RpinError> {
-    let normalized_prefix = rev_prefix.to_ascii_lowercase();
-    if !(7..=64).contains(&normalized_prefix.len())
-        || !normalized_prefix.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(RpinError::invalid(
-            "git revision must be 7 to 64 hexadecimal characters",
-        ));
-    }
-
-    let (canonical_repo, repo_rel_path) = locate_enclosing_git_repo(canonical_root, target_file)?;
-
-    // Expand the hex prefix strictly against object IDs (never branches or tags).
-    let disambig_arg = format!("--disambiguate={normalized_prefix}");
-    let disambig_out = run_git_command(&canonical_repo, &["rev-parse", &disambig_arg])?;
-    if !disambig_out.status.success() {
-        return Err(RpinError::missing_file(format!(
-            "git revision '{normalized_prefix}' could not be queried"
-        )));
-    }
-
-    let candidates: Vec<String> = String::from_utf8_lossy(&disambig_out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-
-    let mut matching_commits = Vec::new();
-    for oid in candidates {
-        if !oid.starts_with(&normalized_prefix) {
-            continue;
-        }
-        let type_out = run_git_command(&canonical_repo, &["cat-file", "-t", &oid])?;
-        if type_out.status.success() && String::from_utf8_lossy(&type_out.stdout).trim() == "commit"
-        {
-            matching_commits.push(oid);
-        }
-    }
-
-    let full_commit = match matching_commits.as_slice() {
-        [] => {
-            return Err(RpinError::missing_file(format!(
-                "git commit '{normalized_prefix}' not found in repository"
-            )));
-        }
-        [single] => single.clone(),
-        _ => {
-            return Err(RpinError::invalid(format!(
-                "ambiguous git revision prefix '{normalized_prefix}' ({} matching commits)",
-                matching_commits.len()
-            )));
-        }
-    };
-
-    let object_spec = format!("{full_commit}:{repo_rel_path}");
-    let type_out = run_git_command(&canonical_repo, &["cat-file", "-t", &object_spec])?;
-    if !type_out.status.success() || String::from_utf8_lossy(&type_out.stdout).trim() != "blob" {
-        return Err(RpinError::missing_file(format!(
-            "'{repo_rel_path}' does not exist as a file in git commit {full_commit}"
-        )));
-    }
-
-    let blob_out = run_git_command(&canonical_repo, &["cat-file", "blob", &object_spec])?;
-    if !blob_out.status.success() {
-        return Err(RpinError::missing_file(format!(
-            "failed to read git blob '{object_spec}'"
-        )));
-    }
-
-    let blob_sha = compute_bytes_sha256(&blob_out.stdout);
-    let blob_size = u64::try_from(blob_out.stdout.len()).unwrap_or(0);
-
-    let (disk_sha, disk_size) = compute_file_sha256(target_file)?;
-    if disk_sha != blob_sha || disk_size != blob_size {
-        return Err(RpinError::missing_file(format!(
-            "working tree file '{repo_rel_path}' does not match pinned git commit {full_commit}"
-        )));
-    }
-
-    Ok((full_commit, blob_sha, blob_size))
 }
 
 pub(crate) fn extract_mtime_ns(metadata: &fs::Metadata) -> Option<i64> {

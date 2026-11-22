@@ -15,7 +15,10 @@
 pub mod application;
 pub mod audit;
 pub mod capture;
+pub mod git;
+pub mod history;
 pub mod manifest;
+pub mod metadata;
 pub mod opener;
 pub mod protocol;
 pub mod reference;
