@@ -1,5 +1,7 @@
 //! `rpin` CLI entry point.
 
+mod cli_help;
+
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,21 +17,16 @@ use rpin::{
     capture_with_db_source, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
 };
 
-const USAGE: &str = "usage: rpin [--db <path>] (--version | parse <ref> | root add <name> <path> [--tag <tag>]... | root list | list [--root <name>] [--tag <tag>]... [--query <text>] | history copy <event-id> | history [--limit <1..=500>] [--asset <asset>] [--json] | of <path> | audit [--json] | repair [--dry-run] [--text] [<asset>] | revalidate [--dry-run] [--json] <asset> | policy <asset> [--sensitivity <level>] [--license <kind>] [--quarantine | --unquarantine] [--admin --reason <text>] [--json] | meta <asset> [--title <text> | --clear-title] [--notes <text> | --clear-notes] [--tag <tag>]... [--untag <tag>]... [--json] | export [--root <name>] [--out <file>] | import [--dry-run] [--map-root <from>=<to>] <file> | add <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--sensitivity <level>] [--license <kind>] [--quarantine] | capture <path> [--alias <alias>] [--title <text>] [--notes <text>] [--tag <tag>]... [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy] | alias <asset> <alias> | alias retire <alias> | relink <asset> (<path> | --scan) | resolve [--json] [--batch] <ref>... | open [--dry-run] <ref> | install-protocol | uninstall-protocol | install-context-menu | uninstall-context-menu)";
-
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag] = raw_args.as_slice()
-        && (flag == "--version" || flag == "-V")
-    {
-        println!("rpin {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
+    if let Some(code) = handle_early_meta_flags(&raw_args) {
+        return code;
     }
 
     match run(&raw_args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliFailure::Usage) => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", cli_help::SHORT_USAGE);
             ExitCode::from(2)
         }
         Err(CliFailure::Domain(error)) => {
@@ -38,6 +35,46 @@ fn main() -> ExitCode {
         }
         Err(CliFailure::BatchExit(code)) => ExitCode::from(code),
     }
+}
+
+fn handle_early_meta_flags(args: &[String]) -> Option<ExitCode> {
+    let effective = match args {
+        [flag, _, rest @ ..] if flag == "--db" => rest,
+        other => other,
+    };
+    if let [flag] = effective
+        && (flag == "--version" || flag == "-V")
+    {
+        println!("rpin {}", env!("CARGO_PKG_VERSION"));
+        return Some(ExitCode::SUCCESS);
+    }
+    match maybe_handle_help(effective) {
+        Some(Ok(())) => Some(ExitCode::SUCCESS),
+        Some(Err(())) => {
+            eprintln!("{}", cli_help::SHORT_USAGE);
+            Some(ExitCode::from(2))
+        }
+        None => None,
+    }
+}
+
+fn maybe_handle_help(args: &[String]) -> Option<Result<(), ()>> {
+    let text = match args {
+        [flag] if cli_help::is_help_flag(flag) || flag == "help" => Some(cli_help::MAIN_HELP),
+        [cmd, topic] if cmd == "help" => cli_help::command_help(topic, None),
+        [cmd, topic, sub] if cmd == "help" => cli_help::command_help(topic, Some(sub)),
+        [cmd, flag] if !cmd.starts_with('-') && cli_help::is_help_flag(flag) => {
+            cli_help::command_help(cmd, None)
+        }
+        [cmd, sub, flag] if !cmd.starts_with('-') && cli_help::is_help_flag(flag) => {
+            cli_help::command_help(cmd, Some(sub))
+        }
+        _ => return None,
+    };
+    Some(text.map_or(Err(()), |body| {
+        println!("{body}");
+        Ok(())
+    }))
 }
 
 enum CliFailure {

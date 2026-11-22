@@ -1,92 +1,259 @@
 # Rootpin (`rpin`)
 
-A file exists in one authoritative location. Its contents, metadata, and relationships are reusable from anywhere.
+**One authoritative file. Stable, verifiable references to exact pages, lines, timestamps, and regions—from any app.**
 
-`rpin` (Rootpin) is a small OS-level registry and resolver for durable references to files and fragments of files. It is not tied to any note application:
+> **Status:** Active pre-release (`v0.1.0`) · **Core:** Portable Rust (`1.88+`) + SQLite · **OS integration:** Windows-first (`rpin:` URI handler, Explorer context menu, SumatraPDF, VS Code)
+
+`rpin` (Rootpin) is a local-first OS-level asset registry and reference resolver. Keep your manuals, schematics, PLC programs, photos, and videos wherever they already live on disk, and cite them anywhere with compact, durable URIs:
 
 ```text
-rpin:okuma-svc#page=142                  a page of a PDF manual
-rpin:machine-17-ladder@3f2a1c7#L220-L246 lines of a program at a Git revision
-rpin:repair-2026-10-photos/038.jpg       one photo in a job folder
-rpin:training-video#t=125,175            a time range in a video
+rpin:okuma-svc#page=142                  page 142 of a PDF manual
+rpin:machine-17-ladder@3f2a1c7#L220-L246 lines 220–246 at an exact Git commit
+rpin:repair-2026-10-photos/038.jpg       one photo inside a tracked job folder
+rpin:training-video#t=125,175            a 50-second interval in a video
+rpin:panel-wiring#xywh=120,80,340,210    a cropped pixel region in an image
 ```
 
-A reference can be pasted into Logseq, Obsidian, a README, an issue, or a report. When a user clicks the reference, `rpin` resolves the reference to the file's current location and opens the appropriate program (`SumatraPDF`, `VS Code`, a media player, or the file manager) at the referenced fragment.
+Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a README, or an engineering log. When clicked or resolved, `rpin` verifies the target on disk, enforces sensitivity and quarantine policy, and opens the exact fragment in an approved viewer (`SumatraPDF`, `VS Code`, `mpv`, a configured image viewer, or the file manager).
 
-## Capabilities
+---
 
-### Identity, Roots & Resolution
-- `rpin parse <ref>` — validate and canonicalize an `rpin:` (or `rpin://`) reference.
-- `rpin root add <name> <path>` / `rpin root list` — map or inspect local storage roots.
-- `rpin add <path> [--alias <alias>] [--sensitivity <level>] [--license <kind>] [--quarantine]` — register a file or folder asset under a configured storage root.
-- `rpin alias <asset> <alias>` / `rpin alias retire <alias>` — assign or retire an immutable alias.
-- `rpin list` — list registered assets, aliases, verification hashes, and policies as JSON.
-- `rpin resolve <ref>` — resolve a reference to its local path, fragment, policy, and verification status (`verified`, `folder_member`, or `directory`, `schema_version: 1` JSON).
+## Why Rootpin?
 
-### Capture & Opening
-- `rpin capture <path> [--alias <alias>] [--folder-member] [--page <N> | --lines <L> | --time <T> | --xywh <R>] [--pin-git | --rev <sha>] [--markdown] [--json] [--copy]` — idempotently register or reuse a standalone file asset (or address an enclosing folder asset with `--folder-member`), emit a canonical reference, Markdown link, or structured JSON, and optionally copy to the clipboard.
-- `rpin history [--limit <1..=500>] [--asset <asset>]` — inspect recent durable capture events without monitoring the operating-system clipboard.
-- `rpin history copy <event-id>` — copy a saved capture again. A clipboard failure prints the event’s retry command. It works even after the source file moves.
-- `rpin open [--dry-run] <ref>` — open a resolved PDF at `#page=N` in `SumatraPDF`, open code/text/PLC files at `#Lx-Ly` in `VS Code`, or reveal quarantined/unhandled files in the file manager.
-- `rpin install-protocol` / `rpin uninstall-protocol` — register or remove the windowless `rpin-open` per-user `rpin:` protocol handler on Windows (with foreign-handler ownership protection).
-- `rpin install-context-menu` / `rpin uninstall-context-menu` — register or remove per-user Windows Explorer actions for copying references and tracking folders. When copying a file outside registered roots, choose its containing storage folder in the native picker, then confirm a logical name and optional tags. **Track Folder** uses the folder already selected in Explorer.
-- [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) — VS Code extension providing `Rootpin: Copy Reference to Selection` and `Rootpin: Copy Git-Pinned Reference to Selection`.
-- [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) — `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) with a single shortcut inside the PDF viewer.
+- **Your files never move or change.** Source files are strictly read-only to the reference core. Rootpin stores only metadata, logical root mappings, and SHA-256 fingerprints in a local SQLite database.
+- **Identity survives moves and renames.** Every asset gets an immutable 128-bit Crockford Base32 ID plus optional human-readable aliases. If a file moves inside a storage root, `rpin repair` or `rpin relink` updates its path without breaking existing links.
+- **Fail-closed verification.** Before opening anything, Rootpin runs `parse → resolve → verify → policy → launch plan → spawn`. Silent hash drift, offline drives, unmapped roots, and quarantined files never launch the wrong file or fall back to arbitrary OS handlers.
+- **Not tied to any note app.** Plain-text `rpin:` URIs work anywhere links or Markdown are stored, and portable JSON manifests let teams share asset identities across machines without copying file bytes or leaking local paths.
 
-### Inspection, Audit & Recovery
-- `rpin of <path>` — reverse-lookup an on-disk file or folder to inspect its registered asset ID, aliases, policy, and live verification state (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`).
-- `rpin audit [--json]` — read-only health check across all roots and assets, distinguishing offline storage roots from missing files and in-place hash mismatches.
-- `rpin repair [--dry-run] [--text] [<asset>]` — scan for a moved file by size and SHA-256. Use `rpin repair --dry-run --text` to see what matched and what to do next. The default output is JSON.
-- `rpin revalidate [--dry-run] [--json] <asset>` — preview or explicitly accept an updated SHA-256, size, and modification time after an authorized in-place edit (such as saving embedded PDF annotations) while preserving asset ID and aliases.
-- `rpin policy <asset> [--admin --reason <text>] ...` — tighten sensitivity, license, or quarantine. Administrative downgrade or unquarantine requires an explicit reason and creates a local audit event.
-- `rpin relink <asset> (<path> | --scan)` — relink a moved or renamed file within its storage root explicitly or by unique SHA-256 scan.
+---
 
-### Portable Identities (Cross-Machine Manifests)
-- `rpin export [--root <name>] [--out <file>]` — export a metadata-only, versioned `PortableManifest` (`schema_version: 1`) containing logical roots, asset IDs, active and retired aliases, relative paths, SHA-256 hashes, and policies (never local paths or file bytes).
-- `rpin import [--dry-run] [--map-root <from>=<to>] <file>` — preview (`--dry-run`) or transactionally import a portable manifest with logical root remapping, on-disk verification and absent-file reporting, monotonic policy merging, and deterministic conflict refusal.
+## Quick Start
 
-## Development Installation
+### 1. Build and install
 
-Build both binaries from the repository:
+Requires Rust `1.88+`:
 
 ```powershell
-rtk cargo build
+git clone <repo-url>
+cd rpin
+cargo install --path .
 ```
 
-Register the debug `rpin-open.exe` as the per-user protocol handler and Explorer integration:
+This installs two binaries into Cargo's bin directory (typically `%USERPROFILE%\.cargo\bin` on Windows or `~/.cargo/bin` on Unix):
+
+- `rpin` — CLI for registering, capturing, resolving, auditing, repairing, and syncing references.
+- `rpin-open` — windowless GUI entry point for Windows `rpin:` protocol clicks, Explorer context menus, and `SumatraPDF` shortcuts.
+
+### 2. Map a logical storage root
+
+```powershell
+rpin root add manuals D:\manuals --tag reference
+```
+
+### 3. Capture a durable reference
+
+```powershell
+rpin capture D:\manuals\okuma-svc.pdf --alias okuma-svc --page 142 --markdown --copy
+```
+
+Outputs and copies:
+
+```markdown
+[okuma-svc.pdf p.142](rpin:okuma-svc#page=142)
+```
+
+### 4. Resolve and open
+
+```powershell
+# Inspect verified local path, fragment, policy, and metadata as JSON
+rpin resolve rpin:okuma-svc#page=142
+
+# Preview the viewer launch plan without spawning anything
+rpin open --dry-run rpin:okuma-svc#page=142
+
+# Open page 142 directly in SumatraPDF
+rpin open rpin:okuma-svc#page=142
+```
+
+### 5. Enable Windows click-to-open and Explorer actions (optional)
+
+```powershell
+rpin install-protocol
+rpin install-context-menu
+```
+
+Now clicking `[manual](rpin:okuma-svc#page=142)` in Windows apps opens directly at page 142 without flashing a console window, and right-clicking files or folders in Windows Explorer exposes **Copy Rootpin Reference** and **Track Folder** actions.
+
+---
+
+## Reference Syntax
+
+Both opaque (`rpin:<asset>...`) and authority (`rpin://<asset>...`) forms are accepted and canonicalized to `rpin:<asset>...`. Full grammar and normalization rules are specified in [`docs/contracts/reference-syntax.md`](docs/contracts/reference-syntax.md).
+
+| Component | Syntax | Example | Viewer / Behavior |
+| :--- | :--- | :--- | :--- |
+| **Asset ID or alias** | `<id \| alias>` | `rpin:01ARZ3NDEKTSV4RRFFQ69G5FAV` or `rpin:okuma-svc` | Immutable ID or alias (retired aliases stay resolvable) |
+| **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Verified against Git object SHA before opening |
+| **Folder member** | `/<member/path>` | `rpin:job-2026-10/038.jpg` | Contained member inside a tracked folder asset |
+| **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142` (validates page count) |
+| **Line / range** | `#L<start>[-L<end>]` | `rpin:ladder#L220-L246` | Opens `VS Code --goto <path>:<start>:1` (validates bounds) |
+| **Media time** | `#t=[npt:]<s>[,<e>]` | `rpin:training#t=02:05,02:55` | Opens `mpv` at start/end interval (W3C Media Fragments) |
+| **Image region** | `#xywh=[pixel:]x,y,w,h` | `rpin:wiring#xywh=120,80,340,210` | EXIF-aware bounds check; opens via `RPIN_IMAGE_VIEWER` |
+
+---
+
+## CLI Reference
+
+Run `rpin --help` for the full command list or `rpin <command> --help` for detailed flags and examples. Pass `--db <path>` before any command to target a non-default SQLite database.
+
+### Roots, Assets & Metadata
+
+| Command | Purpose |
+| :--- | :--- |
+| `rpin root add <name> <path> [--tag <tag>]...` | Map a logical root name to a local directory with optional default tags |
+| `rpin root list` | List configured storage roots as JSON |
+| `rpin add <path> [options]` | Register a file or folder asset (`--alias`, `--title`, `--notes`, `--tag`, `--sensitivity`, `--license`, `--quarantine`) |
+| `rpin alias <asset> <alias>` | Assign an immutable alias to an existing asset |
+| `rpin alias retire <alias>` | Permanently retire an alias (never reassigned to another asset) |
+| `rpin meta <asset> [options]` | Set/clear `--title`, `--notes`, `--tag`, `--untag` on an asset |
+| `rpin list [--root <name>] [--tag <tag>]... [-q <text>]` | List and filter registered assets as JSON |
+| `rpin parse <ref>` | Validate and canonicalize a reference without touching disk |
+| `rpin resolve [--json] [--batch] <ref>...` | Resolve one or more references to verified local paths and metadata |
+
+### Capture, History & Opening
+
+| Command | Purpose |
+| :--- | :--- |
+| `rpin capture <path> [options]` | Idempotently register/reuse a standalone file (or `--folder-member`), attach `--page`/`--lines`/`--time`/`--xywh` and `--pin-git`/`--rev`, output URI/`--markdown`/`--json`, and `--copy` |
+| `rpin history [--limit <1..=500>] [--asset <asset>]` | Inspect durable capture events without polling the OS clipboard |
+| `rpin history copy <event-id>` | Recopy a saved capture event (works even after the source file moves) |
+| `rpin open [--dry-run] <ref>` | Verify, enforce policy, and open in an approved viewer (or reveal in file manager) |
+| `rpin install-protocol` / `uninstall-protocol` | Register or remove the per-user Windows `rpin:` protocol handler |
+| `rpin install-context-menu` / `uninstall-context-menu` | Register or remove per-user Windows Explorer context-menu actions |
+
+### Inspection, Audit, Recovery & Policy
+
+| Command | Purpose |
+| :--- | :--- |
+| `rpin of <path>` | Reverse-lookup an on-disk path for its asset ID, aliases, policy, and live verification status |
+| `rpin audit [--json]` | Read-only integrity check distinguishing `offline_root`, `missing_file`, and `hash_mismatch` |
+| `rpin repair [--dry-run] [--text] [<asset>]` | Scan roots for moved files matching recorded size and SHA-256 |
+| `rpin relink <asset> (<path> \| --scan)` | Relink a moved or renamed file explicitly or by unique SHA-256 scan |
+| `rpin revalidate [--dry-run] [--json] <asset>` | Preview or accept an authorized in-place content change (e.g. saved PDF annotations) |
+| `rpin policy <asset> [options]` | Tighten `--sensitivity`, `--license`, or `--quarantine`; downgrades/unquarantine require `--admin --reason <text>` |
+
+### Cross-Machine Portability
+
+| Command | Purpose |
+| :--- | :--- |
+| `rpin export [--root <name>] [--out <file>]` | Export a metadata-only `PortableManifest` (`schema_version: 1`); hashes pending files and refuses to overwrite existing files |
+| `rpin import [--dry-run] [--map-root <from>=<to>] <file>` | Preview or transactionally import a manifest with root remapping, verification reporting, monotonic policy merge, and deterministic conflict refusal |
+
+---
+
+## Editor & OS Integrations
+
+- **VS Code** — [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) adds **Rootpin: Copy Reference to Selection** and **Rootpin: Copy Git-Pinned Reference to Selection**, with dirty-buffer protection so line numbers always match the saved file on disk.
+- **SumatraPDF** — [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) configures `ExternalViewers` shortcuts (`Ctrl+Shift+C` / `Ctrl+Shift+M`) to capture the currently viewed PDF page (`--page %p`) silently via `rpin-open.exe`.
+- **Windows Explorer** — `rpin install-context-menu` adds file and folder actions. Capturing a file outside registered roots prompts you to pick its storage root folder, logical name, and optional tags before copying the reference.
+- **Markdown Frontmatter** — Registering a `.md` file automatically extracts `title` and `tags` from YAML frontmatter (read-only) unless overridden by CLI flags.
+
+---
+
+## Safety & Design Guarantees
+
+- **Read-only source files (`SOURCE_ASSET_PROTECTION`):** Rootpin never writes, moves, renames, or deletes source assets. `rpin export --out` uses exclusive creation so an existing file can never be overwritten.
+- **Quarantine enforced everywhere:** Quarantined assets are never passed to viewers or previewers—`rpin open` only reveals them in the file manager. Quarantining a tracked directory automatically propagates downward to contained standalone files.
+- **Strict root containment:** Traversal segments, symlink escapes, Unicode normalization tricks, and imported manifest paths cannot escape their logical storage root.
+- **Unambiguous verification states:** `rpin resolve` and `rpin import` distinguish cryptographically verified standalone files (`verified`) from folder members (`folder_member`), directories (`directory`), and unverified/missing targets.
+- **No `unsafe` Rust:** The crate enforces `#![forbid(unsafe_code)]` via `Cargo.toml`.
+
+---
+
+## Configuration
+
+### Registry Database Location
+
+Checked in order:
+
+1. `--db <path>` CLI flag
+2. `RPIN_DB` environment variable
+3. Default OS data directory:
+   - Windows: `%LOCALAPPDATA%\rpin\registry.sqlite3`
+   - Linux / macOS: `$XDG_DATA_HOME/rpin/registry.sqlite3` (or `~/.local/share/rpin/registry.sqlite3`)
+
+### Environment Variables
+
+| Variable | Purpose |
+| :--- | :--- |
+| `RPIN_DB` | Override default SQLite registry path |
+| `RPIN_SUMATRAPDF` | Explicit path to `SumatraPDF.exe` |
+| `RPIN_VSCODE` | Explicit path to VS Code (`Code.exe` / `code`) |
+| `RPIN_MPV` | Explicit path to `mpv` for `#t=` video/audio fragments |
+| `RPIN_IMAGE_VIEWER` | Explicit viewer executable for `#xywh=` image regions |
+| `RPIN_FILE_MANAGER` | Override file manager executable used for reveal actions |
+| `RPIN_OPEN_EXE` | Explicit `rpin-open.exe` path for `install-protocol` / `install-context-menu` |
+
+### Exit Codes
+
+| Code | Meaning | Code | Meaning |
+| :---: | :--- | :---: | :--- |
+| `0` | Success | `21` | `unmapped_root` |
+| `2` | CLI usage error | `22` | `missing_file` |
+| `10` | `invalid_reference` | `23` | `ambiguous_relocation` |
+| `11` | `unsupported_fragment` | `30` | `handler_unavailable` |
+| `20` | `unknown_asset` | `31` | `policy_denied` |
+
+---
+
+## Development & Testing
+
+```powershell
+# Build debug binaries
+cargo build
+
+# Run formatting, strict clippy lints, and the full test suite
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+### Testing Windows protocol/context-menu handlers from a debug build
+
+Register the debug binary directly so rebuilds take effect without reinstalling:
 
 ```powershell
 .\target\debug\rpin.exe install-protocol
 .\target\debug\rpin.exe install-context-menu
 ```
 
-Rebuilds at the same paths need no reinstall. The registry continues to point to:
+Exact executable ownership is enforced by design: `install-*` and `uninstall-*` refuse to overwrite or remove a registration pointing to a different `rpin-open.exe`. Before switching between debug and installed binaries, unregister using the currently registered binary first.
 
-```text
-target\debug\rpin-open.exe
-```
-
-When moving development binaries to another directory, unregister with the old binary first:
-
-```powershell
-& "E:\packages\cargo\bin\rpin.exe" uninstall-protocol
-& "E:\packages\cargo\bin\rpin.exe" uninstall-context-menu
-```
-
-Then register with the new binary. Exact executable ownership is intentional: `install-*` and `uninstall-*` refuse to replace a handler that does not point to the current `rpin-open.exe`.
-
-Run the VS Code extension in development mode with:
+To test the VS Code extension in development mode:
 
 ```powershell
 code --extensionDevelopmentPath="$PWD\editors\vscode-rpin"
 ```
 
-The extension's `rpin.executablePath` setting can point to the absolute development `rpin.exe` path when `rpin` is not on `PATH`.
+Set `rpin.executablePath` in VS Code settings if your development `rpin.exe` is not on `PATH`.
+
+---
+
+## Roadmap
+
+Core identity, resolution, capture, history, audit/repair/revalidation, policy, metadata, and cross-machine portable manifests are implemented. Planned work tracked in [`docs/plan/product-roadmap.md`](docs/plan/product-roadmap.md):
+
+- Live click-through validation across Obsidian, Logseq, Joplin, OneNote, and browsers.
+- Shared read-only PDF page/region PNG rendering (`snapshot-on-copy` and plugin live previews).
+- Verified PDF annotation resolution (`#annot=<id>`, see [`docs/plan/annot.md`](docs/plan/annot.md)).
+- Scoped, read-only stdio MCP server backed by the same Rust core.
+
+---
 
 ## Documentation
 
-- [`docs/architecture.md`](docs/architecture.md): implemented architecture.
-- [`docs/invariants.md`](docs/invariants.md): system invariants and load-bearing rationale.
-- [`docs/contracts/`](docs/contracts/README.md): behavioral contracts across seams (`reference-syntax.md`, `resolve-json.md`).
-- [`docs/adr/`](docs/adr/README.md): architectural decision records.
-- [`docs/plan/`](docs/plan/README.md): product vision, roadmap, and PDF annotation design note (`product-vision.md`, `product-roadmap.md`, `annot.md`).
+- [`docs/architecture.md`](docs/architecture.md) — Implemented module map, state authority boundaries, and verification commands.
+- [`docs/invariants.md`](docs/invariants.md) — System invariants and load-bearing rationale.
+- [`docs/contracts/`](docs/contracts/README.md) — Behavioral contracts ([`reference-syntax.md`](docs/contracts/reference-syntax.md), [`resolve-json.md`](docs/contracts/resolve-json.md)).
+- [`docs/adr/`](docs/adr/README.md) — Architectural Decision Records.
+- [`docs/plan/`](docs/plan/README.md) — Product vision, roadmap, and PDF annotation design note.

@@ -21,10 +21,10 @@ use unicode_normalization::UnicodeNormalization;
 pub use crate::capture::{CaptureOptions, CaptureRevision};
 pub(crate) use crate::git::{resolve_git_head, verify_git_revision};
 pub use crate::history::{HistoryFilter, StoredCapture};
-pub(crate) use crate::metadata::{merge_tag_lists, normalize_tags};
 pub use crate::metadata::{
     extract_markdown_frontmatter, parse_tag, parse_tag_list, validate_notes, validate_title,
 };
+pub(crate) use crate::metadata::{merge_tag_lists, normalize_tags};
 use crate::reference::{
     ErrorKind, Fragment, ParseError, Reference, generate_asset_id, is_asset_id, parse_alias,
     parse_asset_ident, validate_member,

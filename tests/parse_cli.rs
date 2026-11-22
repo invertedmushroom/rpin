@@ -32,3 +32,60 @@ fn parse_failures_use_the_contracted_exit_codes() {
         assert!(stderr.starts_with(&format!("{kind}: ")), "{stderr}");
     }
 }
+
+#[test]
+fn help_flags_and_subcommand_help_exit_zero_on_stdout() {
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["help"],
+        vec!["--db", "unused.sqlite3", "--help"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(output.stderr, b"", "{args:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("Rootpin (rpin)"), "{stdout}");
+        assert!(stdout.contains("Exit Codes:"), "{stdout}");
+    }
+
+    for (args, needle) in [
+        (vec!["capture", "--help"], "--folder-member"),
+        (vec!["capture", "-h"], "--pin-git"),
+        (
+            vec!["--db", "unused.sqlite3", "capture", "--help"],
+            "--copy",
+        ),
+        (vec!["help", "capture"], "--markdown"),
+        (vec!["root", "--help"], "rpin root add"),
+        (vec!["root", "add", "--help"], "--tag"),
+        (vec!["help", "root", "add"], "rpin root list"),
+        (vec!["open", "--help"], "--dry-run"),
+        (vec!["policy", "--help"], "--unquarantine"),
+        (vec!["export", "--help"], "--out"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(output.stderr, b"", "{args:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(needle),
+            "expected '{needle}' in help for {args:?}, got:\n{stdout}"
+        );
+    }
+
+    let unknown = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["help", "nonexistent-command"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    assert_eq!(unknown.stdout, b"");
+    let stderr = String::from_utf8(unknown.stderr).unwrap();
+    assert!(stderr.contains("rpin --help"), "{stderr}");
+}
