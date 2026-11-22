@@ -6,14 +6,14 @@ whenToUse: Any PR, branch diff, or pre-merge audit.
 
 # Multi-Agent Code Review Tribunal (`00-orchestrator`)
 
-Single-agent reviews suffer from attention dilution ($8.7\%$ drop in comment odds per additional file) and alphabetical ordering bias ($64\%$ lower defect detection on late-positioned files). Orchestrate a **5-Specialist + 1-Verifier Tribunal** using the protocol below.
+Single-agent reviews suffer from attention dilution ($8.7\%$ drop in comment odds per additional file) and alphabetical ordering bias ($64\%$ lower defect detection on late-positioned files). Use the four specialist roles defined in Stage 2 and the verifier in Stage 3.
 
 ---
 
 ## Stage 1: Preflight & "Breaking the Alphabet" Semantic File Ordering
-1. Pin the merge-base (`git rev-parse <base>`) and compute diff heterogeneity (number of distinct file extensions/subsystems) and PR class (`Feature`, `Refactor`, or `Bug-Fix`).
+1. For a branch review, pin the merge base with `rtk git merge-base <base> HEAD`. Identify the affected file types and subsystems and the PR class (`Feature`, `Refactor`, or `Bug-Fix`).
 2. **Never inspect files in alphabetical order.** Sort modified files into a **Semantic Inspection Order** and display this order + its rationale at the top of the review (Baum's 6th Principle — preserve the human reviewer's line of thought):
-   - **Priority 0 (never summarized or compressed away):** Deletion-only hunks, deleted files, and removed or weakened tests — a removed guard, backpressure check, or test case is routinely the highest-risk part of a diff (`!INVARIANT [Test_Preservation_Law]`).
+   - **Priority 0 (never summarized or compressed away):** Inspect deletion-only hunks, deleted files, and weakened tests. Check what still enforces each affected guarantee against the [project invariants](../../../docs/invariants.md).
    - **Priority 1:** Core state transitions, authority/security seams, and public module interfaces.
    - **Priority 2:** Cross-file callers and data-flow adapters.
    - **Priority 3:** UI, mechanical DTOs, and test fixtures.

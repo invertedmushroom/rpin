@@ -48,35 +48,37 @@ Treat extracted structure as navigation evidence, not proof of runtime behavior.
 
 ---
 
-## 3. Orchestration Trigger Table (Tier 1 -> Tier 2/3 Routing)
+## 4. Skill routing
 
-When a task or modified file matches a signal below, load the mapped skill and owning reference BEFORE editing or finalizing:
+Use the installed skill that matches the task. Check project-specific claims against the owning source.
 
-| Phase | Observable Signal / Path Glob | Required Skill (Tier 2) | Owning Reference / Contract (Tier 3) |
-| :--- | :--- | :--- | :--- |
-| **Exploration** | Map the existing system, trace a feature, or explain a change’s impact | [`codebase-map`](.agents/skills/codebase-map/SKILL.md) | [`docs/architecture.md`](docs/architecture.md) |
-| **Pre-Change** | Designing/restructuring modules, interfaces, or seams | [`codebase-design`](.agents/skills/codebase-design/SKILL.md) | [`docs/architecture.md`](docs/architecture.md), [`docs/contracts/`](docs/contracts/README.md) |
-| **Pre-Change** | Ambiguous domain rules, ownership, or state transitions | [`domain-modeling`](.agents/skills/domain-modeling/SKILL.md) | [`docs/invariants.md`](docs/invariants.md), [`docs/adr/`](docs/adr/README.md) |
-| **Pre-Change** | Hard-to-reverse auth, migration, concurrency, or unverified claim | [`doubt-driven-development`](.agents/skills/doubt-driven-development/SKILL.md) | [`docs/invariants.md`](docs/invariants.md), [`docs/contracts/`](docs/contracts/README.md) |
-| **Pre-Change** | Rust crate trait dispatch, feature flags, or callback bounds | [`advanced-rust-integration`](.agents/skills/advanced-rust-integration/SKILL.md) | Resolved crate `manifest_path` via `cargo metadata` |
-| **In-Flight** | Bug report, flaky test, or performance regression | [`diagnosing-bugs`](.agents/skills/diagnosing-bugs/SKILL.md) | [`docs/invariants.md`](docs/invariants.md), [`docs/contracts/`](docs/contracts/README.md) |
-| **In-Flight** | Throwaway state-machine demo or UI variant exploration | [`prototype`](.agents/skills/prototype/SKILL.md) | [`.agents/skills/prototype/LOGIC.md`](.agents/skills/prototype/LOGIC.md) / [`UI.md`](.agents/skills/prototype/UI.md) |
-| **Post-Change** | Refactoring working code for clarity without behavior change | [`code-simplification`](.agents/skills/code-simplification/SKILL.md) | [`docs/invariants.md`](docs/invariants.md) (Chesterton's Fence check) |
-| **Post-Change** | Auditing a PR, branch diff, or invariant compliance | [`decision-pr-review`](.agents/skills/decision-pr-review/SKILL.md) | [System invariants](docs/invariants.md), [recorded decisions](docs/adr/README.md) |
-| **Post-Change** | Editing `.agents/skills/*`, `AGENTS.md`, or `docs/*.md` | [`writing-for-agents`](.agents/skills/writing-for-agents/SKILL.md) | For skill packaging, see [Skill Mechanics](.agents/skills/writing-for-agents/SKILL-MECHANICS.md). |
+| Task | Skill | Project evidence |
+| --- | --- | --- |
+| Multi-step reasoning or planning | [sot-paradigm-router](.agents/skills/sot-paradigm-router/SKILL.md) | Owning contract or implementation |
+| Explicit request to map a large, ambiguous, multi-session effort | [wayfinder](.agents/skills/wayfinder/SKILL.md) | [Plans](docs/plan/README.md) |
+| Explain existing behavior, trace a feature, or assess change impact | [codebase-map](.agents/skills/codebase-map/SKILL.md) | [Architecture](docs/architecture.md) |
+| Design a module or seam, clarify ownership, or evaluate a hard-to-reverse decision | [system-architect-atam](.agents/skills/system-architect-atam/SKILL.md) | [Architecture](docs/architecture.md), [invariants](docs/invariants.md), [ADRs](docs/adr/README.md) |
+| Inspect Rust crate behavior, feature flags, or callback bounds | [rust-source-inspection](.agents/skills/rust-source-inspection/SKILL.md) | Resolved crate source from `cargo metadata` |
+| Design tests around public behavior | [tdd](.agents/skills/tdd/SKILL.md) | [Contracts](docs/contracts/README.md) and the focused tests below |
+| Implement a complex algorithm or refactor across modules | [cmcts-solver](.agents/skills/cmcts-solver/SKILL.md) | [Contracts](docs/contracts/README.md), [invariants](docs/invariants.md) |
+| Diagnose a bug, failed test, or performance regression | [grounded-prm-debugger](.agents/skills/grounded-prm-debugger/SKILL.md) | Reproduction and [invariants](docs/invariants.md) |
+| Search by syntax or apply a repeated transformation | [ast-grep](.agents/skills/ast-grep/SKILL.md) | Matched source and its tests |
+| Resolve Windows shell, quoting, encoding, or path issues | [windows-shell](.agents/skills/windows-shell/SKILL.md) | Failing command and receiving program |
+| Review a PR or branch diff | [review-tribunal-orchestrator](.agents/skills/review-tribunal-orchestrator/SKILL.md) | [Invariants](docs/invariants.md), [recorded decisions](docs/adr/README.md) |
+| Diagram a software flow or system structure | [diagram-design](.agents/skills/diagram-design/SKILL.md) | [Architecture](docs/architecture.md) and the source behind each connection |
+| Write or revise reader-facing documentation | [verified-docs](.agents/skills/verified-docs/SKILL.md) | [Documentation index](README.md#documentation) |
+
+## 5. Execution guardrails
+
+- Keep interfaces small at real seams. Inline a layer when deleting it removes complexity without pushing its responsibilities into callers.
+- Preserve observable behavior when simplifying code. Check the [load-bearing rationale](docs/invariants.md#load-bearing-rationale-rejected-simplifications) before removing a guard.
+- Reproduce a reported defect with a focused executable check. Use the same check to verify the fix.
+- Keep transient prototype state in memory.
+- Start each delegated agent with a fresh context containing only the brief, artifact, and owning contract.
 
 ---
 
-## 4. Core Execution & Isolation Guardrails
-
-- **Deep Modules & Deletion Test (`codebase-design`):** Design deep modules (significant domain behavior behind a small, simple interface at a real seam). If deleting a layer removes complexity rather than duplicating it across callers, inline it.
-- **No Relocated Complexity (`code-simplification`):** Refactors must reduce the number of concepts a reader holds in mind, not merely move branches across more files.
-- **Tight Feedback Loop First (`diagnosing-bugs`):** Build a tight, red-capable, deterministic feedback loop before forming any bug hypothesis.
-- **Prototype Scope (`prototype`):** Keep transient prototype state in memory.
-- **Subagent Isolation:** When dispatching subagents for exploration, `DESIGN-IT-TWICE`, or `doubt-driven-development`, start them with a clean, isolated context window — pass only the explicit brief, artifact, and contract. Never fork the parent session's history: an inherited context anchors the subagent on prior reasoning and defeats adversarial review and independent design.
----
-
-## 5. Verification
+## 6. Verification
 
 | Change | Owning contract | Focused regression coverage |
 | --- | --- | --- |

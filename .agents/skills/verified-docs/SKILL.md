@@ -6,7 +6,7 @@ whenToUse: Creating or updating reader-facing project documentation.
 
 # Verified Docs
 
-Start with the reader's task and the [documentation map](../../../docs/README.md).
+Start with the reader's task and the [Rootpin documentation index](../../../README.md#documentation).
 When a fact changes, edit its owning page in the same change. If that edit
 answers the reader's question, it is enough.
 

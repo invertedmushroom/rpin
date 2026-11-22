@@ -13,9 +13,9 @@ before drawing a repository's behavior. Distinguish target design from verified
 behavior. Respect an explicitly requested format or established visual system;
 the linked palette and archetypes are the default for new HTML/SVG diagrams.
 
-For a full explanatory article, use the `concept-article` skill to own the
-argument and this skill for its software diagrams. Do not apply orthogonal
-connector rules to scientific curves, image assets, or ordinary icons.
+For a Markdown walkthrough with a software diagram, use
+[verified-docs](../verified-docs/SKILL.md) for the walkthrough. Orthogonal
+connector rules apply only to diagram edges.
 
 ## 1. Inventory topology
 
@@ -59,11 +59,11 @@ marks. It must not conceal invalid architecture connectors.
 ## 4. Verify and deliver
 
 ```sh
-rtk proxy python scripts/verify-diagram-geometry.py <output.html>
+rtk proxy python .agents/skills/diagram-design/scripts/verify-diagram-geometry.py <output.html>
 ```
 
-Resolve the checker from this skill's `scripts/` directory if the working
-directory differs. It checks every inline SVG for rectangle grid alignment,
+Run the [checker](scripts/verify-diagram-geometry.py) from the repository root.
+It checks every inline SVG for rectangle grid alignment,
 foreground rectangle collisions, and supported connector geometry. It does not
 establish topology correctness, node budget, text fit, connector clearance, or
 painter's order.

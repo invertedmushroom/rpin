@@ -25,4 +25,4 @@ Project contracts and trade-offs live under `docs/` at the repository root, not 
 When an implementation choice has multiple plausible designs (e.g., lock-free channel vs. mutex table):
 1. Expand 2 distinct candidate branches ($s_t \xrightarrow{a^{(1)}} s_{t+1}^{(1)}$ and $s_t \xrightarrow{a^{(2)}} s_{t+1}^{(2)}$).
 2. Score each branch using **Executable Equivalence / Test Verification** ($R_{\text{exec}} \in \{-1, +1\}$) plus Coupling/Cohesion impact.
-3. Prune the dominated branch and record the rejected branch's failure reason in `docs/adr/`.
+3. Drop the weaker candidate. Record the trade-off when it meets the [ADR criteria](../../../docs/adr/README.md).

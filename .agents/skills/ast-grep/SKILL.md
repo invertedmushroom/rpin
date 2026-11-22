@@ -13,8 +13,8 @@ Use `rg` for text and filenames. Use `ast-grep` when matches depend on syntax or
 Set the language and start with a narrow path. In patterns, `$NAME` captures one syntax node and `$$$ARGS` captures a sequence. Quote patterns with single quotes so the shell preserves dollar signs.
 
 ```sh
-rtk proxy ast-grep run --lang python --pattern 'subprocess.run($$$ARGS)' .autoresearch
-rtk proxy ast-grep run --lang python --pattern 'subprocess.run($$$ARGS)' --json .autoresearch
+rtk proxy ast-grep run --lang rust --pattern 'Command::new($PROGRAM)' src/bin/rpin-open.rs
+rtk proxy ast-grep run --lang rust --pattern 'Command::new($PROGRAM)' --json src/bin/rpin-open.rs
 ```
 
 Inspect the matched source before rewriting. Narrow the pattern or path when it catches unrelated code. Preview a replacement on the intended match set before applying it, then inspect the diff and run the affected checks.
