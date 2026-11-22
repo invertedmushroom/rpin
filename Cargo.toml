@@ -28,6 +28,7 @@ sha2 = "0.10"
 unicode-normalization = "0.1"
 
 [target."cfg(windows)".dependencies]
+clipboard-win = "5.4"
 winreg = { version = "0.56", features = ["transactions"] }
 
 [dev-dependencies]

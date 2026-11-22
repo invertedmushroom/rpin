@@ -3,8 +3,11 @@
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    io::Write,
     process::{Command, Stdio},
 };
 
@@ -177,38 +180,116 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
         return Ok(());
     }
 
-    if cfg!(windows) {
-        let system_root = std::env::var_os("SystemRoot")
-            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-        let clip_exe = PathBuf::from(system_root).join("System32").join("clip.exe");
-        let mut cmd = Command::new(clip_exe);
-        crate::hide_console_window(
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        );
-        let mut child = cmd.spawn().map_err(|e| {
-            RpinError::handler_unavailable(format!("failed to launch clip.exe: {e}"))
-        })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes()).map_err(|e| {
-                RpinError::handler_unavailable(format!("failed to write to clip.exe: {e}"))
-            })?;
+    copy_to_system_clipboard(text)
+}
+
+#[cfg(windows)]
+fn copy_to_system_clipboard(text: &str) -> Result<(), RpinError> {
+    clipboard_win::set_clipboard_string(text).map_err(|e| {
+        RpinError::handler_unavailable(format!("failed to write Windows clipboard: {e}"))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn copy_to_system_clipboard(text: &str) -> Result<(), RpinError> {
+    pipe_to_clipboard_command("pbcopy", &[], text).map_err(|err| match err {
+        ClipboardCommandError::NotFound => {
+            RpinError::handler_unavailable("pbcopy was not found on PATH")
         }
-        let status = child
-            .wait()
-            .map_err(|e| RpinError::handler_unavailable(format!("clip.exe wait failed: {e}")))?;
-        if status.success() {
-            return Ok(());
+        ClipboardCommandError::Failed(error) => error,
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_to_system_clipboard(text: &str) -> Result<(), RpinError> {
+    const WAYLAND_ORDER: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+    const X11_ORDER: &[(&str, &[&str])] = &[
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+        ("wl-copy", &[]),
+    ];
+
+    let candidates = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        WAYLAND_ORDER
+    } else {
+        X11_ORDER
+    };
+
+    let mut last_error: Option<RpinError> = None;
+    for (program, args) in candidates {
+        match pipe_to_clipboard_command(program, args, text) {
+            Ok(()) => return Ok(()),
+            Err(ClipboardCommandError::NotFound) => {}
+            Err(ClipboardCommandError::Failed(error)) => last_error = Some(error),
         }
-        return Err(RpinError::handler_unavailable(
-            "clip.exe exited with non-zero status",
-        ));
     }
 
+    Err(last_error.unwrap_or_else(|| {
+        RpinError::handler_unavailable(
+            "no clipboard utility found; install wl-copy, xclip, or xsel (or set RPIN_CLIPBOARD_FILE)",
+        )
+    }))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn copy_to_system_clipboard(_text: &str) -> Result<(), RpinError> {
     Err(RpinError::handler_unavailable(
         "clipboard copy is not configured on this platform; set RPIN_CLIPBOARD_FILE",
     ))
+}
+
+#[cfg(unix)]
+enum ClipboardCommandError {
+    NotFound,
+    Failed(RpinError),
+}
+
+#[cfg(unix)]
+fn pipe_to_clipboard_command(
+    program: &str,
+    args: &[&str],
+    text: &str,
+) -> Result<(), ClipboardCommandError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ClipboardCommandError::NotFound
+            } else {
+                ClipboardCommandError::Failed(RpinError::handler_unavailable(format!(
+                    "failed to launch {program}: {e}"
+                )))
+            }
+        })?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(text.as_bytes())
+    {
+        drop(stdin);
+        let _ = child.wait();
+        return Err(ClipboardCommandError::Failed(
+            RpinError::handler_unavailable(format!("failed to write to {program}: {e}")),
+        ));
+    }
+    let status = child.wait().map_err(|e| {
+        ClipboardCommandError::Failed(RpinError::handler_unavailable(format!(
+            "{program} wait failed: {e}"
+        )))
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(ClipboardCommandError::Failed(
+            RpinError::handler_unavailable(format!("{program} exited with non-zero status")),
+        ))
+    }
 }
 
 fn shell_path_arg(path: &Path) -> (&'static str, String) {
