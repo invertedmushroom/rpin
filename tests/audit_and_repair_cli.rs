@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use rpin::application::{Application, TrackRootRequest};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -121,6 +122,52 @@ fn failed_capture_history_insert_rolls_back_registration() {
     assert!(!env.clipboard_file.exists());
     db.execute_batch("DROP TRIGGER fail_history").unwrap();
     assert_eq!(env.run_json(args)["created"], true);
+}
+
+#[test]
+fn track_root_request_exposes_one_reusable_application_operation() {
+    let env = TestEnv::new();
+    let folder = env.root().join("Machine Documents");
+    let capture_file = folder.join("manual.pdf");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&capture_file, b"manual").unwrap();
+
+    let mut request = TrackRootRequest::draft(&folder);
+    assert_eq!(request.name, "machine-documents");
+    request.name = "manuals".to_owned();
+    request.tags = vec!["service".to_owned(), "machine-17".to_owned()];
+    request.must_contain = Some(capture_file);
+
+    let tracked = Application::new(&env.db_path)
+        .track_root_request(&request)
+        .unwrap();
+    assert_eq!(tracked.file_name().unwrap(), "Machine Documents");
+
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots[0]["root"], "manuals");
+    assert_eq!(
+        roots[0]["tags"],
+        serde_json::json!(["machine-17", "service"])
+    );
+}
+
+#[test]
+fn track_root_request_rejects_a_folder_that_does_not_contain_the_trigger_file() {
+    let env = TestEnv::new();
+    let folder = env.root().join("chosen");
+    let outside_file = env.root().join("outside").join("manual.pdf");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(outside_file.parent().unwrap()).unwrap();
+    fs::write(&outside_file, b"manual").unwrap();
+
+    let mut request = TrackRootRequest::draft(&folder);
+    request.name = "chosen".to_owned();
+    request.must_contain = Some(outside_file);
+    let error = Application::new(&env.db_path)
+        .track_root_request(&request)
+        .unwrap_err();
+    assert_eq!(error.kind, rpin::reference::ErrorKind::InvalidReference);
+    assert_eq!(env.run_json(["root", "list"]), serde_json::json!([]));
 }
 
 #[test]
@@ -299,7 +346,7 @@ fn windowless_capture_tracks_only_a_confirmed_containing_folder() {
     fs::create_dir(&sibling).unwrap();
     let file = parent.join("skica.pdf");
     fs::write(&file, b"sketch").unwrap();
-    let capture = |folder: &Path, tags: Option<&str>| {
+    let capture = |folder: &Path, name: Option<&str>, tags: Option<&str>| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
         cmd.args([
             "capture",
@@ -315,22 +362,25 @@ fn windowless_capture_tracks_only_a_confirmed_containing_folder() {
         .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
         .env("RPIN_NO_GUI_DIALOG", "1")
         .env("RPIN_TRACK_ROOT_FOLDER", folder)
-        .env("RPIN_TRACK_ROOT_NAME", "work")
+        .env_remove("RPIN_TRACK_ROOT_NAME")
         .env_remove("RPIN_TRACK_ROOT_TAGS");
+        if let Some(name) = name {
+            cmd.env("RPIN_TRACK_ROOT_NAME", name);
+        }
         if let Some(tags) = tags {
             cmd.env("RPIN_TRACK_ROOT_TAGS", tags);
         }
         cmd.output().unwrap().status.code()
     };
 
-    assert_eq!(capture(Path::new(""), Some("parts")), Some(0)); // Cancel picker
-    assert_eq!(capture(&root, None), Some(0)); // Cancel tag prompt
-    assert_eq!(capture(&sibling, Some("parts")), Some(10));
+    assert_eq!(capture(Path::new(""), Some("work"), Some("parts")), Some(0)); // Cancel picker
+    assert_eq!(capture(&root, None, Some("parts")), Some(0)); // Cancel form
+    assert_eq!(capture(&sibling, Some("work"), Some("parts")), Some(10));
     assert_eq!(env.run_json(["root", "list"]), serde_json::json!([]));
     assert_eq!(env.run_json(["history"]), serde_json::json!([]));
     assert!(!env.clipboard_file.exists());
 
-    assert_eq!(capture(&root, Some("parts")), Some(0));
+    assert_eq!(capture(&root, Some("work"), Some("parts")), Some(0));
     assert_eq!(
         env.run_json(["root", "list"])[0]["tags"],
         serde_json::json!(["parts"])

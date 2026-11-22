@@ -13,9 +13,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use rpin::application::{Application, CaptureSource};
+use rpin::application::{Application, CaptureSource, TrackRootRequest};
 use rpin::reference::ErrorKind;
-use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list, path_is_within};
+use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list};
 use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
 
 fn main() -> ExitCode {
@@ -105,92 +105,27 @@ fn track_folder(
     path: &Path,
     capture_file: Option<&Path>,
 ) -> Result<bool, RpinError> {
-    let canonical = canonicalize_clean(path).map_err(|e| {
-        RpinError::missing_file(format!(
-            "tracked folder could not be canonicalized '{}': {e}",
-            path.display()
-        ))
-    })?;
-    if !canonical.is_dir() {
-        return Err(RpinError::invalid(
-            "track-folder requires an existing directory",
-        ));
-    }
-    if let Some(file) = capture_file
-        && !path_is_within(file, &canonical)
-    {
-        return Err(RpinError::invalid(format!(
-            "Choose a storage folder containing '{}'. The selected folder was '{}'.",
-            file.display(),
-            canonical.display()
-        )));
-    }
-
-    let default_name = suggested_root_name(&canonical);
-    let Some(root_name) = prompt_track_value(
-        "RPIN_TRACK_ROOT_NAME",
-        "Track folder with Rootpin",
-        "Logical root name:",
-        &default_name,
-    )?
-    else {
+    let mut request = TrackRootRequest::draft(path);
+    request.must_contain = capture_file.map(Path::to_path_buf);
+    let Some((root_name, tags_raw)) = prompt_track_request(&request.name)? else {
         return Ok(false);
     };
-    let Some(tags_raw) = prompt_track_value(
-        "RPIN_TRACK_ROOT_TAGS",
-        "Track folder with Rootpin",
-        "Optional tags (comma or semicolon separated):",
-        "",
-    )?
-    else {
-        return Ok(false);
-    };
-    let tags = if tags_raw.trim().is_empty() {
+    request.name = root_name;
+    request.tags = if tags_raw.trim().is_empty() {
         Vec::new()
     } else {
         parse_tag_list(&tags_raw)?
     };
-    Application::new(db_path).track_root(root_name.trim(), &canonical, &tags)?;
+    Application::new(db_path).track_root_request(&request)?;
     Ok(true)
 }
 
-fn suggested_root_name(path: &Path) -> String {
-    let source = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("storage-root");
-    let mut name = String::new();
-    for ch in source.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            name.push(ch);
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-    let trimmed = name.trim_matches('-').to_owned();
-    let candidate = if trimmed.is_empty() {
-        "storage-root".to_owned()
-    } else if trimmed
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_lowercase)
-    {
-        trimmed
-    } else {
-        format!("root-{trimmed}")
-    };
-    candidate.chars().take(64).collect()
-}
-
-fn prompt_track_value(
-    env_name: &str,
-    title: &str,
-    prompt: &str,
-    default: &str,
-) -> Result<Option<String>, RpinError> {
-    if let Some(value) = std::env::var_os(env_name) {
-        let value = value.to_string_lossy().into_owned();
-        return Ok(Some(value));
+fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, RpinError> {
+    if let Some(name) = std::env::var_os("RPIN_TRACK_ROOT_NAME") {
+        let tags = std::env::var_os("RPIN_TRACK_ROOT_TAGS")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Ok(Some((name.to_string_lossy().into_owned(), tags)));
     }
     if std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
         return Ok(None);
@@ -203,16 +138,19 @@ fn prompt_track_value(
 
     let mut cmd = windows_powershell();
     cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Sta",
-            "-Command",
-            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $form = New-Object System.Windows.Forms.Form; $form.Text = $env:RPIN_PROMPT_TITLE; $form.Width = 420; $form.Height = 150; $form.StartPosition = 'CenterScreen'; $form.FormBorderStyle = 'FixedDialog'; $form.MaximizeBox = $false; $label = New-Object System.Windows.Forms.Label; $label.Text = $env:RPIN_PROMPT; $label.Left = 12; $label.Top = 12; $label.Width = 380; $box = New-Object System.Windows.Forms.TextBox; $box.Text = $env:RPIN_PROMPT_DEFAULT; $box.Left = 12; $box.Top = 40; $box.Width = 380; $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'OK'; $ok.Left = 220; $ok.Top = 75; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Left = 305; $cancel.Top = 75; $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $form.Controls.AddRange(@($label,$box,$ok,$cancel)); $form.AcceptButton = $ok; $form.CancelButton = $cancel; $result = $form.ShowDialog(); if ($result -eq [System.Windows.Forms.DialogResult]::OK) { 'OK:' + $box.Text } else { 'CANCEL' }",
-        ])
-        .env("RPIN_PROMPT", prompt)
-        .env("RPIN_PROMPT_TITLE", title)
-        .env("RPIN_PROMPT_DEFAULT", default);
-    read_folder_dialog(&mut cmd)
+        "-NoProfile",
+        "-NonInteractive",
+        "-Sta",
+        "-Command",
+        include_str!("track-root.ps1"),
+    ])
+    .env("RPIN_TRACK_ROOT_NAME_DEFAULT", default_name);
+    let Some(response) = read_folder_dialog(&mut cmd)? else {
+        return Ok(None);
+    };
+    let (name, tags): (String, String) = serde_json::from_str(&response)
+        .map_err(|e| RpinError::invalid(format!("invalid track-folder response: {e}")))?;
+    Ok(Some((name, tags)))
 }
 
 fn read_folder_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {

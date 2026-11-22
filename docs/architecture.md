@@ -35,7 +35,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog
 
-@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> prompt logical root name + tags -> Application::track_root -> existing name maps same canonical folder? reuse | different folder? policy_denied | absent? Registry::set_root_with_tags
+@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> one tab-navigable TrackRootRequest form -> Application::track_root_request -> existing name maps same canonical folder? reuse | different folder? policy_denied | absent? Registry::set_root_with_tags
 ```
 
 Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias immutability, source-asset protection) are indexed in [`invariants.md`](invariants.md).
@@ -45,7 +45,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | Module / path | Responsibility | State authority |
 | :--- | :--- | :--- |
 | `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, W3C Media Fragments (`#t=[npt:]`, `#xywh=[pixel:]`) canonicalization, and error exit codes | None |
-| `src/application.rs` | Typed workflows shared by terminal, GUI, and plugin adapters. Capture copies to the clipboard after the registry transaction commits. Interactive root tracking refuses to silently remap an existing name | Delegates to `registry` and `capture` |
+| `src/application.rs` | Typed workflows and drafts shared by terminal, GUI, and plugin adapters. `TrackRootRequest` owns root name, tags, folder, and capture-containment validation. Capture copies to the clipboard after the registry transaction commits | Delegates to `registry` and `capture` |
 | `src/registry.rs`, `src/registry/{types,store,resolve,scan,fs_util}.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`), typed SQL row mapping, root mappings with inherited tags, shared asset registration, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
 | `src/git.rs` | Enclosing Git repository lookup, `HEAD` commit resolution, and strict `@<commit-oid>` blob verification | None (invokes read-only `git` subprocesses) |
 | `src/metadata.rs` | Typed `title`, `notes`, and `tag` validation/normalization plus read-only Markdown YAML frontmatter extraction | None |

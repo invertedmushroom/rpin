@@ -13,7 +13,31 @@ use std::{
 
 use crate::CaptureOutputFlags;
 use crate::capture::{CaptureOptions, CaptureOutcome};
-use crate::registry::{HistoryFilter, Registry, RpinError, StoredCapture, canonicalize_clean};
+use crate::registry::{
+    HistoryFilter, Registry, RpinError, StoredCapture, canonicalize_clean, path_is_within,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackRootRequest {
+    pub path: PathBuf,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub must_contain: Option<PathBuf>,
+}
+
+impl TrackRootRequest {
+    #[must_use]
+    pub fn draft(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let name = suggested_root_name(&path);
+        Self {
+            path,
+            name,
+            tags: Vec::new(),
+            must_contain: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,15 +168,85 @@ impl Application {
         path: &Path,
         tags: &[String],
     ) -> Result<PathBuf, RpinError> {
+        self.track_root_request(&TrackRootRequest {
+            path: path.to_path_buf(),
+            name: name.to_owned(),
+            tags: tags.to_vec(),
+            must_contain: None,
+        })
+    }
+
+    /// Validate and register one complete root-tracking request from any
+    /// interactive adapter.
+    ///
+    /// The draft path and generated name may be presented directly in a
+    /// dialog. `must_contain` enforces the invariant used by capture recovery:
+    /// the selected folder must contain the file that originally triggered it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error when the folder is invalid, the name or tags are
+    /// invalid, the name is already bound to another folder, or the selected
+    /// folder does not contain `must_contain`.
+    pub fn track_root_request(&self, request: &TrackRootRequest) -> Result<PathBuf, RpinError> {
         let mut registry = Registry::open(&self.db_path)?;
-        let canonical = canonicalize_clean(path).map_err(|e| {
+        let canonical = canonicalize_clean(&request.path).map_err(|e| {
             RpinError::missing_file(format!(
                 "failed to canonicalize tracked folder '{}': {e}",
-                path.display()
+                request.path.display()
             ))
         })?;
-        registry.track_root_with_tags(name, &canonical, tags)
+        if !canonical.is_dir() {
+            return Err(RpinError::invalid(
+                "track-root request requires an existing directory",
+            ));
+        }
+        if let Some(required) = &request.must_contain {
+            let canonical_required = canonicalize_clean(required).map_err(|e| {
+                RpinError::missing_file(format!(
+                    "failed to canonicalize required file '{}': {e}",
+                    required.display()
+                ))
+            })?;
+            if !path_is_within(&canonical_required, &canonical) {
+                return Err(RpinError::invalid(format!(
+                    "Choose a storage folder containing '{}'. The selected folder was '{}'.",
+                    canonical_required.display(),
+                    canonical.display()
+                )));
+            }
+        }
+        registry.track_root_with_tags(request.name.trim(), &canonical, &request.tags)
     }
+}
+
+#[must_use]
+pub fn suggested_root_name(path: &Path) -> String {
+    let source = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("storage-root");
+    let mut name = String::new();
+    for ch in source.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            name.push(ch);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let trimmed = name.trim_matches('-').to_owned();
+    let candidate = if trimmed.is_empty() {
+        "storage-root".to_owned()
+    } else if trimmed
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_lowercase)
+    {
+        trimmed
+    } else {
+        format!("root-{trimmed}")
+    };
+    candidate.chars().take(64).collect()
 }
 
 /// Copy `text` to the system clipboard (or write to `RPIN_CLIPBOARD_FILE` when
