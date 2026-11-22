@@ -5,7 +5,6 @@
 //! resolution of `rpin:` references to local filesystem locations. Asset files
 //! on disk are strictly read-only.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
@@ -20,6 +19,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 pub use crate::capture::{CaptureOptions, CaptureRevision};
+use crate::fs_identity::{FileIdentity, identity};
 pub(crate) use crate::git::{resolve_git_head, verify_git_revision};
 pub use crate::history::{HistoryFilter, StoredCapture};
 pub use crate::metadata::{
@@ -974,26 +974,19 @@ impl Registry {
             return Err(RpinError::invalid("asset has no recorded size_bytes"));
         };
 
-        let canonical_root = self.resolve_root_dir(&record.root_name)?;
-        let mut matches = Vec::new();
-        scan_directory_for_hash(
-            &canonical_root,
-            &canonical_root,
-            expected_size,
-            expected_sha,
-            &mut matches,
-        )?;
+        let scanned_root = ScannedRoot::open(self.resolve_root_dir(&record.root_name)?)?;
+        let matches = scanned_root.find_matches(expected_size, expected_sha)?;
 
         match matches.as_slice() {
             [] => Err(RpinError::missing_file(format!(
                 "no file matching SHA-256 found in storage root '{}'",
                 record.root_name
             ))),
-            [(relative_path, _)] => {
-                let candidate = join_relative(&canonical_root, relative_path);
+            [relative_path] => {
+                let candidate = join_relative(&scanned_root.path, relative_path);
                 let canonical_candidate = canonicalize_clean(&candidate)
                     .map_err(|_| RpinError::missing_file("relink candidate changed during scan"))?;
-                if relative_components_within(&canonical_candidate, &canonical_root).is_none() {
+                if relative_components_within(&canonical_candidate, &scanned_root.path).is_none() {
                     return Err(RpinError::missing_file(
                         "relink candidate changed to escape its storage root",
                     ));
@@ -1013,7 +1006,7 @@ impl Registry {
                 let mtime_ns = extract_mtime_ns(&metadata);
                 self.commit_relinked_path(
                     &record,
-                    &canonical_root,
+                    &scanned_root,
                     relative_path,
                     expected_sha,
                     mtime_ns,
@@ -1030,7 +1023,7 @@ impl Registry {
     fn commit_relinked_path(
         &mut self,
         record: &AssetRecord,
-        scanned_canonical_root: &Path,
+        scanned_root: &ScannedRoot,
         relative_path: &str,
         expected_sha: &str,
         mtime_ns: Option<i64>,
@@ -1039,13 +1032,7 @@ impl Registry {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start relink transaction: {e}")))?;
-        let current_root = resolve_root_dir_conn(&tx, &record.root_name)?;
-        if !same_filesystem_entry(&current_root, scanned_canonical_root) {
-            return Err(RpinError::invalid(format!(
-                "storage root '{}' changed concurrently during relink",
-                record.root_name
-            )));
-        }
+        scanned_root.verify_mapping(&tx, &record.root_name, "relink")?;
         let changed = tx
             .execute(
                 "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
@@ -1114,39 +1101,37 @@ impl Registry {
 
     fn effective_asset_policy(&mut self, resolution: &Resolution) -> Result<Policy, RpinError> {
         let target = Path::new(&resolution.location.resolved_path);
-        let target_handle = same_file::Handle::from_path(target).map_err(|e| {
+        let target_id = identity(target).map_err(|e| {
             RpinError::missing_file(format!(
                 "failed to inspect resolved target '{}': {e}",
                 target.display()
             ))
         })?;
-        let ancestor_start = if resolution.entry_kind == EntryKind::Directory {
-            Some(target)
-        } else {
-            target.parent()
-        };
-        let ancestor_handles: Vec<same_file::Handle> = ancestor_start
-            .into_iter()
-            .flat_map(Path::ancestors)
-            .filter_map(|dir| same_file::Handle::from_path(dir).ok())
-            .collect();
+        let mut directories = target
+            .ancestors()
+            .skip(1)
+            .map(|dir| {
+                identity(dir).map_err(|e| {
+                    RpinError::policy_denied(format!(
+                        "cannot verify enclosing folder policy at '{}': {e}",
+                        dir.display()
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         let tx = self
             .conn
             .transaction()
             .map_err(|e| RpinError::invalid(format!("failed to read asset policies: {e}")))?;
         let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
-        let mut root_cache = HashMap::new();
-
         if resolution.entry_kind == EntryKind::File {
-            policy = merge_stricter_policies_tx(&tx, "file", &mut root_cache, policy, |h| {
-                *h == target_handle
-            })?;
+            policy =
+                merge_stricter_policies_tx(&tx, "file", policy, std::slice::from_ref(&target_id))?;
+        } else {
+            directories.push(target_id);
         }
-        policy = merge_stricter_policies_tx(&tx, "directory", &mut root_cache, policy, |h| {
-            ancestor_handles.contains(h)
-        })?;
-        Ok(policy)
+        merge_stricter_policies_tx(&tx, "directory", policy, &directories)
     }
 
     /// Resolve a batch of raw `rpin:` reference strings in a single call,
@@ -2043,42 +2028,30 @@ fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
 /// Check whether two paths refer to the same accessible filesystem entry
 /// (same volume/device and file index/inode).
 pub(crate) fn same_filesystem_entry(left: &Path, right: &Path) -> bool {
-    same_file::is_same_file(left, right).unwrap_or(false)
+    identity(left).is_ok_and(|id| identity(right).is_ok_and(|other| id == other))
 }
 
 /// Check whether `target` lies inside (or equals) `root`, verifying OS
 /// filesystem identity when `root` is accessible on disk.
 #[must_use]
 pub fn path_is_within(target: &Path, root: &Path) -> bool {
-    if let Ok(root_handle) = same_file::Handle::from_path(root) {
-        return target.ancestors().any(|ancestor| {
-            same_file::Handle::from_path(ancestor).is_ok_and(|h| h == root_handle)
-        });
+    if let Ok(root_id) = identity(root) {
+        return target
+            .ancestors()
+            .any(|ancestor| identity(ancestor).is_ok_and(|id| id == root_id));
     }
     relative_components_within(target, root).is_some()
-}
-
-fn cached_root_dir<'a>(
-    cache: &'a mut HashMap<String, Option<PathBuf>>,
-    root_name: &str,
-    local_path: &str,
-) -> Option<&'a Path> {
-    cache
-        .entry(root_name.to_owned())
-        .or_insert_with(|| canonicalize_clean(Path::new(local_path)).ok())
-        .as_deref()
 }
 
 fn merge_stricter_policies_tx(
     tx: &Transaction<'_>,
     entry_kind: &str,
-    root_cache: &mut HashMap<String, Option<PathBuf>>,
     mut policy: Policy,
-    matches: impl Fn(&same_file::Handle) -> bool,
+    targets: &[FileIdentity],
 ) -> Result<Policy, RpinError> {
     let mut stmt = tx
         .prepare(
-            "SELECT a.root_name, r.local_path, a.relative_path,
+            "SELECT r.local_path, a.relative_path,
                     a.sensitivity, a.license, a.quarantine
              FROM assets a
              JOIN roots r ON r.name = a.root_name
@@ -2106,21 +2079,17 @@ fn merge_stricter_policies_tx(
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, bool>(5)?,
+                    row.get::<_, bool>(4)?,
                 ))
             },
         )
         .map_err(|e| RpinError::invalid(format!("failed to query {entry_kind} policies: {e}")))?;
 
     for row in rows {
-        let (root_name, local_path, stored, sensitivity, license, quarantine) = row
+        let (local_path, stored, sensitivity, license, quarantine) = row
             .map_err(|e| RpinError::invalid(format!("failed to read {entry_kind} policy: {e}")))?;
-        let Some(root_path) = cached_root_dir(root_cache, &root_name, &local_path) else {
-            continue;
-        };
-        let candidate = join_relative(root_path, &stored);
-        if same_file::Handle::from_path(&candidate).is_ok_and(|handle| matches(&handle)) {
+        let candidate = join_relative(Path::new(&local_path), &stored);
+        if identity(&candidate).is_ok_and(|id| targets.contains(&id)) {
             policy = policy.merge_restrictive(Policy {
                 sensitivity: Sensitivity::parse_str(&sensitivity)?,
                 license: License::parse_str(&license)?,
@@ -2392,12 +2361,52 @@ pub(crate) fn extract_mtime_ns(metadata: &fs::Metadata) -> Option<i64> {
     i64::try_from(duration.as_nanos()).ok()
 }
 
-pub(crate) fn scan_directory_for_hash(
+/// Keeps the original directory alive until the relocation transaction commits.
+pub(crate) struct ScannedRoot {
+    pub(crate) path: PathBuf,
+    directory: same_file::Handle,
+}
+
+impl ScannedRoot {
+    pub(crate) fn open(path: PathBuf) -> Result<Self, RpinError> {
+        let directory = same_file::Handle::from_path(&path).map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to inspect scan root '{}': {e}",
+                path.display()
+            ))
+        })?;
+        Ok(Self { path, directory })
+    }
+
+    pub(crate) fn find_matches(&self, size: u64, sha: &str) -> Result<Vec<String>, RpinError> {
+        let mut matches = Vec::new();
+        scan_directory_for_hash(&self.path, &self.path, size, sha, &mut matches)?;
+        Ok(matches)
+    }
+
+    pub(crate) fn verify_mapping(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+        operation: &str,
+    ) -> Result<(), RpinError> {
+        let current = resolve_root_dir_conn(tx, name)?;
+        if same_file::Handle::from_path(current).is_ok_and(|handle| handle == self.directory) {
+            Ok(())
+        } else {
+            Err(RpinError::invalid(format!(
+                "storage root '{name}' changed concurrently during {operation}"
+            )))
+        }
+    }
+}
+
+fn scan_directory_for_hash(
     canonical_root: &Path,
     current_dir: &Path,
     expected_size: u64,
     expected_sha: &str,
-    matches: &mut Vec<(String, Option<i64>)>,
+    matches: &mut Vec<String>,
 ) -> Result<(), RpinError> {
     let entries = fs::read_dir(current_dir).map_err(|e| {
         RpinError::missing_file(format!(
@@ -2458,7 +2467,7 @@ pub(crate) fn scan_directory_for_hash(
             }
             let (sha, _) = compute_file_sha256(&canonical_entry)?;
             if sha == expected_sha {
-                matches.push((rel_parts.join("/"), extract_mtime_ns(&metadata)));
+                matches.push(rel_parts.join("/"));
             }
         }
     }
@@ -2482,7 +2491,7 @@ mod tests {
         fs::write(&original, b"%PDF-1.7 root remap test").unwrap();
 
         let mut reg = Registry::open(&db_path).unwrap();
-        let canonical_a = reg.set_root("manuals", &root_a).unwrap();
+        let scanned_root = ScannedRoot::open(reg.set_root("manuals", &root_a).unwrap()).unwrap();
         let added = reg
             .add_asset(
                 &original,
@@ -2503,7 +2512,7 @@ mod tests {
         let err = reg
             .commit_relinked_path(
                 &record,
-                &canonical_a,
+                &scanned_root,
                 "moved/manual.pdf",
                 &expected_sha,
                 None,
@@ -2514,6 +2523,25 @@ mod tests {
             err.detail.contains("changed concurrently"),
             "{}",
             err.detail
+        );
+        assert_eq!(
+            reg.load_asset(&added.asset_id).unwrap().relative_path,
+            "manual.pdf"
+        );
+
+        // The mapping text can also stay the same while the directory changes.
+        reg.set_root("manuals", &root_a).unwrap();
+        fs::rename(&root_a, temp.path().join("previous-root")).unwrap();
+        fs::create_dir(&root_a).unwrap();
+        assert!(
+            reg.commit_relinked_path(
+                &record,
+                &scanned_root,
+                "moved/manual.pdf",
+                &expected_sha,
+                None,
+            )
+            .is_err()
         );
         assert_eq!(
             reg.load_asset(&added.asset_id).unwrap().relative_path,

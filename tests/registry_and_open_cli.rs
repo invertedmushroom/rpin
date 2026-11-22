@@ -276,11 +276,15 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
         "repair-2026-10-photos",
     ]);
 
-    // Resolve using decomposed Unicode + different case (`Z` + U+030C `CC 8C`, `a.JPG`)
-    let resolved = env.run_json([
-        "resolve",
-        "rpin://repair-2026-10-photos/Z%CC%8CICA%20a.JPG#xywh=10,20,300,200",
-    ]);
+    // Both spellings use a decomposed caron. Windows also folds case.
+    let mixed_case = "rpin://repair-2026-10-photos/Z%CC%8CICA%20a.JPG#xywh=10,20,300,200";
+    let reference = if cfg!(windows) {
+        mixed_case
+    } else {
+        env.run_err(["resolve", mixed_case], 22, "missing_file");
+        "rpin://repair-2026-10-photos/z%CC%8Cica%20A.jpg#xywh=10,20,300,200"
+    };
+    let resolved = env.run_json(["resolve", reference]);
     assert_eq!(
         resolved["canonical_reference"],
         "rpin:repair-2026-10-photos/%C5%BEica%20A.jpg#xywh=10,20,300,200"
@@ -843,6 +847,34 @@ fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn resolves_directory_and_inherits_its_policy_with_search_permission_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    let folder = root.join("archive");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    fs::write(&file, "notes").unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        folder.to_str().unwrap(),
+        "--alias",
+        "archive",
+        "--quarantine",
+    ]);
+    env.run_text(["add", file.to_str().unwrap(), "--alias", "notes"]);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o111)).unwrap();
+    let result = env.run_json(["resolve", "rpin:archive"]);
+    let member = env.run_json(["resolve", "rpin:notes"]);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result["entry_kind"], "directory");
+    assert_eq!(member["policy"]["quarantine"], true);
+}
+
 #[test]
 fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
     let env = TestEnv::new();
@@ -887,21 +919,22 @@ fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
     // long filename.
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
         let short_out = Command::new("cmd")
-            .args([
-                "/C",
-                "for",
-                "%I",
-                "in",
-                &format!("\"{}\"", long_file.display()),
-                "do",
-                "@echo",
-                "%~snxI",
-            ])
+            .args(["/D", "/V:OFF", "/C"])
+            .raw_arg(r#"for %I in ("%RPIN_LONG_FILE%") do @echo %~snxI"#)
+            .env("RPIN_LONG_FILE", &long_file)
             .output()
             .unwrap();
+        assert!(
+            short_out.status.success(),
+            "short-name lookup failed: {}",
+            String::from_utf8_lossy(&short_out.stderr)
+        );
         let short_name = String::from_utf8_lossy(&short_out.stdout).trim().to_owned();
-        if !short_name.is_empty() && short_name != "very-long-quarantined-document.pdf" {
+        assert!(!short_name.is_empty(), "short-name lookup returned no name");
+        if !short_name.eq_ignore_ascii_case("very-long-quarantined-document.pdf") {
             let env2 = TestEnv::new();
             env2.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
             env2.run_text([

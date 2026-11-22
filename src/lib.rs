@@ -15,6 +15,7 @@
 pub mod application;
 pub mod audit;
 pub mod capture;
+mod fs_identity;
 pub mod git;
 pub mod history;
 pub mod manifest;
@@ -73,6 +74,15 @@ pub struct CaptureOutputFlags {
 }
 
 impl CaptureOutputFlags {
+    fn validate(self) -> Result<(), RpinError> {
+        if self.copy && self.copied_form.is_some() {
+            return Err(RpinError::invalid(
+                "cannot combine --copy with --copied-form",
+            ));
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn copy_requested(self) -> bool {
         self.copy || self.copied_form.is_some()
@@ -331,11 +341,7 @@ pub fn parse_capture_options(
             }
         }
     }
-    if out_flags.copy && out_flags.copied_form.is_some() {
-        return Err(RpinError::invalid(
-            "cannot combine --copy with --copied-form",
-        ));
-    }
+    out_flags.validate()?;
     Ok((options, out_flags))
 }
 

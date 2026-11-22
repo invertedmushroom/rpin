@@ -2,19 +2,19 @@
 //! (`audit`), guided relocation candidate inspection (`repair`), and explicit
 //! in-place content revalidation (`revalidate`).
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::fmt::{self, Write as _};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::reference::Reference;
 use crate::registry::{
-    AssetRecord, EntryKind, License, Policy, Registry, RpinError, Sensitivity, canonicalize_clean,
-    compute_file_sha256, extract_mtime_ns, join_relative, normalize_tags,
-    relative_components_within, resolve_root_dir_conn, same_filesystem_entry,
-    scan_directory_for_hash, validate_notes, validate_title,
+    AssetRecord, EntryKind, License, Policy, Registry, RpinError, ScannedRoot, Sensitivity,
+    canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative, normalize_tags,
+    relative_components_within, validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -216,7 +216,6 @@ struct VerifiedRepair {
     new_relative_path: String,
     mtime_ns: Option<i64>,
     expected_root: String,
-    expected_canonical_root: PathBuf,
     expected_path: String,
     expected_sha: String,
 }
@@ -651,8 +650,9 @@ impl Registry {
         };
 
         let mut entries = Vec::with_capacity(ids.len());
+        let mut scanned_roots = HashMap::new();
         for id in &ids {
-            entries.push(self.inspect_repair_asset(id)?);
+            entries.push(self.inspect_repair_asset(id, &mut scanned_roots)?);
         }
 
         if dry_run {
@@ -670,8 +670,8 @@ impl Registry {
             return Err(RpinError::ambiguous_relocation(entry.to_string()));
         }
 
-        let verified_repairs = self.verify_repair_candidates(&entries)?;
-        self.apply_verified_repairs(&mut entries, verified_repairs)?;
+        let verified_repairs = self.verify_repair_candidates(&entries, &scanned_roots)?;
+        self.apply_verified_repairs(&mut entries, verified_repairs, &scanned_roots)?;
 
         Ok(RepairReport {
             schema_version: 1,
@@ -683,6 +683,7 @@ impl Registry {
     fn verify_repair_candidates(
         &self,
         entries: &[RepairEntry],
+        scanned_roots: &HashMap<String, ScannedRoot>,
     ) -> Result<Vec<VerifiedRepair>, RpinError> {
         let mut verified_repairs = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
@@ -692,12 +693,14 @@ impl Registry {
             let Some(new_rel) = entry.candidates.first() else {
                 continue;
             };
-            let canonical_root = self.resolve_root_dir(&entry.root)?;
-            let candidate = join_relative(&canonical_root, new_rel);
+            let scanned = scanned_roots
+                .get(&entry.root)
+                .ok_or_else(|| RpinError::invalid("repair candidate has no scanned root"))?;
+            let candidate = join_relative(&scanned.path, new_rel);
             let canonical_candidate = canonicalize_clean(&candidate).map_err(|_| {
                 RpinError::missing_file("repair candidate changed during preflight")
             })?;
-            if relative_components_within(&canonical_candidate, &canonical_root).is_none() {
+            if relative_components_within(&canonical_candidate, &scanned.path).is_none() {
                 return Err(RpinError::missing_file(
                     "repair candidate changed to escape its storage root",
                 ));
@@ -734,7 +737,6 @@ impl Registry {
                 new_relative_path: new_rel.clone(),
                 mtime_ns,
                 expected_root: record.root_name,
-                expected_canonical_root: canonical_root,
                 expected_path: record.relative_path,
                 expected_sha,
             });
@@ -746,20 +748,17 @@ impl Registry {
         &mut self,
         entries: &mut [RepairEntry],
         verified_repairs: Vec<VerifiedRepair>,
+        scanned_roots: &HashMap<String, ScannedRoot>,
     ) -> Result<(), RpinError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start repair transaction: {e}")))?;
+        for (name, scanned) in scanned_roots {
+            scanned.verify_mapping(&tx, name, "repair")?;
+        }
         for repair in &verified_repairs {
             let entry = &entries[repair.entry_index];
-            let current_root = resolve_root_dir_conn(&tx, &repair.expected_root)?;
-            if !same_filesystem_entry(&current_root, &repair.expected_canonical_root) {
-                return Err(RpinError::invalid(format!(
-                    "storage root '{}' changed concurrently during repair",
-                    repair.expected_root
-                )));
-            }
             let changed = tx
                 .execute(
                     "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
@@ -793,7 +792,11 @@ impl Registry {
         Ok(())
     }
 
-    fn inspect_repair_asset(&self, asset_id: &str) -> Result<RepairEntry, RpinError> {
+    fn inspect_repair_asset(
+        &self,
+        asset_id: &str,
+        scanned_roots: &mut HashMap<String, ScannedRoot>,
+    ) -> Result<RepairEntry, RpinError> {
         let record = self.load_asset(asset_id)?;
         if record.entry_kind != EntryKind::File {
             return Err(RpinError::invalid(
@@ -832,22 +835,25 @@ impl Registry {
             ));
         };
 
-        let mut raw_matches = Vec::new();
-        scan_directory_for_hash(
-            &canonical_root,
-            &canonical_root,
-            expected_size,
-            &expected_sha,
-            &mut raw_matches,
-        )
-        .map_err(|error| {
+        let incomplete_scan = |error: RpinError| {
             let root = &record.root_name;
             let cause = error.detail;
-            RpinError::new(error.kind, format!(
-                "incomplete scan for {canonical_reference} in root '{root}': {cause}. Repair cannot establish a unique match. Resolve the scan error and retry."
-            ))
-        })?;
-        let mut candidates: Vec<_> = raw_matches.into_iter().map(|(path, _)| path).collect();
+            RpinError::new(
+                error.kind,
+                format!(
+                    "incomplete scan for {canonical_reference} in root '{root}': {cause}. Repair cannot establish a unique match. Resolve the scan error and retry."
+                ),
+            )
+        };
+        let scanned = match scanned_roots.entry(record.root_name.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(ScannedRoot::open(canonical_root).map_err(incomplete_scan)?)
+            }
+            Entry::Occupied(slot) => slot.into_mut(),
+        };
+        let mut candidates = scanned
+            .find_matches(expected_size, &expected_sha)
+            .map_err(incomplete_scan)?;
         candidates.sort();
         let outcome = match candidates.len() {
             0 => RepairOutcome::NoCandidates,
@@ -1355,7 +1361,7 @@ mod tests {
         fs::write(&original, b"%PDF-1.7 repair root remap").unwrap();
 
         let mut reg = Registry::open(&db_path).unwrap();
-        let canonical_a = reg.set_root("manuals", &root_a).unwrap();
+        reg.set_root("manuals", &root_a).unwrap();
         let added = reg
             .add_asset(
                 &original,
@@ -1367,28 +1373,22 @@ mod tests {
             .unwrap();
         let parsed = crate::reference::parse("rpin:manual").unwrap();
         reg.resolve(&parsed).unwrap();
-        let record = reg.load_asset(&added.asset_id).unwrap();
-        let expected_sha = record.sha256.clone().unwrap();
-
+        fs::rename(original, root_a.join("moved.pdf")).unwrap();
+        let mut scanned_roots = HashMap::new();
+        let mut entries = vec![
+            reg.inspect_repair_asset(&added.asset_id, &mut scanned_roots)
+                .unwrap(),
+        ];
+        assert_eq!(entries[0].outcome, RepairOutcome::UniqueCandidateFound);
+        for name in ["moved.pdf", "duplicate.pdf"] {
+            fs::copy(root_a.join("moved.pdf"), root_b.join(name)).unwrap();
+        }
         reg.set_root("manuals", &root_b).unwrap();
-
-        let mut entries = vec![make_repair_entry(
-            record.clone(),
-            "rpin:manual".to_owned(),
-            RepairOutcome::UniqueCandidateFound,
-            vec!["moved/manual.pdf".to_owned()],
-        )];
-        let verified = vec![VerifiedRepair {
-            entry_index: 0,
-            new_relative_path: "moved/manual.pdf".to_owned(),
-            mtime_ns: None,
-            expected_root: "manuals".to_owned(),
-            expected_canonical_root: canonical_a,
-            expected_path: record.relative_path,
-            expected_sha,
-        }];
+        let verified = reg
+            .verify_repair_candidates(&entries, &scanned_roots)
+            .unwrap();
         let err = reg
-            .apply_verified_repairs(&mut entries, verified)
+            .apply_verified_repairs(&mut entries, verified, &scanned_roots)
             .unwrap_err();
         assert!(
             err.detail.contains("changed concurrently"),

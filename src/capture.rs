@@ -10,7 +10,7 @@ use crate::registry::{
     compute_file_sha256, current_unix_seconds, extract_mtime_ns,
     find_enclosing_directory_asset_conn, list_aliases_split_conn, load_asset_conn,
     map_path_to_root_conn, register_asset_tx, resolve_git_head, resolve_root_dir_conn,
-    same_filesystem_entry, validate_file_fragment, verify_git_revision,
+    validate_file_fragment, verify_git_revision,
 };
 use crate::{CaptureOutputFlags, CopiedForm, application::CaptureSource};
 
@@ -256,13 +256,17 @@ impl Registry {
         })?;
         let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
         let canonical_root = self.resolve_root_dir(&root_name)?;
+        let root_id = crate::fs_identity::identity(&canonical_root).map_err(|e| {
+            RpinError::unmapped_root(format!("cannot inspect storage root '{root_name}': {e}"))
+        })?;
 
         let (entry_kind, bytes) =
             CapturedBytes::inspect(&canonical_root, &canonical_target, options)?;
         let tx = self.registration_transaction()?;
         if map_path_to_root_conn(&tx, &canonical_target)?
             != (root_name.clone(), relative_path.clone())
-            || !same_filesystem_entry(&resolve_root_dir_conn(&tx, &root_name)?, &canonical_root)
+            || !crate::fs_identity::identity(&resolve_root_dir_conn(&tx, &root_name)?)
+                .is_ok_and(|current| current == root_id)
         {
             return Err(RpinError::invalid("storage root changed during capture"));
         }

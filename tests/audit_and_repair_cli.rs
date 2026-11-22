@@ -261,10 +261,7 @@ fn capture_history_survives_a_later_clipboard_failure() {
         "{error}"
     );
     assert!(
-        error.contains(&format!(
-            "rpin --db \"{}\" history copy {id}",
-            env.db_path.display()
-        )),
+        error.contains("rpin --db ") && error.ends_with(&format!("history copy {id}\n")),
         "{error}"
     );
 
@@ -1255,8 +1252,7 @@ fn repair_dry_run_flags_size_changed_unhashed_file_matching_audit() {
 #[test]
 fn clipboard_retry_command_targets_the_captured_registry_not_default() {
     let env = TestEnv::new();
-    let red_db = env.root().join("red reg").join("red.sqlite3");
-    let blue_db = env.root().join("blue reg").join("blue.sqlite3");
+    let blue_db = Path::new("blue $budget's files").join("blue.sqlite3");
     let docs = env.root().join("docs");
     fs::create_dir_all(&docs).unwrap();
     let red_pdf = docs.join("red.pdf");
@@ -1264,38 +1260,24 @@ fn clipboard_retry_command_targets_the_captured_registry_not_default() {
     fs::write(&red_pdf, b"%PDF-1.7 red").unwrap();
     fs::write(&blue_pdf, b"%PDF-1.7 blue").unwrap();
 
-    // Seed default registry (`RPIN_DB = red_db`) with event 1 = `rpin:red`.
+    // Both registries will have event 1, with different clipboard payloads.
+    env.run_text(["root", "add", "docs", docs.to_str().unwrap()]);
+    env.run_text([
+        "capture",
+        red_pdf.to_str().unwrap(),
+        "--alias",
+        "red",
+        "--copy",
+    ]);
     let run_with_default = |args: &[&str], clip: &Path| {
         Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .current_dir(env.root())
             .args(args)
-            .env("RPIN_DB", &red_db)
+            .env("RPIN_DB", &env.db_path)
             .env("RPIN_CLIPBOARD_FILE", clip)
             .output()
             .unwrap()
     };
-    assert!(
-        run_with_default(
-            &["root", "add", "docs", docs.to_str().unwrap()],
-            &env.clipboard_file
-        )
-        .status
-        .success()
-    );
-    assert!(
-        run_with_default(
-            &[
-                "capture",
-                red_pdf.to_str().unwrap(),
-                "--alias",
-                "red",
-                "--copy"
-            ],
-            &env.clipboard_file
-        )
-        .status
-        .success()
-    );
-
     // Capture `rpin:blue` in `blue_db` via `--db`, with an unusable clipboard.
     assert!(
         run_with_default(
@@ -1328,20 +1310,68 @@ fn clipboard_retry_command_targets_the_captured_registry_not_default() {
     );
     assert_eq!(failed.status.code(), Some(30));
     let stderr = String::from_utf8(failed.stderr).unwrap();
-    let expected_cmd = format!("rpin --db \"{}\" history copy 1", blue_db.display());
-    assert!(stderr.contains(&expected_cmd), "stderr: {stderr}");
-
-    // Running the suggested `--db` command with `RPIN_DB` still pointing at `red_db`
-    // must copy `rpin:blue`, not `rpin:red`.
-    let retry = run_with_default(
-        &["--db", blue_db.to_str().unwrap(), "history", "copy", "1"],
-        &env.clipboard_file,
+    let (_, command) = stderr
+        .trim_end()
+        .rsplit_once("run: ")
+        .expect("retry command");
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_rpin")).parent().unwrap();
+    let search_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin_dir.to_owned()).chain(std::env::split_paths(&search_path)),
+    )
+    .unwrap();
+    #[cfg(windows)]
+    let mut shell = Command::new("powershell");
+    #[cfg(windows)]
+    shell.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    #[cfg(not(windows))]
+    let mut shell = Command::new("sh");
+    #[cfg(not(windows))]
+    shell.arg("-c");
+    let retry = shell
+        .arg(command)
+        .current_dir(&docs)
+        .env("PATH", path)
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .output()
+        .unwrap();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
     );
-    assert_eq!(retry.status.code(), Some(0));
     assert_eq!(
         fs::read_to_string(&env.clipboard_file).unwrap(),
         "rpin:blue"
     );
+}
+
+#[test]
+fn application_rejects_conflicting_copy_requests_before_opening_registry() {
+    use rpin::application::{Application, CaptureSource};
+    use rpin::{CaptureOutputFlags, CopiedForm};
+
+    let env = TestEnv::new();
+    let flags = CaptureOutputFlags {
+        copy: true,
+        copied_form: Some(CopiedForm::Markdown),
+        ..CaptureOutputFlags::default()
+    };
+    let err = Application::new(&env.db_path)
+        .capture(
+            &env.root().join("file"),
+            &rpin::capture::CaptureOptions::default(),
+            flags,
+            CaptureSource::Cli,
+        )
+        .unwrap_err();
+    assert!(
+        err.detail
+            .contains("cannot combine --copy with --copied-form"),
+        "{err}"
+    );
+    assert!(!env.db_path.exists());
 }
 
 #[test]

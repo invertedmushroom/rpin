@@ -70,7 +70,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `sensitivity`: `"public"`, `"internal"`, or `"confidential"`.
   - `license`: `"unrestricted"` or `"restricted"`.
   - `quarantine`: boolean (`true` forces file-manager reveal only).
-  - For a file, the resolver merges the addressed asset's policy with the most restrictive values from standalone registrations for that canonical path under all containing roots.
+  - The resolver merges the strictest policies from registrations for the same physical file and its enclosing directories across accessible roots. Identity checks use filesystem metadata. A searchable Unix directory contributes its policy even when directory listing is restricted. If the resolver cannot identify an ancestor of the target, it returns `policy_denied` (31).
 - `fragment`: `null` when no fragment is present, or a tagged object:
   - `{"type": "pdf_page", "page": 142}`
   - `{"type": "lines", "start": 220, "end": 246}`
@@ -221,8 +221,9 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 - Standalone file capture hashes the file once before `BEGIN IMMEDIATE`, then rechecks `(size_bytes, modified)` using native OS modification time inside the write transaction before committing (avoiding full-file I/O under the SQLite write lock). An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
 - Every capture through `Application::capture` commits registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
-- A clipboard failure after commit leaves stdout empty and exits with `handler_unavailable` (30). The error identifies the saved reference and prints the runnable `rpin --db "<registry-path>" history copy <event-id>` command for that registry.
+- A clipboard failure after commit leaves stdout empty and exits with `handler_unavailable` (30). The error identifies the saved reference and prints a history-copy command with the absolute registry path, quoted for PowerShell on Windows or a POSIX shell on Unix. The command can be run from another directory.
 - External adapters that perform clipboard delivery themselves (such as the VS Code extension) pass `--copied-form uri|markdown` without `--copy` so `capture_history` records `copy_requested: true` and the intended `copied_form` for `rpin history copy <event-id>` replay.
+- The CLI and `Application::capture` reject simultaneous local and adapter clipboard requests before registration or history changes.
 - On Windows, interactive `rpin-open capture` offers a folder picker for an existing file outside all registered roots. It starts in the file’s parent. The chosen directory must contain the file after canonicalization. Canceling the picker, name, or tag prompt leaves roots, assets, history, and clipboard untouched. Confirming registers the root before retrying the original capture once. The confirmed root remains registered if that capture later fails. Terminal capture stays noninteractive.
 
 ## `rpin history [--limit <1..=500>] [--asset <asset>] [--json]` response (`schema_version: 1` entries)
@@ -343,7 +344,7 @@ Scans online roots for relocation candidates matching each missing file's record
 
 - With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
 - Without `--dry-run`, preflights every selected asset and applies all unique SHA-256 relocations in one transaction (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`). If any target has multiple identical SHA-256 candidates, if a scan cannot inspect a reachable entry, or if a candidate escapes its root, the command changes no registry locations and exits with the applicable typed error.
-- Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
+- Repair retains a directory handle from the uniqueness scan through the write transaction. A remapped logical root or a replacement directory at the same path aborts the relocation. Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
 
 The default output is JSON. `--text` renders the same outcomes and root-relative candidates as a readable preview or result. An ambiguous apply exits with `ambiguous_relocation` (23), lists the matches, and directs the caller to explicit `relink`. An interrupted candidate scan fails in both preview and apply. Its error identifies the asset, root, and underlying failure and explains why repair cannot establish uniqueness. Failures go to stderr with empty stdout.
 

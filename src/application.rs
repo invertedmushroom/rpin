@@ -86,7 +86,10 @@ impl Application {
         out_flags: CaptureOutputFlags,
         source: CaptureSource,
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
-        let mut registry = Registry::open(&self.db_path)?;
+        out_flags.validate()?;
+        let db_path = std::path::absolute(&self.db_path)
+            .map_err(|e| RpinError::invalid(format!("failed to locate registry: {e}")))?;
+        let mut registry = Registry::open(&db_path)?;
         let (outcome, event_id) = registry.capture(target_path, options, source, out_flags)?;
 
         if out_flags.copy {
@@ -96,9 +99,9 @@ impl Application {
                 &outcome.canonical_reference
             };
             copy_to_clipboard(copy_text).map_err(|error| {
-                let db_arg = format_cli_path_arg(&self.db_path);
+                let (shell, db_arg) = shell_path_arg(&db_path);
                 RpinError::handler_unavailable(format!(
-                    "Capture saved as {}. Clipboard copy failed: {}. To retry the copy, run: rpin --db {db_arg} history copy {event_id}",
+                    "Capture saved as {}. Clipboard copy failed: {}. To retry the copy in {shell}, run: rpin --db {db_arg} history copy {event_id}",
                     outcome.canonical_reference, error.detail
                 ))
             })?;
@@ -208,8 +211,23 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), RpinError> {
     ))
 }
 
-fn format_cli_path_arg(path: &Path) -> String {
-    let raw = path.display().to_string();
-    let escaped = raw.replace('"', "\\\"");
-    format!("\"{escaped}\"")
+fn shell_path_arg(path: &Path) -> (&'static str, String) {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        // PowerShell treats typographic single quotes as delimiters too.
+        let mut quoted = String::from("'");
+        for ch in raw.chars() {
+            if matches!(ch, '\'' | '‘' | '’' | '‚' | '‛') {
+                quoted.push(ch);
+            }
+            quoted.push(ch);
+        }
+        quoted.push('\'');
+        ("PowerShell", quoted)
+    }
+    #[cfg(not(windows))]
+    {
+        ("a POSIX shell", format!("'{}'", raw.replace('\'', "'\\''")))
+    }
 }

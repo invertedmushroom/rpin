@@ -60,7 +60,7 @@ Decoded member segments must be valid UTF-8 and must not:
 
 Windows reserves the superscript digits `¹`, `²`, and `³` in COM/LPT device names ([Windows filename rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)).
 
-Names that cannot be represented this way should be registered as standalone assets instead of folder members. Unicode NFC/case-insensitive matching and symlink containment are enforced at **resolution time** in `src/registry.rs`; the parser does not inspect the filesystem.
+Names that cannot be represented this way should be registered as standalone assets instead of folder members. At resolution time, `src/registry.rs` checks symlink containment and compares Unicode NFC spellings. Windows also accepts a unique case-insensitive match.
 
 ## Canonicalization and error codes
 
