@@ -8,7 +8,7 @@ This document describes implemented behavior only. Proposals and unbuilt scope b
 
 ### Local registry schema
 
-The pre-release SQLite registry contains only development and test data. Update the creation schema in [`Registry::open`](../src/registry.rs) directly. Resetting an existing database requires its owner's approval. Revisit upgrade compatibility before the first release that stores user data.
+The pre-release SQLite registry contains only development and test data. Update the creation schema in [`Registry::open`](../src/registry/store.rs) directly. Resetting an existing database requires its owner's approval. Revisit upgrade compatibility before the first release that stores user data.
 
 ## Execution Flows
 
@@ -46,7 +46,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | :--- | :--- | :--- |
 | `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, W3C Media Fragments (`#t=[npt:]`, `#xywh=[pixel:]`) canonicalization, and error exit codes | None |
 | `src/application.rs` | Typed workflows shared by terminal, GUI, and plugin adapters. Capture copies to the clipboard after the registry transaction commits. Interactive root tracking refuses to silently remap an existing name | Delegates to `registry` and `capture` |
-| `src/registry.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`), root mappings with inherited tags, shared asset registration, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
+| `src/registry.rs`, `src/registry/{types,store,resolve,scan,fs_util}.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`), typed SQL row mapping, root mappings with inherited tags, shared asset registration, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
 | `src/git.rs` | Enclosing Git repository lookup, `HEAD` commit resolution, and strict `@<commit-oid>` blob verification | None (invokes read-only `git` subprocesses) |
 | `src/metadata.rs` | Typed `title`, `notes`, and `tag` validation/normalization plus read-only Markdown YAML frontmatter extraction | None |
 | `src/history.rs` | Durable capture history queries (`list_capture_history`, `history_clipboard_text`) | Machine-local SQLite (`capture_history`) |

@@ -159,6 +159,27 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
     Ok(())
 }
 
+struct ArgCursor<'a> {
+    args: &'a [String],
+    index: usize,
+}
+
+impl<'a> ArgCursor<'a> {
+    const fn new(args: &'a [String]) -> Self {
+        Self { args, index: 0 }
+    }
+
+    fn next(&mut self) -> Option<&'a str> {
+        let arg = self.args.get(self.index)?;
+        self.index += 1;
+        Some(arg.as_str())
+    }
+
+    fn value(&mut self) -> Result<&'a str, CliFailure> {
+        self.next().ok_or(CliFailure::Usage)
+    }
+}
+
 fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     if let [cmd, id] = rest
         && cmd == "copy"
@@ -174,24 +195,12 @@ fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         limit: 50,
         asset: None,
     };
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--limit" => {
-                let Some(value) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter.limit = value.parse().map_err(|_| CliFailure::Usage)?;
-                index += 2;
-            }
-            "--asset" => {
-                let Some(value) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter.asset = Some(value.clone());
-                index += 2;
-            }
-            "--json" => index += 1,
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--limit" => filter.limit = args.value()?.parse().map_err(|_| CliFailure::Usage)?,
+            "--asset" => filter.asset = Some(args.value()?.to_owned()),
+            "--json" => {}
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -217,16 +226,10 @@ fn run_root_add(
     rest: &[String],
 ) -> Result<(), CliFailure> {
     let mut tags = Vec::new();
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--tag" | "--tags" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                tags.extend(parse_tag_list(val)?);
-                index += 2;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--tag" | "--tags" => tags.extend(parse_tag_list(args.value()?)?),
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -237,30 +240,12 @@ fn run_root_add(
 
 fn run_list(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut filter = ListFilter::default();
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--root" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter.root = Some(val.clone());
-                index += 2;
-            }
-            "--tag" | "--tags" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter.tags.extend(parse_tag_list(val)?);
-                index += 2;
-            }
-            "--query" | "-q" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter.query = Some(val.clone());
-                index += 2;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--root" => filter.root = Some(args.value()?.to_owned()),
+            "--tag" | "--tags" => filter.tags.extend(parse_tag_list(args.value()?)?),
+            "--query" | "-q" => filter.query = Some(args.value()?.to_owned()),
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -272,53 +257,17 @@ fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut update = MetaUpdate::default();
     let mut json = false;
     let mut target: Option<&str> = None;
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--title" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.title = Some(Some(validate_title(val)?));
-                index += 2;
-            }
-            "--clear-title" => {
-                update.title = Some(None);
-                index += 1;
-            }
-            "--notes" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.notes = Some(Some(validate_notes(val)?));
-                index += 2;
-            }
-            "--clear-notes" => {
-                update.notes = Some(None);
-                index += 1;
-            }
-            "--tag" | "--tags" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.add_tags.extend(parse_tag_list(val)?);
-                index += 2;
-            }
-            "--untag" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.remove_tags.extend(parse_tag_list(val)?);
-                index += 2;
-            }
-            "--json" => {
-                json = true;
-                index += 1;
-            }
-            other if !other.starts_with('-') && target.is_none() => {
-                target = Some(other);
-                index += 1;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--title" => update.title = Some(Some(validate_title(args.value()?)?)),
+            "--clear-title" => update.title = Some(None),
+            "--notes" => update.notes = Some(Some(validate_notes(args.value()?)?)),
+            "--clear-notes" => update.notes = Some(None),
+            "--tag" | "--tags" => update.add_tags.extend(parse_tag_list(args.value()?)?),
+            "--untag" => update.remove_tags.extend(parse_tag_list(args.value()?)?),
+            "--json" => json = true,
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -453,50 +402,17 @@ fn run_policy(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut update = PolicyUpdate::default();
     let mut json = false;
     let mut target: Option<&str> = None;
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--sensitivity" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.sensitivity = Some(Sensitivity::parse_str(val)?);
-                index += 2;
-            }
-            "--license" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.license = Some(License::parse_str(val)?);
-                index += 2;
-            }
-            "--quarantine" => {
-                update.quarantine = true;
-                index += 1;
-            }
-            "--unquarantine" => {
-                update.unquarantine = true;
-                index += 1;
-            }
-            "--admin" => {
-                update.admin = true;
-                index += 1;
-            }
-            "--reason" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                update.reason = Some(validate_title(val)?);
-                index += 2;
-            }
-            "--json" => {
-                json = true;
-                index += 1;
-            }
-            other if !other.starts_with('-') && target.is_none() => {
-                target = Some(other);
-                index += 1;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--sensitivity" => update.sensitivity = Some(Sensitivity::parse_str(args.value()?)?),
+            "--license" => update.license = Some(License::parse_str(args.value()?)?),
+            "--quarantine" => update.quarantine = true,
+            "--unquarantine" => update.unquarantine = true,
+            "--admin" => update.admin = true,
+            "--reason" => update.reason = Some(validate_title(args.value()?)?),
+            "--json" => json = true,
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -518,27 +434,12 @@ fn run_policy(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut filter_root: Option<&str> = None;
     let mut out_file: Option<&str> = None;
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--root" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                filter_root = Some(val.as_str());
-                index += 2;
-            }
-            "--out" => {
-                let Some(val) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                out_file = Some(val.as_str());
-                index += 2;
-            }
-            other if !other.starts_with('-') && out_file.is_none() => {
-                out_file = Some(other);
-                index += 1;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--root" => filter_root = Some(args.value()?),
+            "--out" => out_file = Some(args.value()?),
+            other if !other.starts_with('-') && out_file.is_none() => out_file = Some(other),
             _ => return Err(CliFailure::Usage),
         }
     }
@@ -556,24 +457,16 @@ fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 fn run_import(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut options = ImportOptions::default();
     let mut manifest_file: Option<&str> = None;
-    let mut index = 0;
-    while index < rest.len() {
-        match rest[index].as_str() {
-            "--dry-run" => {
-                options.dry_run = true;
-                index += 1;
-            }
+    let mut args = ArgCursor::new(rest);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--dry-run" => options.dry_run = true,
             "--map-root" => {
-                let Some(spec) = rest.get(index + 1) else {
-                    return Err(CliFailure::Usage);
-                };
-                let (from, to) = parse_root_mapping(spec)?;
+                let (from, to) = parse_root_mapping(args.value()?)?;
                 options.root_mappings.insert(from, to);
-                index += 2;
             }
             other if !other.starts_with('-') && manifest_file.is_none() => {
                 manifest_file = Some(other);
-                index += 1;
             }
             _ => return Err(CliFailure::Usage),
         }

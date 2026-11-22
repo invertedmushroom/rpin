@@ -1179,18 +1179,18 @@ fn check_existing_repair_target(
 }
 
 pub(crate) fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {
-    let (sens_raw, lic_raw, quarantine_int): (String, String, i64) = tx
-        .query_row(
-            "SELECT sensitivity, license, quarantine FROM assets WHERE asset_id = ?1",
-            params![asset_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to reload asset policy: {e}")))?;
-    Ok(Policy {
-        sensitivity: Sensitivity::parse_str(&sens_raw)?,
-        license: License::parse_str(&lic_raw)?,
-        quarantine: quarantine_int != 0,
-    })
+    tx.query_row(
+        "SELECT sensitivity, license, quarantine FROM assets WHERE asset_id = ?1",
+        params![asset_id],
+        |row| {
+            Ok(Policy {
+                sensitivity: row.get(0)?,
+                license: row.get(1)?,
+                quarantine: row.get::<_, i64>(2)? != 0,
+            })
+        },
+    )
+    .map_err(|e| RpinError::invalid(format!("failed to reload asset policy: {e}")))
 }
 
 fn resolve_policy_update(

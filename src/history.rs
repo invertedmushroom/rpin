@@ -40,38 +40,66 @@ pub struct StoredCapture {
     pub asset_created: bool,
 }
 
-type CaptureHistoryRow = (
-    i64,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    bool,
-    Option<String>,
-    bool,
-);
+struct RawCaptureHistoryRow {
+    event_id: i64,
+    created_at: i64,
+    asset_id: String,
+    canonical_reference: String,
+    markdown_link: String,
+    root: String,
+    relative_path: String,
+    members_json: String,
+    fragment_json: Option<String>,
+    source: String,
+    copy_requested: bool,
+    copied_form: Option<String>,
+    asset_created: bool,
+}
 
-fn capture_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureHistoryRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-        row.get::<_, i32>(10)? != 0,
-        row.get(11)?,
-        row.get::<_, i32>(12)? != 0,
-    ))
+impl RawCaptureHistoryRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            event_id: row.get(0)?,
+            created_at: row.get(1)?,
+            asset_id: row.get(2)?,
+            canonical_reference: row.get(3)?,
+            markdown_link: row.get(4)?,
+            root: row.get(5)?,
+            relative_path: row.get(6)?,
+            members_json: row.get(7)?,
+            fragment_json: row.get(8)?,
+            source: row.get(9)?,
+            copy_requested: row.get::<_, i32>(10)? != 0,
+            copied_form: row.get(11)?,
+            asset_created: row.get::<_, i32>(12)? != 0,
+        })
+    }
+
+    fn into_stored_capture(self) -> Result<StoredCapture, RpinError> {
+        let members = serde_json::from_str(&self.members_json)
+            .map_err(|_| RpinError::invalid("corrupt capture history members"))?;
+        let fragment = self
+            .fragment_json
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(|_| RpinError::invalid("corrupt capture history fragment"))?;
+        Ok(StoredCapture {
+            schema_version: 1,
+            event_id: self.event_id,
+            created_at: self.created_at,
+            asset_id: self.asset_id,
+            canonical_reference: self.canonical_reference,
+            markdown_link: self.markdown_link,
+            root: self.root,
+            relative_path: self.relative_path,
+            members,
+            fragment,
+            source: self.source,
+            copy_requested: self.copy_requested,
+            copied_form: self.copied_form,
+            asset_created: self.asset_created,
+        })
+    }
 }
 
 impl Registry {
@@ -101,7 +129,7 @@ impl Registry {
         let columns = "event_id, created_at, asset_id, canonical_reference, markdown_link,
                        root_name, relative_path, members_json, fragment_json, source,
                        copy_requested, copied_form, asset_created";
-        let rows: Vec<CaptureHistoryRow> = if let Some(asset_id) = asset_id {
+        let rows: Vec<RawCaptureHistoryRow> = if let Some(asset_id) = asset_id {
             let mut stmt = self
                 .conn
                 .prepare(&format!(
@@ -111,7 +139,7 @@ impl Registry {
                 .map_err(|e| {
                     RpinError::invalid(format!("failed to prepare asset capture history: {e}"))
                 })?;
-            stmt.query_map(params![asset_id, limit], capture_history_row)
+            stmt.query_map(params![asset_id, limit], RawCaptureHistoryRow::from_row)
                 .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
@@ -125,53 +153,15 @@ impl Registry {
                 .map_err(|e| {
                     RpinError::invalid(format!("failed to prepare capture history: {e}"))
                 })?;
-            stmt.query_map(params![limit], capture_history_row)
+            stmt.query_map(params![limit], RawCaptureHistoryRow::from_row)
                 .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
         };
 
-        let mut captures = Vec::new();
-        for row in rows {
-            let (
-                event_id,
-                created_at,
-                asset_id,
-                canonical_reference,
-                markdown_link,
-                root,
-                relative_path,
-                members_json,
-                fragment_json,
-                source,
-                copy_requested,
-                copied_form,
-                asset_created,
-            ) = row;
-            let members = serde_json::from_str(&members_json)
-                .map_err(|_| RpinError::invalid("corrupt capture history members"))?;
-            let fragment = fragment_json
-                .map(|raw| serde_json::from_str(&raw))
-                .transpose()
-                .map_err(|_| RpinError::invalid("corrupt capture history fragment"))?;
-            captures.push(StoredCapture {
-                schema_version: 1,
-                event_id,
-                created_at,
-                asset_id,
-                canonical_reference,
-                markdown_link,
-                root,
-                relative_path,
-                members,
-                fragment,
-                source,
-                copy_requested,
-                copied_form,
-                asset_created,
-            });
-        }
-        Ok(captures)
+        rows.into_iter()
+            .map(RawCaptureHistoryRow::into_stored_capture)
+            .collect()
     }
 
     pub(crate) fn history_clipboard_text(&self, event_id: i64) -> Result<String, RpinError> {

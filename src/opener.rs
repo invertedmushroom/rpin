@@ -381,6 +381,61 @@ pub(crate) fn is_text_or_code_path(path: &str) -> bool {
     )
 }
 
+fn check_env_executable(env_var: &str) -> Result<Option<PathBuf>, RpinError> {
+    let Some(override_path) = env::var_os(env_var) else {
+        return Ok(None);
+    };
+    let candidate = PathBuf::from(override_path);
+    if candidate.is_file() {
+        return Ok(Some(canonicalize_clean(&candidate).unwrap_or(candidate)));
+    }
+    Err(RpinError::handler_unavailable(format!(
+        "configured {env_var} was not found at '{}'",
+        candidate.display()
+    )))
+}
+
+fn first_existing_executable(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    not_found_detail: &str,
+) -> Result<PathBuf, RpinError> {
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
+        }
+    }
+    Err(RpinError::handler_unavailable(not_found_detail))
+}
+
+fn env_dir_candidates(vars: &[&str], suffixes: &[&[&str]]) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for var in vars {
+        if let Some(base) = env::var_os(var)
+            && !base.is_empty()
+        {
+            for segments in suffixes {
+                let mut path = PathBuf::from(&base);
+                for segment in *segments {
+                    path.push(segment);
+                }
+                candidates.push(path);
+            }
+        }
+    }
+    candidates
+}
+
+fn push_path_candidates(candidates: &mut Vec<PathBuf>, exe_name: &str, include_parent: bool) {
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            candidates.push(dir.join(exe_name));
+            if include_parent && let Some(parent) = dir.parent() {
+                candidates.push(parent.join(exe_name));
+            }
+        }
+    }
+}
+
 /// Locate the `SumatraPDF` executable.
 ///
 /// If `RPIN_SUMATRAPDF` is set in the environment, only that path is checked.
@@ -389,48 +444,26 @@ pub(crate) fn is_text_or_code_path(path: &str) -> bool {
 ///
 /// Returns `HandlerUnavailable` (30) when `SumatraPDF` cannot be found.
 pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
-    if let Some(override_path) = env::var_os("RPIN_SUMATRAPDF") {
-        let candidate = PathBuf::from(override_path);
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-        return Err(RpinError::handler_unavailable(format!(
-            "configured RPIN_SUMATRAPDF was not found at '{}'",
-            candidate.display()
-        )));
+    if let Some(path) = check_env_executable("RPIN_SUMATRAPDF")? {
+        return Ok(path);
     }
-
-    let mut candidates = Vec::new();
-    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(base) = env::var_os(var)
-            && !base.is_empty()
-        {
-            candidates.push(
-                PathBuf::from(base)
-                    .join("SumatraPDF")
-                    .join("SumatraPDF.exe"),
-            );
-        }
-    }
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            candidates.push(dir.join(if cfg!(windows) {
-                "SumatraPDF.exe"
-            } else {
-                "sumatrapdf"
-            }));
-        }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-    }
-
-    Err(RpinError::handler_unavailable(
+    let mut candidates = env_dir_candidates(
+        &["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"],
+        &[&["SumatraPDF", "SumatraPDF.exe"]],
+    );
+    push_path_candidates(
+        &mut candidates,
+        if cfg!(windows) {
+            "SumatraPDF.exe"
+        } else {
+            "sumatrapdf"
+        },
+        false,
+    );
+    first_existing_executable(
+        candidates,
         "SumatraPDF executable was not found; install SumatraPDF or set RPIN_SUMATRAPDF",
-    ))
+    )
 }
 
 /// Locate the `VS Code` (`Code.exe` / `code`) executable.
@@ -441,61 +474,26 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `VS Code` cannot be found.
 pub fn locate_vscode() -> Result<PathBuf, RpinError> {
-    if let Some(override_path) = env::var_os("RPIN_VSCODE") {
-        let candidate = PathBuf::from(override_path);
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-        return Err(RpinError::handler_unavailable(format!(
-            "configured RPIN_VSCODE was not found at '{}'",
-            candidate.display()
-        )));
+    if let Some(path) = check_env_executable("RPIN_VSCODE")? {
+        return Ok(path);
     }
-
-    let mut candidates = Vec::new();
-    if let Some(local) = env::var_os("LOCALAPPDATA")
-        && !local.is_empty()
-    {
-        candidates.push(
-            PathBuf::from(local)
-                .join("Programs")
-                .join("Microsoft VS Code")
-                .join("Code.exe"),
-        );
-    }
-    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(base) = env::var_os(var)
-            && !base.is_empty()
-        {
-            candidates.push(
-                PathBuf::from(base)
-                    .join("Microsoft VS Code")
-                    .join("Code.exe"),
-            );
-        }
-    }
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            if cfg!(windows) {
-                candidates.push(dir.join("Code.exe"));
-                if let Some(parent) = dir.parent() {
-                    candidates.push(parent.join("Code.exe"));
-                }
-            } else {
-                candidates.push(dir.join("code"));
-            }
-        }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-    }
-
-    Err(RpinError::handler_unavailable(
+    let mut candidates = env_dir_candidates(
+        &["LOCALAPPDATA"],
+        &[&["Programs", "Microsoft VS Code", "Code.exe"]],
+    );
+    candidates.extend(env_dir_candidates(
+        &["ProgramFiles", "ProgramFiles(x86)"],
+        &[&["Microsoft VS Code", "Code.exe"]],
+    ));
+    push_path_candidates(
+        &mut candidates,
+        if cfg!(windows) { "Code.exe" } else { "code" },
+        cfg!(windows),
+    );
+    first_existing_executable(
+        candidates,
         "VS Code executable was not found; install VS Code or set RPIN_VSCODE",
-    ))
+    )
 }
 
 /// Locate the `mpv` executable for video/audio `#t=` playback.
@@ -506,46 +504,22 @@ pub fn locate_vscode() -> Result<PathBuf, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `mpv` cannot be found.
 pub fn locate_mpv() -> Result<PathBuf, RpinError> {
-    if let Some(override_path) = env::var_os("RPIN_MPV") {
-        let candidate = PathBuf::from(override_path);
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-        return Err(RpinError::handler_unavailable(format!(
-            "configured RPIN_MPV was not found at '{}'",
-            candidate.display()
-        )));
+    if let Some(path) = check_env_executable("RPIN_MPV")? {
+        return Ok(path);
     }
-
-    let mut candidates = Vec::new();
-    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(base) = env::var_os(var)
-            && !base.is_empty()
-        {
-            candidates.push(PathBuf::from(&base).join("mpv").join("mpv.exe"));
-            candidates.push(
-                PathBuf::from(base)
-                    .join("Programs")
-                    .join("mpv")
-                    .join("mpv.exe"),
-            );
-        }
-    }
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            candidates.push(dir.join(if cfg!(windows) { "mpv.exe" } else { "mpv" }));
-        }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-    }
-
-    Err(RpinError::handler_unavailable(
+    let mut candidates = env_dir_candidates(
+        &["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"],
+        &[&["mpv", "mpv.exe"], &["Programs", "mpv", "mpv.exe"]],
+    );
+    push_path_candidates(
+        &mut candidates,
+        if cfg!(windows) { "mpv.exe" } else { "mpv" },
+        false,
+    );
+    first_existing_executable(
+        candidates,
         "mpv executable was not found; install mpv or set RPIN_MPV",
-    ))
+    )
 }
 
 /// Locate the configured image-region viewer (`RPIN_IMAGE_VIEWER`).
@@ -554,19 +528,9 @@ pub fn locate_mpv() -> Result<PathBuf, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `RPIN_IMAGE_VIEWER` is unset or not found.
 pub fn locate_image_viewer() -> Result<PathBuf, RpinError> {
-    if let Some(override_path) = env::var_os("RPIN_IMAGE_VIEWER") {
-        let candidate = PathBuf::from(override_path);
-        if candidate.is_file() {
-            return Ok(canonicalize_clean(&candidate).unwrap_or(candidate));
-        }
-        return Err(RpinError::handler_unavailable(format!(
-            "configured RPIN_IMAGE_VIEWER was not found at '{}'",
-            candidate.display()
-        )));
-    }
-    Err(RpinError::handler_unavailable(
-        "no image-region viewer configured; set RPIN_IMAGE_VIEWER",
-    ))
+    check_env_executable("RPIN_IMAGE_VIEWER")?.ok_or_else(|| {
+        RpinError::handler_unavailable("no image-region viewer configured; set RPIN_IMAGE_VIEWER")
+    })
 }
 
 /// Validate that an `#xywh=x,y,width,height` fragment targets an image-compatible
@@ -749,20 +713,12 @@ fn parse_exif_orientation(app1: &[u8]) -> Option<u16> {
 }
 
 fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, RpinError> {
-    if let Some(override_fm) = env::var_os("RPIN_FILE_MANAGER") {
-        let candidate = PathBuf::from(override_fm);
-        if candidate.is_file() {
-            let program = canonicalize_clean(&candidate).unwrap_or(candidate);
-            return Ok(LaunchPlan::RevealInFileManager {
-                program,
-                args: vec!["--reveal".to_owned(), resolved_path.to_owned()],
-                target_path: resolved_path.to_owned(),
-            });
-        }
-        return Err(RpinError::handler_unavailable(format!(
-            "configured RPIN_FILE_MANAGER was not found at '{}'",
-            candidate.display()
-        )));
+    if let Some(program) = check_env_executable("RPIN_FILE_MANAGER")? {
+        return Ok(LaunchPlan::RevealInFileManager {
+            program,
+            args: vec!["--reveal".to_owned(), resolved_path.to_owned()],
+            target_path: resolved_path.to_owned(),
+        });
     }
 
     if cfg!(windows) {
