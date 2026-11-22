@@ -7,7 +7,9 @@ use std::{fs, path::Path};
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
     AddOptions, AssetRecord, EntryKind, Registry, RpinError, canonicalize_clean,
-    compute_file_sha256, current_unix_seconds, extract_mtime_ns, resolve_git_head,
+    compute_file_sha256, current_unix_seconds, extract_mtime_ns,
+    find_enclosing_directory_asset_conn, list_aliases_split_conn, load_asset_conn,
+    map_path_to_root_conn, register_asset_tx, resolve_git_head, resolve_root_dir_conn,
     validate_file_fragment, verify_git_revision,
 };
 use crate::{CaptureOutputFlags, application::CaptureSource};
@@ -244,7 +246,7 @@ impl CapturedBytes {
 
 impl Registry {
     pub(crate) fn capture(
-        &self,
+        &mut self,
         path: &Path,
         options: &CaptureOptions,
         source: CaptureSource,
@@ -259,12 +261,13 @@ impl Registry {
         let (entry_kind, bytes) =
             CapturedBytes::inspect(&canonical_root, &canonical_target, options)?;
         let tx = self.registration_transaction()?;
-        if self.map_path_to_root(&canonical_target)? != (root_name.clone(), relative_path.clone())
-            || self.resolve_root_dir(&root_name)? != canonical_root
+        if map_path_to_root_conn(&tx, &canonical_target)?
+            != (root_name.clone(), relative_path.clone())
+            || resolve_root_dir_conn(&tx, &root_name)? != canonical_root
         {
             return Err(RpinError::invalid("storage root changed during capture"));
         }
-        let (record, members, created) = self.resolve_or_register_capture_target(
+        let (record, members, created) = resolve_or_register_capture_target(
             &tx,
             &canonical_target,
             &root_name,
@@ -289,7 +292,7 @@ impl Registry {
         let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
             parse_alias(explicit_alias)?
         } else {
-            let (active_aliases, _) = self.list_aliases_split(&record.asset_id)?;
+            let (active_aliases, _) = list_aliases_split_conn(&tx, &record.asset_id)?;
             active_aliases
                 .into_iter()
                 .next()
@@ -338,43 +341,42 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
         Ok((outcome, event_id))
     }
+}
 
-    fn resolve_or_register_capture_target(
-        &self,
-        tx: &Transaction<'_>,
-        path: &Path,
-        root_name: &str,
-        relative_path: &str,
-        options: &CaptureOptions,
-    ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
-        if options.folder_member {
-            if options.add.alias.is_some()
-                || options.add.has_explicit_policy()
-                || options.add.title.is_some()
-                || options.add.notes.is_some()
-                || !options.add.tags.is_empty()
-            {
-                return Err(RpinError::invalid(
-                    "--folder-member cannot be combined with --alias, policy, or metadata flags",
-                ));
-            }
-            if let Some((dir_id, member_parts)) =
-                self.find_enclosing_directory_asset(root_name, relative_path)?
-            {
-                Ok((self.load_asset(&dir_id)?, member_parts, false))
-            } else {
-                Err(RpinError::invalid(
-                    "--folder-member requires an enclosing registered directory asset",
-                ))
-            }
-        } else {
-            let (record, created) = self.register_asset_tx(tx, path, &options.add)?;
-            if record.root_name != root_name || record.relative_path != relative_path {
-                return Err(RpinError::missing_file(
-                    "capture target changed location during registration",
-                ));
-            }
-            Ok((record, Vec::new(), created))
+fn resolve_or_register_capture_target(
+    tx: &Transaction<'_>,
+    path: &Path,
+    root_name: &str,
+    relative_path: &str,
+    options: &CaptureOptions,
+) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
+    if options.folder_member {
+        if options.add.alias.is_some()
+            || options.add.has_explicit_policy()
+            || options.add.title.is_some()
+            || options.add.notes.is_some()
+            || !options.add.tags.is_empty()
+        {
+            return Err(RpinError::invalid(
+                "--folder-member cannot be combined with --alias, policy, or metadata flags",
+            ));
         }
+        if let Some((dir_id, member_parts)) =
+            find_enclosing_directory_asset_conn(tx, root_name, relative_path)?
+        {
+            Ok((load_asset_conn(tx, &dir_id)?, member_parts, false))
+        } else {
+            Err(RpinError::invalid(
+                "--folder-member requires an enclosing registered directory asset",
+            ))
+        }
+    } else {
+        let (record, created) = register_asset_tx(tx, path, &options.add)?;
+        if record.root_name != root_name || record.relative_path != relative_path {
+            return Err(RpinError::missing_file(
+                "capture target changed location during registration",
+            ));
+        }
+        Ok((record, Vec::new(), created))
     }
 }

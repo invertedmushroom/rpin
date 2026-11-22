@@ -86,7 +86,7 @@ impl Application {
         out_flags: CaptureOutputFlags,
         source: CaptureSource,
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
-        let registry = Registry::open(&self.db_path)?;
+        let mut registry = Registry::open(&self.db_path)?;
         let (outcome, event_id) = registry.capture(target_path, options, source, out_flags)?;
 
         if out_flags.copy {

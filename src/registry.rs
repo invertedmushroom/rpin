@@ -984,91 +984,16 @@ impl Registry {
         options: &AddOptions,
     ) -> Result<AssetRecord, RpinError> {
         let tx = self.registration_transaction()?;
-        let (record, _) = self.register_asset_tx(&tx, path, options)?;
+        let (record, _) = register_asset_tx(&tx, path, options)?;
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit asset: {e}")))?;
         Ok(record)
     }
 
-    pub(crate) fn registration_transaction(&self) -> Result<Transaction<'_>, RpinError> {
-        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+    pub(crate) fn registration_transaction(&mut self) -> Result<Transaction<'_>, RpinError> {
+        self.conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start registration: {e}")))
-    }
-
-    pub(crate) fn register_asset_tx(
-        &self,
-        tx: &Transaction<'_>,
-        path: &Path,
-        options: &AddOptions,
-    ) -> Result<(AssetRecord, bool), RpinError> {
-        let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
-        let validated_title = options.title.as_deref().map(validate_title).transpose()?;
-        let validated_notes = options.notes.as_deref().map(validate_notes).transpose()?;
-        let explicit_tags = normalize_tags(&options.tags)?;
-        let metadata = fs::metadata(path).map_err(|_| {
-            RpinError::missing_file(format!("asset path does not exist: {}", path.display()))
-        })?;
-        let entry_kind = if metadata.is_file() {
-            EntryKind::File
-        } else if metadata.is_dir() {
-            EntryKind::Directory
-        } else {
-            return Err(RpinError::invalid(
-                "asset path must be a regular file or directory",
-            ));
-        };
-
-        let canonical_target = canonicalize_clean(path).map_err(|e| {
-            RpinError::missing_file(format!("failed to canonicalize asset path: {e}"))
-        })?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
-        let root_default_tags = self.list_root_tags(&root_name)?;
-        let (fm_title, fm_tags) = if entry_kind == EntryKind::File {
-            extract_markdown_frontmatter(&canonical_target)
-        } else {
-            (None, Vec::new())
-        };
-        let all_new_tags = merge_tag_lists(&root_default_tags, &fm_tags, &explicit_tags);
-
-        let size_bytes = (entry_kind == EntryKind::File).then_some(metadata.len());
-        let mtime_ns = (entry_kind == EntryKind::File)
-            .then(|| extract_mtime_ns(&metadata))
-            .flatten();
-
-        let existing_record = self
-            .find_asset_by_location(&root_name, &relative_path)?
-            .map(|id| self.load_asset(&id))
-            .transpose()?;
-
-        let created = existing_record.is_none();
-        let asset_id = if let Some(existing) = existing_record {
-            apply_existing_asset_updates_tx(
-                tx,
-                &existing,
-                validated_alias.as_deref(),
-                options,
-                validated_title.as_deref().or(fm_title.as_deref()),
-                validated_notes.as_deref(),
-                &all_new_tags,
-            )?;
-            existing.asset_id
-        } else {
-            insert_new_asset_tx(
-                tx,
-                entry_kind,
-                &root_name,
-                &relative_path,
-                size_bytes,
-                mtime_ns,
-                validated_alias.as_deref(),
-                options,
-                validated_title.as_deref().or(fm_title.as_deref()),
-                validated_notes.as_deref(),
-                &all_new_tags,
-            )?
-        };
-
-        Ok((self.load_asset(&asset_id)?, created))
     }
 
     /// Issue a human-readable alias for an existing asset.
@@ -1238,15 +1163,62 @@ impl Registry {
                 "no file matching SHA-256 found in storage root '{}'",
                 record.root_name
             ))),
-            [(relative_path, mtime_ns)] => {
-                self.conn
+            [(relative_path, _)] => {
+                let candidate = join_relative(&canonical_root, relative_path);
+                let canonical_candidate = canonicalize_clean(&candidate)
+                    .map_err(|_| RpinError::missing_file("relink candidate changed during scan"))?;
+                if relative_components_within(&canonical_candidate, &canonical_root).is_none() {
+                    return Err(RpinError::missing_file(
+                        "relink candidate changed to escape its storage root",
+                    ));
+                }
+                let (actual_sha, _) = compute_file_sha256(&canonical_candidate)?;
+                if actual_sha != *expected_sha {
+                    return Err(RpinError::missing_file(
+                        "relink candidate content changed during scan",
+                    ));
+                }
+                let metadata = fs::metadata(&canonical_candidate).map_err(|e| {
+                    RpinError::missing_file(format!(
+                        "failed to re-inspect relink candidate '{}': {e}",
+                        canonical_candidate.display()
+                    ))
+                })?;
+                let mtime_ns = extract_mtime_ns(&metadata);
+                let tx = self
+                    .conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| {
+                        RpinError::invalid(format!("failed to start relink transaction: {e}"))
+                    })?;
+                let changed = tx
                     .execute(
-                        "UPDATE assets SET relative_path = ?1, mtime_ns = ?2 WHERE asset_id = ?3",
-                        params![relative_path, mtime_ns, record.asset_id],
+                        "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
+                         WHERE asset_id = ?3
+                           AND root_name = ?4
+                           AND relative_path = ?5
+                           AND sha256 = ?6",
+                        params![
+                            relative_path,
+                            mtime_ns,
+                            record.asset_id,
+                            record.root_name,
+                            record.relative_path,
+                            expected_sha,
+                        ],
                     )
                     .map_err(|e| {
                         RpinError::invalid(format!("failed to update relinked path: {e}"))
                     })?;
+                if changed != 1 {
+                    return Err(RpinError::invalid(format!(
+                        "asset '{}' changed concurrently during relink",
+                        record.asset_id
+                    )));
+                }
+                tx.commit().map_err(|e| {
+                    RpinError::invalid(format!("failed to commit relink transaction: {e}"))
+                })?;
                 self.load_asset(&record.asset_id)
             }
             _ => Err(RpinError::ambiguous_relocation(format!(
@@ -1295,14 +1267,14 @@ impl Registry {
         Ok(resolution)
     }
 
-    fn effective_asset_policy(&self, resolution: &Resolution) -> Result<Policy, RpinError> {
+    fn effective_asset_policy(&mut self, resolution: &Resolution) -> Result<Policy, RpinError> {
         let target = Path::new(&resolution.location.resolved_path);
         let tx = self
             .conn
-            .unchecked_transaction()
+            .transaction()
             .map_err(|e| RpinError::invalid(format!("failed to read asset policies: {e}")))?;
         let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
-        let matching_roots = self.matching_root_locations(target)?;
+        let matching_roots = matching_root_locations_conn(&tx, target)?;
 
         if resolution.entry_kind == EntryKind::File {
             policy = merge_matching_file_policies_tx(&tx, target, &matching_roots, policy)?;
@@ -1557,126 +1529,11 @@ impl Registry {
     ///
     /// Returns `UnknownAsset` if no matching asset exists in the registry.
     pub fn load_asset(&self, asset_or_alias: &str) -> Result<AssetRecord, RpinError> {
-        let ident = parse_asset_ident(asset_or_alias)?;
-        let asset_id = if is_asset_id(&ident) {
-            ident
-        } else {
-            self.conn
-                .query_row(
-                    "SELECT asset_id FROM aliases WHERE alias = ?1",
-                    params![ident],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|e| RpinError::invalid(format!("failed to query alias: {e}")))?
-                .ok_or_else(|| {
-                    RpinError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
-                })?
-        };
-        let tags = self.list_asset_tags(&asset_id)?;
-
-        self.conn
-            .query_row(
-                "SELECT asset_id, entry_kind, root_name, relative_path,
-                        size_bytes, mtime_ns, sha256,
-                        sensitivity, license, quarantine,
-                        title, notes, captured_at
-                 FROM assets
-                 WHERE asset_id = ?1",
-                params![asset_id],
-                |row| {
-                    let entry_kind_raw: String = row.get(1)?;
-                    let size_db: Option<i64> = row.get(4)?;
-                    let sensitivity_raw: String = row.get(7)?;
-                    let license_raw: String = row.get(8)?;
-                    let quarantine_int: i32 = row.get(9)?;
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        entry_kind_raw,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        size_db,
-                        row.get::<_, Option<i64>>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        sensitivity_raw,
-                        license_raw,
-                        quarantine_int != 0,
-                        row.get::<_, Option<String>>(10)?,
-                        row.get::<_, Option<String>>(11)?,
-                        row.get::<_, Option<i64>>(12)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query asset: {e}")))?
-            .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))
-            .and_then(
-                |(
-                    id,
-                    kind_raw,
-                    root_name,
-                    relative_path,
-                    size_db,
-                    mtime_ns,
-                    sha256,
-                    sens_raw,
-                    lic_raw,
-                    quarantine,
-                    title,
-                    notes,
-                    captured_at_db,
-                )| {
-                    let size_bytes = size_db
-                        .map(u64::try_from)
-                        .transpose()
-                        .map_err(|_| RpinError::invalid("negative size_bytes in registry"))?;
-                    let captured_at = captured_at_db
-                        .filter(|v| *v > 0)
-                        .map(u64::try_from)
-                        .transpose()
-                        .map_err(|_| RpinError::invalid("negative captured_at in registry"))?;
-                    Ok(AssetRecord {
-                        asset_id: id,
-                        entry_kind: EntryKind::from_db(&kind_raw)?,
-                        root_name,
-                        relative_path,
-                        size_bytes,
-                        mtime_ns,
-                        sha256,
-                        policy: Policy {
-                            sensitivity: Sensitivity::parse_str(&sens_raw)?,
-                            license: License::parse_str(&lic_raw)?,
-                            quarantine,
-                        },
-                        title,
-                        notes,
-                        tags,
-                        captured_at,
-                    })
-                },
-            )
+        load_asset_conn(&self.conn, asset_or_alias)
     }
 
     pub(crate) fn list_root_tags(&self, root_name: &str) -> Result<Vec<String>, RpinError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT tag FROM root_tags WHERE root_name = ?1 ORDER BY tag")
-            .map_err(|e| RpinError::invalid(format!("failed to query root tags: {e}")))?;
-        stmt.query_map(params![root_name], |row| row.get::<_, String>(0))
-            .map_err(|e| RpinError::invalid(format!("failed to read root tags: {e}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| RpinError::invalid(format!("root tag row error: {e}")))
-    }
-
-    pub(crate) fn list_asset_tags(&self, asset_id: &str) -> Result<Vec<String>, RpinError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY tag")
-            .map_err(|e| RpinError::invalid(format!("failed to query asset tags: {e}")))?;
-        stmt.query_map(params![asset_id], |row| row.get::<_, String>(0))
-            .map_err(|e| RpinError::invalid(format!("failed to read asset tags: {e}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| RpinError::invalid(format!("asset tag row error: {e}")))
+        list_root_tags_conn(&self.conn, root_name)
     }
 
     pub(crate) fn find_asset_by_location(
@@ -1684,14 +1541,7 @@ impl Registry {
         root_name: &str,
         relative_path: &str,
     ) -> Result<Option<String>, RpinError> {
-        self.conn
-            .query_row(
-                "SELECT asset_id FROM assets WHERE root_name = ?1 AND relative_path = ?2",
-                params![root_name, relative_path],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query existing asset: {e}")))
+        find_asset_by_location_conn(&self.conn, root_name, relative_path)
     }
 
     pub(crate) fn find_enclosing_directory_asset(
@@ -1699,94 +1549,18 @@ impl Registry {
         root_name: &str,
         relative_path: &str,
     ) -> Result<Option<(String, Vec<String>)>, RpinError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT asset_id, relative_path
-                 FROM assets
-                 WHERE root_name = ?1 AND entry_kind = 'directory'
-                 ORDER BY length(relative_path) DESC",
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to query directory assets: {e}")))?;
-        let rows = stmt
-            .query_map(params![root_name], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| RpinError::invalid(format!("failed to iterate directory assets: {e}")))?;
-
-        for row in rows {
-            let (asset_id, dir_rel) =
-                row.map_err(|e| RpinError::invalid(format!("directory row error: {e}")))?;
-            let prefix = format!("{dir_rel}/");
-            if let Some(remainder) = relative_path.strip_prefix(&prefix)
-                && !remainder.is_empty()
-            {
-                let segments: Vec<String> = remainder.split('/').map(str::to_owned).collect();
-                if segments.iter().all(|s| validate_member(s).is_ok()) {
-                    return Ok(Some((asset_id, segments)));
-                }
-            }
-        }
-        Ok(None)
+        find_enclosing_directory_asset_conn(&self.conn, root_name, relative_path)
     }
 
     pub(crate) fn list_aliases_split(
         &self,
         asset_id: &str,
     ) -> Result<(Vec<String>, Vec<String>), RpinError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT alias, retired FROM aliases WHERE asset_id = ?1 ORDER BY alias")
-            .map_err(|e| RpinError::invalid(format!("failed to prepare alias query: {e}")))?;
-        let rows = stmt
-            .query_map(params![asset_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
-            })
-            .map_err(|e| RpinError::invalid(format!("failed to query aliases: {e}")))?;
-        let mut active = Vec::new();
-        let mut retired = Vec::new();
-        for row in rows {
-            let (alias, is_retired) =
-                row.map_err(|e| RpinError::invalid(format!("alias row error: {e}")))?;
-            if is_retired {
-                retired.push(alias);
-            } else {
-                active.push(alias);
-            }
-        }
-        Ok((active, retired))
+        list_aliases_split_conn(&self.conn, asset_id)
     }
 
     pub(crate) fn resolve_root_dir(&self, root_name: &str) -> Result<PathBuf, RpinError> {
-        let local_path: String = self
-            .conn
-            .query_row(
-                "SELECT local_path FROM roots WHERE name = ?1",
-                params![root_name],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?
-            .ok_or_else(|| {
-                RpinError::unmapped_root(format!("storage root '{root_name}' is not mapped"))
-            })?;
-
-        let path = PathBuf::from(&local_path);
-        let meta = fs::metadata(&path).map_err(|_| {
-            RpinError::unmapped_root(format!(
-                "storage root '{root_name}' directory does not exist at {local_path}"
-            ))
-        })?;
-        if !meta.is_dir() {
-            return Err(RpinError::unmapped_root(format!(
-                "storage root '{root_name}' is not a directory at {local_path}"
-            )));
-        }
-        canonicalize_clean(&path).map_err(|_| {
-            RpinError::unmapped_root(format!(
-                "failed to canonicalize storage root '{root_name}' at {local_path}"
-            ))
-        })
+        resolve_root_dir_conn(&self.conn, root_name)
     }
 
     /// Check whether a registered storage root contains this canonical path.
@@ -1795,60 +1569,373 @@ impl Registry {
     ///
     /// Returns a registry error if the configured roots cannot be read.
     pub fn has_storage_root(&self, canonical_target: &Path) -> Result<bool, RpinError> {
-        Ok(!self.matching_root_locations(canonical_target)?.is_empty())
+        Ok(!matching_root_locations_conn(&self.conn, canonical_target)?.is_empty())
     }
 
     pub(crate) fn map_path_to_root(
         &self,
         canonical_target: &Path,
     ) -> Result<(String, String), RpinError> {
-        let matches = self.matching_root_locations(canonical_target)?;
-        // Roots are ordered by name. Keep the first name on equal depth.
-        let (_, name, relative) = matches
-            .into_iter()
-            .rev()
-            .max_by_key(|(root, _, _)| root.components().count())
-            .ok_or_else(|| {
-                RpinError::unmapped_root(format!(
-                    "path '{}' is not inside any registered storage root",
-                    canonical_target.display()
-                ))
-            })?;
-        if relative.is_empty() {
-            return Err(RpinError::invalid(
-                "cannot register a storage root directory itself as an asset",
-            ));
-        }
-        Ok((name, relative))
+        map_path_to_root_conn(&self.conn, canonical_target)
     }
+}
 
-    fn matching_root_locations(
-        &self,
-        canonical_target: &Path,
-    ) -> Result<Vec<(PathBuf, String, String)>, RpinError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name, local_path FROM roots ORDER BY name")
-            .map_err(|e| RpinError::invalid(format!("failed to query roots: {e}")))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+pub(crate) fn register_asset_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    options: &AddOptions,
+) -> Result<(AssetRecord, bool), RpinError> {
+    let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
+    let validated_title = options.title.as_deref().map(validate_title).transpose()?;
+    let validated_notes = options.notes.as_deref().map(validate_notes).transpose()?;
+    let explicit_tags = normalize_tags(&options.tags)?;
+    let metadata = fs::metadata(path).map_err(|_| {
+        RpinError::missing_file(format!("asset path does not exist: {}", path.display()))
+    })?;
+    let entry_kind = if metadata.is_file() {
+        EntryKind::File
+    } else if metadata.is_dir() {
+        EntryKind::Directory
+    } else {
+        return Err(RpinError::invalid(
+            "asset path must be a regular file or directory",
+        ));
+    };
+
+    let canonical_target = canonicalize_clean(path)
+        .map_err(|e| RpinError::missing_file(format!("failed to canonicalize asset path: {e}")))?;
+    let (root_name, relative_path) = map_path_to_root_conn(tx, &canonical_target)?;
+    let root_default_tags = list_root_tags_conn(tx, &root_name)?;
+    let (fm_title, fm_tags) = if entry_kind == EntryKind::File {
+        extract_markdown_frontmatter(&canonical_target)
+    } else {
+        (None, Vec::new())
+    };
+    let all_new_tags = merge_tag_lists(&root_default_tags, &fm_tags, &explicit_tags);
+
+    let size_bytes = (entry_kind == EntryKind::File).then_some(metadata.len());
+    let mtime_ns = (entry_kind == EntryKind::File)
+        .then(|| extract_mtime_ns(&metadata))
+        .flatten();
+
+    let existing_record = find_asset_by_location_conn(tx, &root_name, &relative_path)?
+        .map(|id| load_asset_conn(tx, &id))
+        .transpose()?;
+
+    let created = existing_record.is_none();
+    let asset_id = if let Some(existing) = existing_record {
+        apply_existing_asset_updates_tx(
+            tx,
+            &existing,
+            validated_alias.as_deref(),
+            options,
+            validated_title.as_deref().or(fm_title.as_deref()),
+            validated_notes.as_deref(),
+            &all_new_tags,
+        )?;
+        existing.asset_id
+    } else {
+        insert_new_asset_tx(
+            tx,
+            entry_kind,
+            &root_name,
+            &relative_path,
+            size_bytes,
+            mtime_ns,
+            validated_alias.as_deref(),
+            options,
+            validated_title.as_deref().or(fm_title.as_deref()),
+            validated_notes.as_deref(),
+            &all_new_tags,
+        )?
+    };
+
+    Ok((load_asset_conn(tx, &asset_id)?, created))
+}
+
+pub(crate) fn load_asset_conn(
+    conn: &Connection,
+    asset_or_alias: &str,
+) -> Result<AssetRecord, RpinError> {
+    let ident = parse_asset_ident(asset_or_alias)?;
+    let asset_id = if is_asset_id(&ident) {
+        ident
+    } else {
+        conn.query_row(
+            "SELECT asset_id FROM aliases WHERE alias = ?1",
+            params![ident],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| RpinError::invalid(format!("failed to query alias: {e}")))?
+        .ok_or_else(|| {
+            RpinError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
+        })?
+    };
+    let tags = list_asset_tags_conn(conn, &asset_id)?;
+
+    conn.query_row(
+        "SELECT asset_id, entry_kind, root_name, relative_path,
+                size_bytes, mtime_ns, sha256,
+                sensitivity, license, quarantine,
+                title, notes, captured_at
+         FROM assets
+         WHERE asset_id = ?1",
+        params![asset_id],
+        |row| {
+            let entry_kind_raw: String = row.get(1)?;
+            let size_db: Option<i64> = row.get(4)?;
+            let sensitivity_raw: String = row.get(7)?;
+            let license_raw: String = row.get(8)?;
+            let quarantine_int: i32 = row.get(9)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                entry_kind_raw,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                size_db,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                sensitivity_raw,
+                license_raw,
+                quarantine_int != 0,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<i64>>(12)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(|e| RpinError::invalid(format!("failed to query asset: {e}")))?
+    .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))
+    .and_then(
+        |(
+            id,
+            kind_raw,
+            root_name,
+            relative_path,
+            size_db,
+            mtime_ns,
+            sha256,
+            sens_raw,
+            lic_raw,
+            quarantine,
+            title,
+            notes,
+            captured_at_db,
+        )| {
+            let size_bytes = size_db
+                .map(u64::try_from)
+                .transpose()
+                .map_err(|_| RpinError::invalid("negative size_bytes in registry"))?;
+            let captured_at = captured_at_db
+                .filter(|v| *v > 0)
+                .map(u64::try_from)
+                .transpose()
+                .map_err(|_| RpinError::invalid("negative captured_at in registry"))?;
+            Ok(AssetRecord {
+                asset_id: id,
+                entry_kind: EntryKind::from_db(&kind_raw)?,
+                root_name,
+                relative_path,
+                size_bytes,
+                mtime_ns,
+                sha256,
+                policy: Policy {
+                    sensitivity: Sensitivity::parse_str(&sens_raw)?,
+                    license: License::parse_str(&lic_raw)?,
+                    quarantine,
+                },
+                title,
+                notes,
+                tags,
+                captured_at,
             })
-            .map_err(|e| RpinError::invalid(format!("failed to read roots: {e}")))?;
+        },
+    )
+}
 
-        let mut matches = Vec::new();
-        for row in rows {
-            let (name, local_path) =
-                row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
-            let root_path = PathBuf::from(&local_path);
-            let canonical_root = canonicalize_clean(&root_path).unwrap_or(root_path);
-            if let Some(rel_parts) = relative_components_within(canonical_target, &canonical_root) {
-                matches.push((canonical_root, name, rel_parts.join("/")));
+pub(crate) fn list_root_tags_conn(
+    conn: &Connection,
+    root_name: &str,
+) -> Result<Vec<String>, RpinError> {
+    let mut stmt = conn
+        .prepare("SELECT tag FROM root_tags WHERE root_name = ?1 ORDER BY tag")
+        .map_err(|e| RpinError::invalid(format!("failed to query root tags: {e}")))?;
+    stmt.query_map(params![root_name], |row| row.get::<_, String>(0))
+        .map_err(|e| RpinError::invalid(format!("failed to read root tags: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| RpinError::invalid(format!("root tag row error: {e}")))
+}
+
+fn list_asset_tags_conn(conn: &Connection, asset_id: &str) -> Result<Vec<String>, RpinError> {
+    let mut stmt = conn
+        .prepare("SELECT tag FROM asset_tags WHERE asset_id = ?1 ORDER BY tag")
+        .map_err(|e| RpinError::invalid(format!("failed to query asset tags: {e}")))?;
+    stmt.query_map(params![asset_id], |row| row.get::<_, String>(0))
+        .map_err(|e| RpinError::invalid(format!("failed to read asset tags: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| RpinError::invalid(format!("asset tag row error: {e}")))
+}
+
+pub(crate) fn find_asset_by_location_conn(
+    conn: &Connection,
+    root_name: &str,
+    relative_path: &str,
+) -> Result<Option<String>, RpinError> {
+    conn.query_row(
+        "SELECT asset_id FROM assets WHERE root_name = ?1 AND relative_path = ?2",
+        params![root_name, relative_path],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|e| RpinError::invalid(format!("failed to query existing asset: {e}")))
+}
+
+pub(crate) fn find_enclosing_directory_asset_conn(
+    conn: &Connection,
+    root_name: &str,
+    relative_path: &str,
+) -> Result<Option<(String, Vec<String>)>, RpinError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT asset_id, relative_path
+             FROM assets
+             WHERE root_name = ?1 AND entry_kind = 'directory'
+             ORDER BY length(relative_path) DESC",
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to query directory assets: {e}")))?;
+    let rows = stmt
+        .query_map(params![root_name], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| RpinError::invalid(format!("failed to iterate directory assets: {e}")))?;
+
+    for row in rows {
+        let (asset_id, dir_rel) =
+            row.map_err(|e| RpinError::invalid(format!("directory row error: {e}")))?;
+        let prefix = format!("{dir_rel}/");
+        if let Some(remainder) = relative_path.strip_prefix(&prefix)
+            && !remainder.is_empty()
+        {
+            let segments: Vec<String> = remainder.split('/').map(str::to_owned).collect();
+            if segments.iter().all(|s| validate_member(s).is_ok()) {
+                return Ok(Some((asset_id, segments)));
             }
         }
-
-        Ok(matches)
     }
+    Ok(None)
+}
+
+pub(crate) fn list_aliases_split_conn(
+    conn: &Connection,
+    asset_id: &str,
+) -> Result<(Vec<String>, Vec<String>), RpinError> {
+    let mut stmt = conn
+        .prepare("SELECT alias, retired FROM aliases WHERE asset_id = ?1 ORDER BY alias")
+        .map_err(|e| RpinError::invalid(format!("failed to prepare alias query: {e}")))?;
+    let rows = stmt
+        .query_map(params![asset_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
+        })
+        .map_err(|e| RpinError::invalid(format!("failed to query aliases: {e}")))?;
+    let mut active = Vec::new();
+    let mut retired = Vec::new();
+    for row in rows {
+        let (alias, is_retired) =
+            row.map_err(|e| RpinError::invalid(format!("alias row error: {e}")))?;
+        if is_retired {
+            retired.push(alias);
+        } else {
+            active.push(alias);
+        }
+    }
+    Ok((active, retired))
+}
+
+pub(crate) fn resolve_root_dir_conn(
+    conn: &Connection,
+    root_name: &str,
+) -> Result<PathBuf, RpinError> {
+    let local_path: String = conn
+        .query_row(
+            "SELECT local_path FROM roots WHERE name = ?1",
+            params![root_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?
+        .ok_or_else(|| {
+            RpinError::unmapped_root(format!("storage root '{root_name}' is not mapped"))
+        })?;
+
+    let path = PathBuf::from(&local_path);
+    let meta = fs::metadata(&path).map_err(|_| {
+        RpinError::unmapped_root(format!(
+            "storage root '{root_name}' directory does not exist at {local_path}"
+        ))
+    })?;
+    if !meta.is_dir() {
+        return Err(RpinError::unmapped_root(format!(
+            "storage root '{root_name}' is not a directory at {local_path}"
+        )));
+    }
+    canonicalize_clean(&path).map_err(|_| {
+        RpinError::unmapped_root(format!(
+            "failed to canonicalize storage root '{root_name}' at {local_path}"
+        ))
+    })
+}
+
+pub(crate) fn map_path_to_root_conn(
+    conn: &Connection,
+    canonical_target: &Path,
+) -> Result<(String, String), RpinError> {
+    let matches = matching_root_locations_conn(conn, canonical_target)?;
+    // Roots are ordered by name. Keep the first name on equal depth.
+    let (_, name, relative) = matches
+        .into_iter()
+        .rev()
+        .max_by_key(|(root, _, _)| root.components().count())
+        .ok_or_else(|| {
+            RpinError::unmapped_root(format!(
+                "path '{}' is not inside any registered storage root",
+                canonical_target.display()
+            ))
+        })?;
+    if relative.is_empty() {
+        return Err(RpinError::invalid(
+            "cannot register a storage root directory itself as an asset",
+        ));
+    }
+    Ok((name, relative))
+}
+
+fn matching_root_locations_conn(
+    conn: &Connection,
+    canonical_target: &Path,
+) -> Result<Vec<(PathBuf, String, String)>, RpinError> {
+    let mut stmt = conn
+        .prepare("SELECT name, local_path FROM roots ORDER BY name")
+        .map_err(|e| RpinError::invalid(format!("failed to query roots: {e}")))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| RpinError::invalid(format!("failed to read roots: {e}")))?;
+
+    let mut matches = Vec::new();
+    for row in rows {
+        let (name, local_path) =
+            row.map_err(|e| RpinError::invalid(format!("root row error: {e}")))?;
+        let root_path = PathBuf::from(&local_path);
+        let canonical_root = canonicalize_clean(&root_path).unwrap_or(root_path);
+        if let Some(rel_parts) = relative_components_within(canonical_target, &canonical_root) {
+            matches.push((canonical_root, name, rel_parts.join("/")));
+        }
+    }
+
+    Ok(matches)
 }
 
 /// Validate and trim a single-line asset display title.

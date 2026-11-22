@@ -1097,3 +1097,43 @@ fn is_valid_sha256(raw: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::AddOptions;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ensure_file_hashed_for_export_fails_closed_on_concurrent_hash_conflict() {
+        let temp = TempDir::new().expect("create temp dir");
+        let db_path = temp.path().join("rpin.sqlite3");
+        let root_dir = temp.path().join("manuals");
+        fs::create_dir_all(&root_dir).unwrap();
+        let pdf = root_dir.join("okuma.pdf");
+        fs::write(&pdf, b"%PDF-1.7 original").unwrap();
+
+        let mut reg_a = Registry::open(&db_path).unwrap();
+        reg_a.set_root("manuals", &root_dir).unwrap();
+        let stale_record = reg_a.add_asset(&pdf, &AddOptions::default()).unwrap();
+        assert!(stale_record.sha256.is_none());
+
+        // Simulate a concurrent connection writing a different SHA-256 while `reg_a` holds the stale record.
+        let reg_b = Registry::open(&db_path).unwrap();
+        let conflicting_sha = "f".repeat(64);
+        reg_b
+            .conn
+            .execute(
+                "UPDATE assets SET sha256 = ?1 WHERE asset_id = ?2",
+                params![conflicting_sha, stale_record.asset_id],
+            )
+            .unwrap();
+
+        let err = reg_a
+            .ensure_file_hashed_for_export(&stale_record)
+            .expect_err("concurrent hash conflict must fail closed");
+        assert_eq!(err.kind, crate::reference::ErrorKind::MissingFile);
+        let persisted = reg_b.load_asset(&stale_record.asset_id).unwrap();
+        assert_eq!(persisted.sha256.as_deref(), Some(conflicting_sha.as_str()));
+    }
+}

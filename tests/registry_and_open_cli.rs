@@ -794,3 +794,51 @@ fn quarantined_directory_propagates_to_contained_standalone_files_across_overlap
     let safe = env.run_json(["resolve", "rpin:safe-manual"]);
     assert_eq!(safe["policy"]["quarantine"], false);
 }
+
+#[test]
+fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
+    let env = TestEnv::new();
+    let root_dir = env.root().join("manuals");
+    let locked_dir = root_dir.join("locked");
+    fs::create_dir_all(&locked_dir).unwrap();
+    let secret_pdf = locked_dir.join("secret.pdf");
+    let healthy_pdf = root_dir.join("okuma.pdf");
+    fs::write(&secret_pdf, b"%PDF-1.7 confidential drop").unwrap();
+    fs::write(&healthy_pdf, b"%PDF-1.7 okuma service manual").unwrap();
+
+    env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        secret_pdf.to_str().unwrap(),
+        "--alias",
+        "locked-secret",
+        "--sensitivity",
+        "confidential",
+        "--quarantine",
+    ]);
+    env.run_text(["add", healthy_pdf.to_str().unwrap(), "--alias", "okuma-ok"]);
+
+    #[cfg(windows)]
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    #[cfg(windows)]
+    let denied = !user.is_empty()
+        && Command::new("icacls")
+            .args([
+                locked_dir.to_str().unwrap(),
+                "/deny",
+                &format!("{user}:(OI)(CI)F"),
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+    let resolved = env.run_json(["resolve", "rpin:okuma-ok#page=1"]);
+    assert_eq!(resolved["policy"]["quarantine"], false);
+    assert_eq!(resolved["verification"]["state"], "verified");
+
+    #[cfg(windows)]
+    if denied {
+        let _ = Command::new("icacls")
+            .args([locked_dir.to_str().unwrap(), "/remove:d", &user])
+            .output();
+    }
+}
