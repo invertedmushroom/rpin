@@ -101,11 +101,13 @@ enum CapturedBytes {
     WorkingFile {
         sha256: String,
         size_bytes: u64,
+        mtime_ns: Option<i64>,
     },
     GitBlob {
         commit: String,
         sha256: String,
         size_bytes: u64,
+        mtime_ns: Option<i64>,
     },
 }
 
@@ -115,15 +117,15 @@ impl CapturedBytes {
         path: &Path,
         options: &CaptureOptions,
     ) -> Result<(EntryKind, Option<Self>), RpinError> {
-        let metadata = fs::metadata(path).map_err(|e| {
+        let metadata_before = fs::metadata(path).map_err(|e| {
             RpinError::missing_file(format!(
                 "cannot inspect capture path '{}': {e}",
                 path.display()
             ))
         })?;
-        let entry_kind = if metadata.is_file() {
+        let entry_kind = if metadata_before.is_file() {
             EntryKind::File
-        } else if metadata.is_dir() {
+        } else if metadata_before.is_dir() {
             EntryKind::Directory
         } else {
             return Err(RpinError::invalid(
@@ -136,6 +138,8 @@ impl CapturedBytes {
             ));
         }
         validate_file_fragment(path, options.fragment.as_ref())?;
+        let size_before = metadata_before.len();
+        let mtime_before = extract_mtime_ns(&metadata_before);
         if let Some(revision) = &options.revision {
             if entry_kind != EntryKind::File {
                 return Err(RpinError::invalid(
@@ -146,70 +150,92 @@ impl CapturedBytes {
                 CaptureRevision::Head => resolve_git_head(root, path)?,
                 CaptureRevision::Commit(rev) => rev.clone(),
             };
-            let (commit, sha256, size_bytes) = verify_git_revision(root, path, &revision, true)?;
+            let (commit, sha256, size_bytes) = verify_git_revision(root, path, &revision)?;
+            if size_bytes != size_before {
+                return Err(RpinError::missing_file(
+                    "captured file changed while its reference was being created",
+                ));
+            }
             return Ok((
                 entry_kind,
                 Some(Self::GitBlob {
                     commit,
                     sha256,
                     size_bytes,
+                    mtime_ns: mtime_before,
                 }),
             ));
         }
         let bytes = if entry_kind == EntryKind::File && !options.folder_member {
             let (sha256, size_bytes) = compute_file_sha256(path)?;
-            Some(Self::WorkingFile { sha256, size_bytes })
+            if size_bytes != size_before {
+                return Err(RpinError::missing_file(
+                    "captured file changed while its reference was being created",
+                ));
+            }
+            Some(Self::WorkingFile {
+                sha256,
+                size_bytes,
+                mtime_ns: mtime_before,
+            })
         } else {
             None
         };
         Ok((entry_kind, bytes))
     }
 
-    /// Recheck captured bytes, then establish an absent unpinned baseline.
-    /// A pinned reference carries its own verified Git fingerprint.
+    /// Verify `(size_bytes, mtime_ns)` inside `BEGIN IMMEDIATE` without
+    /// re-hashing the file under the SQLite write lock, then establish an
+    /// absent unpinned baseline.
     fn accept_standalone(
         &self,
         tx: &Transaction<'_>,
         record: &AssetRecord,
         canonical_file: &Path,
     ) -> Result<(), RpinError> {
-        let (expected_sha256, expected_size_bytes) = match self {
-            Self::WorkingFile { sha256, size_bytes }
-            | Self::GitBlob {
-                sha256, size_bytes, ..
-            } => (sha256, size_bytes),
-        };
-        let (sha256, size_bytes) = compute_file_sha256(canonical_file)?;
-        if &sha256 != expected_sha256 || &size_bytes != expected_size_bytes {
-            return Err(RpinError::missing_file(
-                "captured file changed while its reference was being created",
-            ));
-        }
-        if let Some(expected) = &record.sha256 {
-            if matches!(self, Self::WorkingFile { .. }) && expected != &sha256 {
-                return Err(RpinError::missing_file(
-                    "captured file content no longer matches recorded SHA-256",
-                ));
+        let (expected_sha256, expected_size_bytes, expected_mtime_ns) = match self {
+            Self::WorkingFile {
+                sha256,
+                size_bytes,
+                mtime_ns,
             }
-            return Ok(());
-        }
-        let size_db = i64::try_from(size_bytes)
-            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
+            | Self::GitBlob {
+                sha256,
+                size_bytes,
+                mtime_ns,
+                ..
+            } => (sha256, *size_bytes, *mtime_ns),
+        };
         let metadata = fs::metadata(canonical_file).map_err(|e| {
             RpinError::missing_file(format!(
                 "failed to inspect captured file '{}': {e}",
                 canonical_file.display()
             ))
         })?;
+        let current_mtime_ns = extract_mtime_ns(&metadata);
+        if !metadata.is_file()
+            || metadata.len() != expected_size_bytes
+            || expected_mtime_ns.is_none()
+            || current_mtime_ns != expected_mtime_ns
+        {
+            return Err(RpinError::missing_file(
+                "captured file changed while its reference was being created",
+            ));
+        }
+        if let Some(expected) = &record.sha256 {
+            if matches!(self, Self::WorkingFile { .. }) && expected != expected_sha256 {
+                return Err(RpinError::missing_file(
+                    "captured file content no longer matches recorded SHA-256",
+                ));
+            }
+            return Ok(());
+        }
+        let size_db = i64::try_from(expected_size_bytes)
+            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
         tx.execute(
             "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
                  WHERE asset_id = ?4 AND sha256 IS NULL",
-            params![
-                sha256,
-                size_db,
-                extract_mtime_ns(&metadata),
-                record.asset_id
-            ],
+            params![expected_sha256, size_db, current_mtime_ns, record.asset_id],
         )
         .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
         Ok(())

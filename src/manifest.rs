@@ -366,12 +366,23 @@ impl Registry {
         let (sha256, size_bytes) = compute_file_sha256(&canonical_file)?;
         let size_db = i64::try_from(size_bytes)
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-        self.conn
+        let changed = self
+            .conn
             .execute(
-                "UPDATE assets SET sha256 = ?1, size_bytes = ?2 WHERE asset_id = ?3",
+                "UPDATE assets SET sha256 = ?1, size_bytes = ?2
+                 WHERE asset_id = ?3 AND sha256 IS NULL",
                 params![sha256, size_db, record.asset_id],
             )
             .map_err(|e| RpinError::invalid(format!("failed to persist export SHA-256: {e}")))?;
+        if changed == 0 {
+            let current = self.load_asset(&record.asset_id)?;
+            if current.sha256.as_deref() != Some(&sha256) || current.size_bytes != Some(size_bytes)
+            {
+                return Err(RpinError::missing_file(
+                    "file fingerprint changed concurrently during export",
+                ));
+            }
+        }
         Ok((sha256, size_bytes))
     }
 
@@ -603,6 +614,13 @@ impl Registry {
             return Ok(true);
         }
         if existing.notes.is_none() && entry.notes.is_some() {
+            return Ok(true);
+        }
+        if let Some(incoming_ts) = entry.captured_at.filter(|value| *value > 0)
+            && existing
+                .captured_at
+                .is_none_or(|local_ts| incoming_ts < local_ts)
+        {
             return Ok(true);
         }
         let normalized_entry_tags = normalize_tags(&entry.tags)?;

@@ -738,3 +738,59 @@ fn batch_resolve_and_mime_detection_report_structured_outcomes() {
     );
     assert_eq!(mixed_json["results"][2]["error"]["code"], 10);
 }
+
+#[test]
+fn quarantined_directory_propagates_to_contained_standalone_files_across_overlapping_roots() {
+    let env = TestEnv::new();
+    let root_dir = env.root().join("manuals");
+    let drop_dir = root_dir.join("vendor-drop");
+    let nested_dir = drop_dir.join("rev-a");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let drop_pdf = nested_dir.join("schematic.pdf");
+    let safe_pdf = root_dir.join("safe.pdf");
+    fs::write(&drop_pdf, b"%PDF-1.7 untrusted drop").unwrap();
+    fs::write(&safe_pdf, b"%PDF-1.7 safe manual").unwrap();
+
+    env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        drop_dir.to_str().unwrap(),
+        "--alias",
+        "vendor-drop",
+        "--sensitivity",
+        "confidential",
+        "--license",
+        "restricted",
+        "--quarantine",
+    ]);
+
+    // Register a standalone file inside the quarantined directory without policy flags.
+    env.run_text([
+        "add",
+        drop_pdf.to_str().unwrap(),
+        "--alias",
+        "drop-schematic",
+    ]);
+    let resolved = env.run_json(["resolve", "rpin:drop-schematic#page=2"]);
+    assert_eq!(resolved["policy"]["quarantine"], true);
+    assert_eq!(resolved["policy"]["sensitivity"], "confidential");
+    assert_eq!(resolved["policy"]["license"], "restricted");
+    let plan = env.run_json(["open", "--dry-run", "rpin:drop-schematic#page=2"]);
+    assert_eq!(plan["action"], "reveal_in_file_manager");
+
+    // Overlapping root pointing inside the quarantined folder still inherits quarantine.
+    env.run_text(["root", "add", "nested-drop", nested_dir.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        drop_pdf.to_str().unwrap(),
+        "--alias",
+        "nested-schematic",
+    ]);
+    let nested_plan = env.run_json(["open", "--dry-run", "rpin:nested-schematic#page=2"]);
+    assert_eq!(nested_plan["action"], "reveal_in_file_manager");
+
+    // Unrelated file outside the quarantined directory stays unquarantined.
+    env.run_text(["add", safe_pdf.to_str().unwrap(), "--alias", "safe-manual"]);
+    let safe = env.run_json(["resolve", "rpin:safe-manual"]);
+    assert_eq!(safe["policy"]["quarantine"], false);
+}

@@ -1125,6 +1125,7 @@ fn audit_target_content(
 fn check_existing_file_outcome(
     record: &AssetRecord,
     current_path: &Path,
+    metadata: &fs::Metadata,
 ) -> Result<RepairOutcome, RpinError> {
     if let Some(ref expected_sha) = record.sha256 {
         let (actual_sha, _) = compute_file_sha256(current_path)?;
@@ -1133,6 +1134,8 @@ fn check_existing_file_outcome(
         } else {
             Ok(RepairOutcome::HashMismatchNeedsRevalidate)
         }
+    } else if record.size_bytes.is_some_and(|s| s != metadata.len()) {
+        Ok(RepairOutcome::HashMismatchNeedsRevalidate)
     } else {
         Ok(RepairOutcome::Ok)
     }
@@ -1150,7 +1153,13 @@ fn check_existing_repair_target(
             "registered repair target escapes its storage root",
         ));
     }
-    check_existing_file_outcome(record, &canonical_current)
+    let metadata = fs::metadata(&canonical_current).map_err(|e| {
+        RpinError::missing_file(format!(
+            "failed to inspect repair target '{}': {e}",
+            canonical_current.display()
+        ))
+    })?;
+    check_existing_file_outcome(record, &canonical_current, &metadata)
 }
 
 pub(crate) fn load_policy_tx(tx: &Transaction<'_>, asset_id: &str) -> Result<Policy, RpinError> {

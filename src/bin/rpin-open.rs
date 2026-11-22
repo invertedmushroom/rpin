@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use rpin::application::{Application, CaptureSource};
 use rpin::reference::ErrorKind;
-use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list};
+use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list, path_is_within};
 use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
 
 fn main() -> ExitCode {
@@ -117,7 +117,7 @@ fn track_folder(
         ));
     }
     if let Some(file) = capture_file
-        && !file.starts_with(&canonical)
+        && !path_is_within(file, &canonical)
     {
         return Err(RpinError::invalid(format!(
             "Choose a storage folder containing '{}'. The selected folder was '{}'.",

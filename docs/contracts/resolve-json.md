@@ -495,6 +495,6 @@ Validates and previews (`--dry-run`) or transactionally imports a `PortableManif
 - Every `entry_kind: "file"` entry in an imported manifest must include a 64-character lowercase hex `sha256` and `size_bytes`; unhashed file entries are rejected with `invalid_reference` (`10`) so an imported asset identity can never bind to unverified local file contents on first resolution.
 - `summary.verified_targets` counts only `file` entries whose on-disk bytes matched their manifest `sha256`; existing directory assets are counted separately in `summary.directory_present_targets`.
 - `entries[].action`: `"create"`, `"merge"`, `"unchanged"`, or `"conflict"`.
-- `entries[].target_status`: `"verified"`, `"directory_present"`, `"present_unhashed"`, `"missing_file"`, `"offline_root"`, `"unmapped_root"`, or `"hash_mismatch"`.
+- `entries[].target_status`: `"verified"`, `"directory_present"`, `"present_unverified"`, `"missing_file"`, `"offline_root"`, `"unmapped_root"`, or `"hash_mismatch"`.
 - `conflicts[].kind`: `"asset_id_conflict"`, `"location_conflict"`, `"alias_conflict"`, or `"content_mismatch"`.
 - In `--dry-run` mode, exits `0` with `ready: false` when `conflicts` or `unmapped_roots` are non-empty so callers can inspect all issues at once. Without `--dry-run`, any conflict aborts with `invalid_reference` (`10`) and any unmapped root aborts with `unmapped_root` (`21`) without modifying SQLite.

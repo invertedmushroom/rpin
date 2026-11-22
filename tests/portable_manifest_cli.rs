@@ -589,3 +589,57 @@ fn export_refuses_to_overwrite_registered_source_files_existing_files_and_symlin
     );
     assert_eq!(fs::read(&source_pdf).unwrap(), source_bytes);
 }
+
+#[test]
+fn portable_manifest_import_dry_run_detects_earlier_captured_at_merge() {
+    let machine = TestMachine::new();
+    let manuals_dir = machine.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let pdf = manuals_dir.join("manual.pdf");
+    fs::write(&pdf, b"%PDF-1.7 manual").unwrap();
+
+    machine.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    let added = machine.run_text(["add", pdf.to_str().unwrap(), "--alias", "okuma-manual"]);
+    let asset_id = added.strip_prefix("rpin:").unwrap().to_owned();
+    let resolved = machine.run_json(["resolve", "rpin:okuma-manual"]);
+    let sha = resolved["verification"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "roots": ["manuals"],
+        "assets": [{
+            "asset_id": asset_id,
+            "entry_kind": "file",
+            "root": "manuals",
+            "relative_path": "manual.pdf",
+            "aliases": ["okuma-manual"],
+            "retired_aliases": [],
+            "sha256": sha,
+            "size_bytes": 15,
+            "policy": {
+                "sensitivity": "internal",
+                "license": "unrestricted",
+                "quarantine": false
+            },
+            "captured_at": 1_700_000_000_u64
+        }]
+    });
+    let manifest_path = machine.root().join("earlier-ts.json");
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let dry = machine.run_json(["import", "--dry-run", manifest_path.to_str().unwrap()]);
+    assert_eq!(dry["summary"]["merged"], 1);
+    assert_eq!(dry["summary"]["unchanged"], 0);
+
+    let applied = machine.run_json(["import", manifest_path.to_str().unwrap()]);
+    assert_eq!(applied["summary"]["merged"], 1);
+    let after = machine.run_json(["resolve", "rpin:okuma-manual"]);
+    assert_eq!(after["captured_at"], 1_700_000_000_u64);
+}

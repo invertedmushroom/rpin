@@ -827,7 +827,7 @@ impl Registry {
             .optional()
             .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
         match existing {
-            Some(existing_path) if Path::new(&existing_path) != canonical => {
+            Some(existing_path) if !paths_equal_platform(Path::new(&existing_path), canonical) => {
                 return Err(RpinError::policy_denied(format!(
                     "root name '{root_name}' is already mapped to another folder; choose another name"
                 )));
@@ -1291,79 +1291,23 @@ impl Registry {
                 &asset_base,
             ),
         }?;
-        if resolution.entry_kind == EntryKind::File {
-            resolution.policy = self.effective_file_policy(&resolution)?;
-        }
+        resolution.policy = self.effective_asset_policy(&resolution)?;
         Ok(resolution)
     }
 
-    fn effective_file_policy(&self, resolution: &Resolution) -> Result<Policy, RpinError> {
+    fn effective_asset_policy(&self, resolution: &Resolution) -> Result<Policy, RpinError> {
         let target = Path::new(&resolution.location.resolved_path);
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| RpinError::invalid(format!("failed to read file policies: {e}")))?;
+            .map_err(|e| RpinError::invalid(format!("failed to read asset policies: {e}")))?;
         let mut policy = crate::audit::load_policy_tx(&tx, &resolution.asset_id)?;
-        let mut stmt = tx
-            .prepare(
-                "SELECT relative_path, sensitivity, license, quarantine FROM assets
-             WHERE root_name = ?1 AND entry_kind = 'file'
-               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
-                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
-                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
-            )
-            .map_err(|e| {
-                RpinError::invalid(format!("failed to prepare file policy lookup: {e}"))
-            })?;
-        for (root_path, name, relative) in self.matching_root_locations(target)? {
-            let rows = stmt
-                .query_map(
-                    params![
-                        name,
-                        policy.quarantine,
-                        policy.license.as_str(),
-                        policy.sensitivity.as_str()
-                    ],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, bool>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|e| RpinError::invalid(format!("failed to query file policies: {e}")))?;
-            for row in rows {
-                let (stored, sensitivity, license, quarantine) = row
-                    .map_err(|e| RpinError::invalid(format!("failed to read file policy: {e}")))?;
-                if stored != relative {
-                    // Imports retain portable spelling, including case differences and symlinks.
-                    match canonicalize_clean(&join_relative(&root_path, &stored)) {
-                        Ok(path) if path == target => {}
-                        Ok(_) => continue,
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            continue;
-                        }
-                        Err(e) => {
-                            return Err(RpinError::policy_denied(format!(
-                                "unable to verify file policy at '{name}/{stored}': {e}"
-                            )));
-                        }
-                    }
-                }
-                policy = policy.merge_restrictive(Policy {
-                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
-                    license: License::parse_str(&license)?,
-                    quarantine,
-                });
-            }
+        let matching_roots = self.matching_root_locations(target)?;
+
+        if resolution.entry_kind == EntryKind::File {
+            policy = merge_matching_file_policies_tx(&tx, target, &matching_roots, policy)?;
         }
+        policy = merge_enclosing_directory_policies_tx(&tx, target, &matching_roots, policy)?;
         Ok(policy)
     }
 
@@ -1451,7 +1395,7 @@ impl Registry {
             reference.revision
         {
             let (full_commit, blob_sha, blob_size) =
-                verify_git_revision(canonical_root, &canonical_file, rev_prefix, true)?;
+                verify_git_revision(canonical_root, &canonical_file, rev_prefix)?;
             (blob_sha, blob_size, Some(full_commit))
         } else {
             let (sha, size) = compute_file_sha256(&canonical_file)?;
@@ -2305,6 +2249,187 @@ fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
     }
 }
 
+/// Check whether `target` lies inside (or equals) `root`, comparing path
+/// components case-insensitively on Windows.
+#[must_use]
+pub fn path_is_within(target: &Path, root: &Path) -> bool {
+    relative_components_within(target, root).is_some()
+}
+
+fn paths_equal_platform(left: &Path, right: &Path) -> bool {
+    let mut left_iter = left.components();
+    let mut right_iter = right.components();
+    loop {
+        match (left_iter.next(), right_iter.next()) {
+            (Some(l), Some(r)) if components_equal(l, r) => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn relative_paths_equal_platform(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.to_lowercase() == right.to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+fn is_ancestor_relative_platform(dir_rel: &str, target_rel: &str) -> bool {
+    if relative_paths_equal_platform(dir_rel, target_rel) {
+        return true;
+    }
+    if cfg!(windows) {
+        let dir_lower = dir_rel.to_lowercase();
+        let target_lower = target_rel.to_lowercase();
+        target_lower
+            .strip_prefix(&dir_lower)
+            .is_some_and(|rest| rest.starts_with('/'))
+    } else {
+        target_rel
+            .strip_prefix(dir_rel)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+fn path_has_symlink_component(root_path: &Path, relative_path: &str) -> bool {
+    let mut current = root_path.to_path_buf();
+    for segment in relative_path.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        current.push(segment);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn merge_matching_file_policies_tx(
+    tx: &Transaction<'_>,
+    target: &Path,
+    matching_roots: &[(PathBuf, String, String)],
+    mut policy: Policy,
+) -> Result<Policy, RpinError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT relative_path, sensitivity, license, quarantine FROM assets
+             WHERE root_name = ?1 AND entry_kind = 'file'
+               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
+                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
+                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
+        )
+        .map_err(|e| RpinError::invalid(format!("failed to prepare file policy lookup: {e}")))?;
+
+    for (root_path, name, relative) in matching_roots {
+        let rows = stmt
+            .query_map(
+                params![
+                    name,
+                    policy.quarantine,
+                    policy.license.as_str(),
+                    policy.sensitivity.as_str()
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to query file policies: {e}")))?;
+        for row in rows {
+            let (stored, sensitivity, license, quarantine) =
+                row.map_err(|e| RpinError::invalid(format!("failed to read file policy: {e}")))?;
+            let matches_target = if stored == *relative {
+                true
+            } else if relative_paths_equal_platform(&stored, relative) {
+                canonicalize_clean(&join_relative(root_path, &stored))
+                    .is_ok_and(|path| paths_equal_platform(&path, target))
+            } else if path_has_symlink_component(root_path, &stored) {
+                canonicalize_clean(&join_relative(root_path, &stored))
+                    .is_ok_and(|path| paths_equal_platform(&path, target))
+            } else {
+                false
+            };
+            if matches_target {
+                policy = policy.merge_restrictive(Policy {
+                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
+                    license: License::parse_str(&license)?,
+                    quarantine,
+                });
+            }
+        }
+    }
+    Ok(policy)
+}
+
+fn merge_enclosing_directory_policies_tx(
+    tx: &Transaction<'_>,
+    target: &Path,
+    matching_roots: &[(PathBuf, String, String)],
+    mut policy: Policy,
+) -> Result<Policy, RpinError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT relative_path, sensitivity, license, quarantine FROM assets
+             WHERE root_name = ?1 AND entry_kind = 'directory'
+               AND (quarantine > ?2 OR (license = 'restricted' AND license != ?3)
+                    OR (sensitivity = 'confidential' AND sensitivity != ?4)
+                    OR (sensitivity = 'internal' AND ?4 = 'public'))",
+        )
+        .map_err(|e| {
+            RpinError::invalid(format!("failed to prepare directory policy lookup: {e}"))
+        })?;
+
+    for (root_path, name, relative) in matching_roots {
+        let rows = stmt
+            .query_map(
+                params![
+                    name,
+                    policy.quarantine,
+                    policy.license.as_str(),
+                    policy.sensitivity.as_str()
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to query directory policies: {e}")))?;
+        for row in rows {
+            let (stored_dir, sensitivity, license, quarantine) = row
+                .map_err(|e| RpinError::invalid(format!("failed to read directory policy: {e}")))?;
+            let encloses_target = if is_ancestor_relative_platform(&stored_dir, relative) {
+                true
+            } else if path_has_symlink_component(root_path, &stored_dir) {
+                canonicalize_clean(&join_relative(root_path, &stored_dir))
+                    .is_ok_and(|dir| relative_components_within(target, &dir).is_some())
+            } else {
+                false
+            };
+            if encloses_target {
+                policy = policy.merge_restrictive(Policy {
+                    sensitivity: Sensitivity::parse_str(&sensitivity)?,
+                    license: License::parse_str(&license)?,
+                    quarantine,
+                });
+            }
+        }
+    }
+    Ok(policy)
+}
+
 pub(crate) fn relative_components_within(target: &Path, root: &Path) -> Option<Vec<String>> {
     let mut target_iter = target.components();
     for root_comp in root.components() {
@@ -2453,7 +2578,7 @@ fn verify_directory_member_target(
     if is_file {
         let (state, (sha256, size_bytes), rev) = if let Some(ref rev_prefix) = reference.revision {
             let (full_commit, blob_sha, blob_size) =
-                verify_git_revision(canonical_root, current_path, rev_prefix, true)?;
+                verify_git_revision(canonical_root, current_path, rev_prefix)?;
             (
                 VerificationState::Verified,
                 (blob_sha, blob_size),
@@ -2620,7 +2745,6 @@ pub(crate) fn verify_git_revision(
     canonical_root: &Path,
     target_file: &Path,
     rev_prefix: &str,
-    _require_hex_prefix: bool,
 ) -> Result<(String, String, u64), RpinError> {
     let normalized_prefix = rev_prefix.to_ascii_lowercase();
     if !(7..=64).contains(&normalized_prefix.len())

@@ -1223,3 +1223,28 @@ fn frontmatter_extraction_survives_multibyte_character_split_at_read_window_edge
     assert_eq!(title.as_deref(), Some("Boundary Doc"));
     assert_eq!(tags, vec!["edge".to_owned()]);
 }
+
+#[test]
+fn repair_dry_run_flags_size_changed_unhashed_file_matching_audit() {
+    let env = TestEnv::new();
+    let manuals_dir = env.root().join("manuals");
+    fs::create_dir_all(&manuals_dir).unwrap();
+    let pdf = manuals_dir.join("manual.pdf");
+    fs::write(&pdf, b"%PDF-1.7 original").unwrap();
+
+    env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
+    // `rpin add` records size_bytes without hashing (lazy SHA-256).
+    env.run_text(["add", pdf.to_str().unwrap(), "--alias", "unhashed-manual"]);
+
+    // Modify the file in place with a different length before any `resolve`.
+    fs::write(&pdf, b"%PDF-1.7 modified with extra annotation bytes").unwrap();
+
+    let audit = env.run_json(["audit", "--json"]);
+    assert_eq!(audit["summary"]["hash_mismatch_assets"], 1);
+
+    let repair = env.run_json(["repair", "--dry-run", "unhashed-manual"]);
+    assert_eq!(
+        repair["entries"][0]["outcome"],
+        "hash_mismatch_needs_revalidate"
+    );
+}
