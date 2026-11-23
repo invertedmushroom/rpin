@@ -34,4 +34,4 @@ Your first interface design is rarely the best. For high-risk seams or hard-to-r
    - **Candidate A (Minimal surface):** 1–3 entry points max; maximize leverage per entry point.
    - **Candidate B (Extensibility):** Clean extension points for anticipated caller variations.
    - **Candidate C (Ergonomics):** Optimize for the most common call site with zero boilerplate.
-3. Compare candidates on interface size, caller mistake-proofing, testability through the public surface, and ATAM trade-offs. Select or synthesize the strongest interface. Record the rejected alternatives when the choice meets the [ADR criteria](../../../../docs/adr/README.md).
+3. Compare candidates on interface size, caller mistake-proofing, testability through the public surface, and ATAM trade-offs. Select or synthesize the strongest interface and record the rejected alternatives in `docs/adr/`.

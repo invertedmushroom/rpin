@@ -59,11 +59,11 @@ marks. It must not conceal invalid architecture connectors.
 ## 4. Verify and deliver
 
 ```sh
-rtk proxy python .agents/skills/diagram-design/scripts/verify-diagram-geometry.py <output.html>
+rtk proxy python scripts/verify-diagram-geometry.py <output.html>
 ```
 
-Run the [checker](scripts/verify-diagram-geometry.py) from the repository root.
-It checks every inline SVG for rectangle grid alignment,
+Resolve the checker from this skill's `scripts/` directory if the working
+directory differs. It checks every inline SVG for rectangle grid alignment,
 foreground rectangle collisions, and supported connector geometry. It does not
 establish topology correctness, node budget, text fit, connector clearance, or
 painter's order.

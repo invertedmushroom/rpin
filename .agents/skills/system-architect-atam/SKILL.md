@@ -44,6 +44,7 @@ evidence. Keep target design distinct from implemented and verified behavior.
 
 When recovered guard rationale is at risk of being lost, preserve its condition,
 forbidden change, failure consequence, and canonical source in the owning
-subsystem contract. Link to an existing ADR when it explains the trade-off.
+subsystem contract. Keep trade-off rationale in DesignLore and link it from the
+contract; edit existing entries in place.
 
-Use the [ADR criteria](../../../docs/adr/README.md) for new decisions. Keep proposed designs in [plans](../../../docs/plan/README.md) and update the [architecture map](../../../docs/architecture.md) when the implementation changes.
+Record accepted trade-offs in `docs/adr/` and update `docs/architecture.md` before implementation begins. Project contracts and trade-offs live under `docs/` at the repository root.

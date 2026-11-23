@@ -55,7 +55,6 @@ Use the installed skill that matches the task. Check project-specific claims aga
 | Task | Skill | Project evidence |
 | --- | --- | --- |
 | Multi-step reasoning or planning | [sot-paradigm-router](.agents/skills/sot-paradigm-router/SKILL.md) | Owning contract or implementation |
-| Explicit request to map a large, ambiguous, multi-session effort | [wayfinder](.agents/skills/wayfinder/SKILL.md) | [Plans](docs/plan/README.md) |
 | Explain existing behavior, trace a feature, or assess change impact | [codebase-map](.agents/skills/codebase-map/SKILL.md) | [Architecture](docs/architecture.md) |
 | Design a module or seam, clarify ownership, or evaluate a hard-to-reverse decision | [system-architect-atam](.agents/skills/system-architect-atam/SKILL.md) | [Architecture](docs/architecture.md), [invariants](docs/invariants.md), [ADRs](docs/adr/README.md) |
 | Inspect Rust crate behavior, feature flags, or callback bounds | [rust-source-inspection](.agents/skills/rust-source-inspection/SKILL.md) | Resolved crate source from `cargo metadata` |
