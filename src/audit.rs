@@ -2,20 +2,21 @@
 //! (`audit`), guided relocation candidate inspection (`repair`), and explicit
 //! in-place content revalidation (`revalidate`).
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::fmt::{self, Write as _};
-use std::fs;
 use std::path::Path;
+use std::{fs, io};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::reference::Reference;
 use crate::registry::{
-    AssetRecord, ContentChange, EntryKind, License, Policy, Registry, RpinError, ScannedRoot,
-    Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
-    list_aliases_split_conn, load_asset_conn, load_policy_tx, normalize_tags,
-    relative_components_within, resolve_root_dir_conn, validate_notes, validate_title,
+    AssetRecord, ContentChange, EntryKind, License, Policy, Registry, RelocationMatches, RpinError,
+    ScannedRoot, Sensitivity, canonicalize_clean, compute_file_sha256, ensure_location_available,
+    extract_mtime_ns, join_relative, list_aliases_split_conn, load_asset_conn, load_policy_tx,
+    normalize_tags, relative_components_within, resolve_root_dir_conn, sha256_reader,
+    validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -79,6 +80,7 @@ pub enum AuditStatus {
     MissingFile,
     HashMismatch,
     PermissionDenied,
+    Unreadable,
 }
 
 impl AuditStatus {
@@ -90,6 +92,7 @@ impl AuditStatus {
             Self::MissingFile => "missing_file",
             Self::HashMismatch => "hash_mismatch",
             Self::PermissionDenied => "permission_denied",
+            Self::Unreadable => "unreadable",
         }
     }
 }
@@ -126,6 +129,7 @@ pub struct AuditSummaryCounts {
     pub missing_file_assets: usize,
     pub hash_mismatch_assets: usize,
     pub permission_denied_assets: usize,
+    pub unreadable_assets: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -148,6 +152,7 @@ pub enum RepairOutcome {
     UniqueCandidateFound,
     Repaired,
     AmbiguousCandidates,
+    SharedCandidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,6 +165,8 @@ pub struct RepairEntry {
     pub repaired_relative_path: Option<String>,
     pub outcome: RepairOutcome,
     pub candidates: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub registered_matches: BTreeMap<String, String>,
 }
 
 impl fmt::Display for RepairEntry {
@@ -182,17 +189,23 @@ impl fmt::Display for RepairEntry {
                 f,
                 "Contents have changed at the recorded path. Inspect the file before using rpin revalidate {asset}."
             ),
+            RepairOutcome::NoCandidates if !self.registered_matches.is_empty() => {
+                f.write_str("All matching paths are registered to other assets.")
+            }
             RepairOutcome::NoCandidates => {
                 f.write_str("Scan complete. No file matched the recorded size and SHA-256.")
             }
             RepairOutcome::UniqueCandidateFound => write!(
                 f,
-                "One matching file by size and SHA-256. Run rpin repair {asset} to recheck it and update the registry path."
+                "One matching file is available. Run rpin repair {asset} to recheck it and update the registry path."
             ),
             RepairOutcome::AmbiguousCandidates => write!(
                 f,
                 "{} matching files. Choose the intended file with rpin relink {asset} <full-path>.",
                 self.candidates.len()
+            ),
+            RepairOutcome::SharedCandidate => f.write_str(
+                "Multiple missing assets match this path. Run rpin repair <asset> for the intended asset.",
             ),
             RepairOutcome::Repaired => {
                 f.write_str("Updated the registry path to the matching file.")
@@ -200,6 +213,9 @@ impl fmt::Display for RepairEntry {
         }?;
         for path in &self.candidates {
             write!(f, "\n  {path}")?;
+        }
+        for (path, owner) in &self.registered_matches {
+            write!(f, "\n  {path} (registered to {owner})")?;
         }
         Ok(())
     }
@@ -453,6 +469,7 @@ impl Registry {
         let mut missing_file_assets = 0usize;
         let mut hash_mismatch_assets = 0usize;
         let mut permission_denied_assets = 0usize;
+        let mut unreadable_assets = 0usize;
         let mut assets = Vec::with_capacity(ids.len());
 
         for id in ids {
@@ -463,15 +480,12 @@ impl Registry {
                 AuditStatus::MissingFile => missing_file_assets += 1,
                 AuditStatus::HashMismatch => hash_mismatch_assets += 1,
                 AuditStatus::PermissionDenied => permission_denied_assets += 1,
+                AuditStatus::Unreadable => unreadable_assets += 1,
             }
             assets.push(entry);
         }
 
-        let healthy = offline_roots == 0
-            && offline_root_assets == 0
-            && missing_file_assets == 0
-            && hash_mismatch_assets == 0
-            && permission_denied_assets == 0;
+        let healthy = offline_roots == 0 && ok_assets == assets.len();
 
         Ok(AuditReport {
             schema_version: 1,
@@ -485,6 +499,7 @@ impl Registry {
                 missing_file_assets,
                 hash_mismatch_assets,
                 permission_denied_assets,
+                unreadable_assets,
             },
             roots,
             assets,
@@ -501,71 +516,30 @@ impl Registry {
                 record,
                 canonical_reference,
                 status,
-                &detail,
+                detail,
                 None,
             ));
         };
 
         let target_path = join_relative(&canonical_root, &record.relative_path);
-        let metadata = match fs::metadata(&target_path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                let detail = format!("permission denied accessing '{}'", target_path.display());
-                return Ok(make_audit_entry(
-                    record,
-                    canonical_reference,
-                    AuditStatus::PermissionDenied,
-                    &detail,
-                    None,
-                ));
-            }
-            Err(_) => {
-                return Ok(make_audit_entry(
-                    record,
-                    canonical_reference,
-                    AuditStatus::MissingFile,
-                    "target does not exist at registered relative path",
-                    None,
-                ));
-            }
-        };
-
-        let kind_matches = match record.entry_kind {
-            EntryKind::File => metadata.is_file(),
-            EntryKind::Directory => metadata.is_dir(),
-        };
-        if !kind_matches {
-            return Ok(make_audit_entry(
-                record,
-                canonical_reference,
-                AuditStatus::MissingFile,
-                "filesystem entry kind does not match registered entry_kind",
-                None,
-            ));
-        }
-
-        let Ok(canonical_target) = canonicalize_clean(&target_path) else {
-            return Ok(make_audit_entry(
-                record,
-                canonical_reference,
-                AuditStatus::MissingFile,
-                "failed to canonicalize target path",
-                None,
-            ));
-        };
-
-        if relative_components_within(&canonical_target, &canonical_root).is_none() {
-            return Ok(make_audit_entry(
-                record,
-                canonical_reference,
-                AuditStatus::MissingFile,
-                "target path escapes its storage root",
-                None,
-            ));
-        }
-
         let (status, detail, current_sha256) =
-            audit_target_content(&record, &canonical_target, &metadata)?;
+            match audit_target(&record, &canonical_root, &target_path) {
+                Ok((status, detail, sha)) => (status, detail.to_owned(), sha),
+                Err(error) => {
+                    let status = match error.kind() {
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                            AuditStatus::MissingFile
+                        }
+                        io::ErrorKind::PermissionDenied => AuditStatus::PermissionDenied,
+                        _ => AuditStatus::Unreadable,
+                    };
+                    (
+                        status,
+                        format!("unable to inspect '{}': {error}", target_path.display()),
+                        None,
+                    )
+                }
+            };
 
         Ok(make_audit_entry(
             record,
@@ -618,8 +592,8 @@ impl Registry {
     /// # Errors
     ///
     /// Returns `UnknownAsset` (20) if `target_asset` is unknown, or
-    /// `AmbiguousRelocation` (23) when `dry_run` is `false` and multiple
-    /// identical files match.
+    /// `AmbiguousRelocation` (23) if an apply finds competing candidates or
+    /// another asset claims the destination.
     pub fn repair(
         &mut self,
         target_asset: Option<&str>,
@@ -641,10 +615,19 @@ impl Registry {
                 .map_err(|e| RpinError::invalid(format!("repair row error: {e}")))?
         };
 
-        let mut entries = Vec::with_capacity(ids.len());
+        let mut entries: Vec<RepairEntry> = Vec::with_capacity(ids.len());
+        let mut proposed_paths = HashMap::<_, usize>::new();
         let mut scanned_roots = HashMap::new();
         for id in &ids {
-            entries.push(self.inspect_repair_asset(id, &mut scanned_roots)?);
+            let mut entry = self.inspect_repair_asset(id, &mut scanned_roots)?;
+            if let [candidate] = entry.candidates.as_slice()
+                && let Some(previous) =
+                    proposed_paths.insert((entry.root.clone(), candidate.clone()), entries.len())
+            {
+                entries[previous].outcome = RepairOutcome::SharedCandidate;
+                entry.outcome = RepairOutcome::SharedCandidate;
+            }
+            entries.push(entry);
         }
 
         if dry_run {
@@ -655,10 +638,12 @@ impl Registry {
             });
         }
 
-        if let Some(entry) = entries
-            .iter()
-            .find(|entry| entry.outcome == RepairOutcome::AmbiguousCandidates)
-        {
+        if let Some(entry) = entries.iter().find(|entry| {
+            matches!(
+                entry.outcome,
+                RepairOutcome::AmbiguousCandidates | RepairOutcome::SharedCandidate
+            )
+        }) {
             return Err(RpinError::ambiguous_relocation(entry.to_string()));
         }
 
@@ -751,6 +736,12 @@ impl Registry {
         }
         for repair in &verified_repairs {
             let entry = &entries[repair.entry_index];
+            ensure_location_available(
+                &tx,
+                &entry.root,
+                &repair.new_relative_path,
+                &entry.asset_id,
+            )?;
             let changed = tx
                 .execute(
                     "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
@@ -802,7 +793,7 @@ impl Registry {
                 record,
                 canonical_reference,
                 RepairOutcome::OfflineRoot,
-                Vec::new(),
+                RelocationMatches::default(),
             ));
         };
 
@@ -813,7 +804,7 @@ impl Registry {
                 record,
                 canonical_reference,
                 outcome,
-                Vec::new(),
+                RelocationMatches::default(),
             ));
         }
 
@@ -823,7 +814,7 @@ impl Registry {
                 record,
                 canonical_reference,
                 RepairOutcome::UnhashedCannotScan,
-                Vec::new(),
+                RelocationMatches::default(),
             ));
         };
 
@@ -843,11 +834,10 @@ impl Registry {
             }
             Entry::Occupied(slot) => slot.into_mut(),
         };
-        let mut candidates = scanned
-            .find_matches(expected_size, &expected_sha)
+        let matches = scanned
+            .find_matches(&self.conn, &record, expected_size, &expected_sha)
             .map_err(incomplete_scan)?;
-        candidates.sort();
-        let outcome = match candidates.len() {
+        let outcome = match matches.available.len() {
             0 => RepairOutcome::NoCandidates,
             1 => RepairOutcome::UniqueCandidateFound,
             _ => RepairOutcome::AmbiguousCandidates,
@@ -856,7 +846,7 @@ impl Registry {
             record,
             canonical_reference,
             outcome,
-            candidates,
+            matches,
         ))
     }
 
@@ -1146,16 +1136,36 @@ fn preferred_canonical_reference(conn: &Connection, asset_id: &str) -> Result<St
     Ok(format!("rpin:{preferred}"))
 }
 
-fn audit_target_content(
+fn audit_target(
     record: &AssetRecord,
-    canonical_target: &Path,
-    metadata: &fs::Metadata,
-) -> Result<(AuditStatus, &'static str, Option<String>), RpinError> {
+    root: &Path,
+    path: &Path,
+) -> io::Result<(AuditStatus, &'static str, Option<String>)> {
+    let metadata = fs::metadata(path)?;
+    let kind_matches = match record.entry_kind {
+        EntryKind::File => metadata.is_file(),
+        EntryKind::Directory => metadata.is_dir(),
+    };
+    if !kind_matches {
+        return Ok((
+            AuditStatus::MissingFile,
+            "filesystem entry kind does not match registered entry_kind",
+            None,
+        ));
+    }
+    let canonical_target = canonicalize_clean(path)?;
+    if relative_components_within(&canonical_target, root).is_none() {
+        return Ok((
+            AuditStatus::MissingFile,
+            "target path escapes its storage root",
+            None,
+        ));
+    }
     if record.entry_kind == EntryKind::Directory {
         return Ok((AuditStatus::Ok, "directory present", None));
     }
     if let Some(ref expected_sha) = record.sha256 {
-        let (actual_sha, _) = compute_file_sha256(canonical_target)?;
+        let (actual_sha, _) = sha256_reader(fs::File::open(canonical_target)?)?;
         if actual_sha == *expected_sha {
             Ok((
                 AuditStatus::Ok,
@@ -1297,7 +1307,7 @@ fn make_audit_entry(
     record: AssetRecord,
     canonical_reference: String,
     status: AuditStatus,
-    detail: &str,
+    detail: String,
     current_sha256: Option<String>,
 ) -> AssetAuditEntry {
     AssetAuditEntry {
@@ -1307,7 +1317,7 @@ fn make_audit_entry(
         root: record.root_name,
         relative_path: record.relative_path,
         status,
-        detail: detail.to_owned(),
+        detail,
         recorded_sha256: record.sha256,
         current_sha256,
         policy: record.policy,
@@ -1318,7 +1328,7 @@ fn make_repair_entry(
     record: AssetRecord,
     canonical_reference: String,
     outcome: RepairOutcome,
-    candidates: Vec<String>,
+    matches: RelocationMatches,
 ) -> RepairEntry {
     RepairEntry {
         asset_id: record.asset_id,
@@ -1327,7 +1337,8 @@ fn make_repair_entry(
         previous_relative_path: record.relative_path,
         repaired_relative_path: None,
         outcome,
-        candidates,
+        candidates: matches.available,
+        registered_matches: matches.registered,
     }
 }
 
@@ -1338,7 +1349,7 @@ pub fn format_audit_text(report: &AuditReport) -> String {
     let health_label = if report.healthy { "HEALTHY" } else { "ISSUES" };
     let _ = writeln!(
         out,
-        "audit: {health_label} (roots: {} total, {} offline; assets: {} total, {} ok, {} offline_root, {} missing_file, {} hash_mismatch, {} permission_denied)",
+        "audit: {health_label} (roots: {} total, {} offline; assets: {} total, {} ok, {} offline_root, {} missing_file, {} hash_mismatch, {} permission_denied, {} unreadable)",
         report.summary.total_roots,
         report.summary.offline_roots,
         report.summary.total_assets,
@@ -1346,7 +1357,8 @@ pub fn format_audit_text(report: &AuditReport) -> String {
         report.summary.offline_root_assets,
         report.summary.missing_file_assets,
         report.summary.hash_mismatch_assets,
-        report.summary.permission_denied_assets
+        report.summary.permission_denied_assets,
+        report.summary.unreadable_assets
     );
     for root in &report.roots {
         let _ = writeln!(

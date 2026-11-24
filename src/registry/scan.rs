@@ -1,15 +1,16 @@
 //! Explicit relinking and root-contained SHA-256 relocation scanning.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::fs_util::{
     canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
     relative_components_within,
 };
-use super::store::resolve_root_dir_conn;
+use super::store::{find_asset_by_location_conn, resolve_root_dir_conn};
 use super::types::SqlResultExt;
 use super::{AssetRecord, EntryKind, Registry, RpinError};
 
@@ -99,8 +100,9 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns `AmbiguousRelocation` (23) if multiple files in the root match
-    /// the asset's SHA-256, `MissingFile` (22) if none match, or
+    /// Returns `AmbiguousRelocation` (23) if multiple available files match
+    /// or the chosen path is claimed during the scan, `MissingFile` (22) if
+    /// no matching path is available, or
     /// `InvalidReference` (10) if the asset has no recorded SHA-256 yet.
     pub fn relink_scan(&mut self, asset: &str) -> Result<AssetRecord, RpinError> {
         let record = self.load_asset(asset)?;
@@ -119,9 +121,14 @@ impl Registry {
         };
 
         let scanned_root = ScannedRoot::open(self.resolve_root_dir(&record.root_name)?)?;
-        let matches = scanned_root.find_matches(expected_size, expected_sha)?;
+        let matches =
+            scanned_root.find_matches(&self.conn, &record, expected_size, expected_sha)?;
 
-        match matches.as_slice() {
+        match matches.available.as_slice() {
+            [] if !matches.registered.is_empty() => Err(RpinError::missing_file(format!(
+                "all matching paths in storage root '{}' are registered to other assets",
+                record.root_name
+            ))),
             [] => Err(RpinError::missing_file(format!(
                 "no file matching SHA-256 found in storage root '{}'",
                 record.root_name
@@ -158,7 +165,7 @@ impl Registry {
             }
             _ => Err(RpinError::ambiguous_relocation(format!(
                 "found {} identical copies in storage root '{}'; location unchanged",
-                matches.len(),
+                matches.available.len(),
                 record.root_name
             ))),
         }
@@ -177,6 +184,7 @@ impl Registry {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .sql_err("failed to start relink transaction")?;
         scanned_root.verify_mapping(&tx, &record.root_name, "relink")?;
+        ensure_location_available(&tx, &record.root_name, relative_path, &record.asset_id)?;
         let changed = tx
             .execute(
                 "UPDATE assets SET relative_path = ?1, mtime_ns = ?2
@@ -205,6 +213,28 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RelocationMatches {
+    pub(crate) available: Vec<String>,
+    pub(crate) registered: BTreeMap<String, String>,
+}
+
+pub(crate) fn ensure_location_available(
+    tx: &Transaction<'_>,
+    root: &str,
+    path: &str,
+    asset_id: &str,
+) -> Result<(), RpinError> {
+    if let Some(owner) = find_asset_by_location_conn(tx, root, path)?
+        && owner != asset_id
+    {
+        return Err(RpinError::ambiguous_relocation(format!(
+            "matching location '{root}/{path}' is registered to rpin:{owner}"
+        )));
+    }
+    Ok(())
+}
+
 /// Keeps the original directory alive until the relocation transaction commits.
 pub(crate) struct ScannedRoot {
     pub(crate) path: PathBuf,
@@ -222,9 +252,26 @@ impl ScannedRoot {
         Ok(Self { path, directory })
     }
 
-    pub(crate) fn find_matches(&self, size: u64, sha: &str) -> Result<Vec<String>, RpinError> {
-        let mut matches = Vec::new();
-        scan_directory_for_hash(&self.path, &self.path, size, sha, &mut matches)?;
+    pub(crate) fn find_matches(
+        &self,
+        conn: &Connection,
+        record: &AssetRecord,
+        size: u64,
+        sha: &str,
+    ) -> Result<RelocationMatches, RpinError> {
+        let mut paths = Vec::new();
+        scan_directory_for_hash(&self.path, &self.path, size, sha, &mut paths)?;
+        let mut matches = RelocationMatches::default();
+        for path in paths {
+            if let Some(owner) = find_asset_by_location_conn(conn, &record.root_name, &path)?
+                && owner != record.asset_id
+            {
+                matches.registered.insert(path, format!("rpin:{owner}"));
+            } else {
+                matches.available.push(path);
+            }
+        }
+        matches.available.sort();
         Ok(matches)
     }
 

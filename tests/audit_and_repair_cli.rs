@@ -753,6 +753,131 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
 }
 
 #[test]
+fn relocation_only_offers_paths_available_to_the_missing_asset() {
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    fs::create_dir(&root).unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    let original = root.join("original.txt");
+    let registered_path = root.join("owned.txt");
+    fs::write(&original, b"same bytes").unwrap();
+    fs::copy(&original, &registered_path).unwrap();
+    env.run_text(["add", original.to_str().unwrap(), "--alias", "original"]);
+    env.run_json(["resolve", "rpin:original"]);
+    let owner = env.run_text(["add", registered_path.to_str().unwrap()]);
+    fs::remove_file(&original).unwrap();
+
+    for args in [
+        vec!["repair", "--dry-run", "original"],
+        vec!["repair", "original"],
+    ] {
+        let report = env.run_json(args);
+        let entry = &report["entries"][0];
+        assert_eq!(entry["outcome"], "no_candidates");
+        assert_eq!(entry["candidates"], serde_json::json!([]));
+        assert_eq!(entry["registered_matches"]["owned.txt"], owner);
+    }
+    let text = env.run_text(["repair", "--dry-run", "--text", "original"]);
+    assert!(
+        text.contains("owned.txt") && text.contains(&owner),
+        "{text}"
+    );
+    env.run_err(["relink", "original", "--scan"], 22, "missing_file");
+
+    let free = root.join("free.txt");
+    fs::copy(&registered_path, &free).unwrap();
+    let preview = env.run_json(["repair", "--dry-run", "original"]);
+    assert_eq!(
+        preview["entries"][0]["candidates"],
+        serde_json::json!(["free.txt"])
+    );
+    let applied = env.run_json(["repair", "original"]);
+    assert_eq!(applied["entries"][0]["repaired_relative_path"], "free.txt");
+    fs::rename(free, &original).unwrap();
+    env.run_text(["relink", "original", "--scan"]);
+    for (reference, name) in [
+        ("rpin:original", "original.txt"),
+        (owner.as_str(), "owned.txt"),
+    ] {
+        assert_eq!(
+            env.run_json(["resolve", reference])["location"]["relative_path"],
+            name
+        );
+    }
+}
+
+#[test]
+fn batch_repair_reports_when_two_assets_need_the_same_path() {
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    fs::create_dir(&root).unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    for name in ["a", "b"] {
+        let path = root.join(name);
+        fs::write(&path, b"identical").unwrap();
+        env.run_json(["capture", path.to_str().unwrap(), "--alias", name, "--json"]);
+        fs::remove_file(path).unwrap();
+    }
+    fs::write(root.join("replacement"), b"identical").unwrap();
+    let preview = env.run_json(["repair", "--dry-run"]);
+    let entries = preview["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry["outcome"], "shared_candidate");
+        assert_eq!(entry["candidates"], serde_json::json!(["replacement"]));
+    }
+    let error = env.run_err(["repair"], 23, "ambiguous_relocation");
+    assert!(error.contains("replacement"), "{error}");
+    assert_eq!(
+        env.run_json(["audit", "--json"])["summary"]["missing_file_assets"],
+        2
+    );
+    assert_eq!(
+        env.run_json(["repair", "a"])["entries"][0]["outcome"],
+        "repaired"
+    );
+    assert_eq!(
+        env.run_json(["repair", "b"])["entries"][0]["outcome"],
+        "no_candidates"
+    );
+}
+
+#[test]
+fn repair_rolls_back_if_a_destination_is_claimed_after_preflight() {
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    fs::create_dir(&root).unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    for name in ["a", "b", "owner"] {
+        let path = root.join(name);
+        fs::write(&path, name).unwrap();
+        env.run_json(["capture", path.to_str().unwrap(), "--alias", name, "--json"]);
+    }
+    for name in ["a", "b"] {
+        fs::rename(root.join(name), root.join(format!("{name}-moved"))).unwrap();
+    }
+    // Make the second destination change hands after the first write in the batch.
+    let db = rusqlite::Connection::open(&env.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER claim_destination AFTER UPDATE OF relative_path ON assets
+         WHEN NEW.relative_path = 'a-moved' BEGIN
+             UPDATE assets SET relative_path = 'b-moved' WHERE relative_path = 'owner';
+         END;",
+    )
+    .unwrap();
+    let error = env.run_err(["repair"], 23, "ambiguous_relocation");
+    assert!(
+        error.contains("docs/b-moved") && error.contains("registered to rpin:"),
+        "{error}"
+    );
+    assert_eq!(
+        env.run_json(["audit", "--json"])["summary"]["missing_file_assets"],
+        2
+    );
+    env.run_json(["resolve", "rpin:owner"]);
+}
+
+#[test]
 fn repair_all_assets_rolls_back_when_any_candidate_is_ambiguous() {
     let env = TestEnv::new();
     let manuals = env.root().join("manuals");
@@ -794,6 +919,45 @@ fn repair_all_assets_rolls_back_when_any_candidate_is_ambiguous() {
     assert_eq!(
         dry_unique["entries"][0]["previous_relative_path"],
         "unique.pdf"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn audit_reports_a_locked_file_and_finishes_checking_other_assets() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let env = TestEnv::new();
+    let root = env.root().join("docs");
+    fs::create_dir(&root).unwrap();
+    env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
+    for name in ["a-locked.txt", "b-readable.txt"] {
+        let file = root.join(name);
+        fs::write(&file, name).unwrap();
+        env.run_json(["capture", file.to_str().unwrap(), "--json"]);
+    }
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("a-locked.txt"))
+        .unwrap();
+    let report = env.run_json(["audit", "--json"]);
+    assert_eq!(report["healthy"], false);
+    assert_eq!(report["summary"]["unreadable_assets"], 1);
+    assert_eq!(report["summary"]["ok_assets"], 1);
+    let locked = &report["assets"][0];
+    assert_eq!(locked["relative_path"], "a-locked.txt");
+    assert_eq!(locked["status"], "unreadable");
+    assert!(locked["detail"].as_str().unwrap().contains("a-locked.txt"));
+    assert!(locked["recorded_sha256"].is_string() && locked.get("current_sha256").is_none());
+    assert_eq!(report["assets"][1]["status"], "ok");
+    assert!(env.run_text(["audit"]).contains("[unreadable]"));
+    drop(lock);
+    let recovered = env.run_json(["audit", "--json"]);
+    assert_eq!(recovered["healthy"], true);
+    assert_eq!(
+        recovered["assets"][0]["current_sha256"],
+        locked["recorded_sha256"]
     );
 }
 

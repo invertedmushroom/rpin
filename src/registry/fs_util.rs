@@ -104,16 +104,19 @@ pub(crate) fn compute_bytes_sha256(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), RpinError> {
-    let mut file = File::open(path).map_err(|e| {
+    let file = File::open(path).map_err(|e| {
         RpinError::missing_file(format!("unable to open file '{}': {e}", path.display()))
     })?;
+    sha256_reader(file)
+        .map_err(|e| RpinError::missing_file(format!("error reading '{}': {e}", path.display())))
+}
+
+pub(crate) fn sha256_reader(mut file: impl Read) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     let mut total_bytes: u64 = 0;
     loop {
-        let count = file.read(&mut buffer).map_err(|e| {
-            RpinError::missing_file(format!("error reading '{}': {e}", path.display()))
-        })?;
+        let count = file.read(&mut buffer)?;
         if count == 0 {
             break;
         }

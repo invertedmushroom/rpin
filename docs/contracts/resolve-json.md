@@ -310,7 +310,8 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
     "offline_root_assets": 1,
     "missing_file_assets": 1,
     "hash_mismatch_assets": 0,
-    "permission_denied_assets": 0
+    "permission_denied_assets": 0,
+    "unreadable_assets": 0
   },
   "roots": [
     {
@@ -333,7 +334,7 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
       "relative_path": "okuma/osp-p300.pdf",
       "status": "missing_file",
       "recorded_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "detail": "target does not exist at registered relative path",
+      "detail": "unable to inspect 'F:\\manuals\\okuma\\osp-p300.pdf': The system cannot find the file specified. (os error 2)",
       "policy": {
         "sensitivity": "internal",
         "license": "unrestricted",
@@ -344,13 +345,16 @@ Read-only diagnostic across all roots and registered assets. Never modifies the 
 }
 ```
 
+If a file is locked or a read fails, its entry reports `unreadable` with the path and OS error in `detail`. Access permission errors report `permission_denied`. Both count toward an unhealthy report, omit `current_sha256`, and allow audit to finish checking other assets. Registry query errors still fail the command.
+
 ## `rpin repair [--dry-run] [<asset>]` response (`schema_version: 1`)
 
 Scans online roots for relocation candidates matching each missing file's recorded `(size_bytes, sha256)`:
 
-- With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"` along with all matching root-relative `candidates` without mutating the registry.
+- With `--dry-run`, reports `outcome: "unique_candidate_found"`, `"ambiguous_candidates"`, `"shared_candidate"`, `"no_candidates"`, `"offline_root"`, `"hash_mismatch_needs_revalidate"`, `"unhashed_cannot_scan"`, or `"ok"`. The root-relative `candidates` are available to this asset. Matching locations owned by other assets appear in the optional `registered_matches` map, keyed by root-relative path with an `rpin:<asset_id>` value. If all matches belong to other assets, the outcome is `no_candidates`.
 - Without `--dry-run`, preflights every selected asset and applies all unique SHA-256 relocations in one transaction (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`). If any target has multiple identical SHA-256 candidates, if a scan cannot inspect a reachable entry, or if a candidate escapes its root, the command changes no registry locations and exits with the applicable typed error.
 - Repair retains a directory handle from the uniqueness scan through the write transaction. A remapped logical root or a replacement directory at the same path aborts the relocation. Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
+- If multiple missing assets have the same sole candidate in a batch, preview marks each one `shared_candidate`. Applying the batch exits with `ambiguous_relocation` (23). The operator can run `rpin repair <asset>` to select the intended owner. Both repair and `relink --scan` recheck location ownership within the write transaction. A newly claimed destination aborts the transaction.
 
 The default output is JSON. `--text` renders the same outcomes and root-relative candidates as a readable preview or result. An ambiguous apply exits with `ambiguous_relocation` (23), lists the matches, and directs the caller to explicit `relink`. An interrupted candidate scan fails in both preview and apply. Its error identifies the asset, root, and underlying failure and explains why repair cannot establish uniqueness. Failures go to stderr with empty stdout.
 

@@ -40,7 +40,7 @@
   - **Enforcement Location:** `registry::Registry::map_path_to_root()`, `relative_components_within()`, and SQLite `CHECK` constraints on `assets.relative_path`.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open`.
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/audit.rs`
-  - **Invariant (`!INVARIANT`):** Only a complete, root-contained, unique full SHA-256 match repairs a missing file location during `relink --scan` or `repair`; size equality only shortlists candidates. Both `relink --scan` and `repair` re-verify inside their `IMMEDIATE` write transaction that the asset's logical root still resolves to the exact physical directory that was scanned. Any ambiguity, scan-inspection failure, concurrent root remap, or root escape aborts without modifying stored locations, and non-dry-run multi-asset `repair` applies the complete preflight result atomically.
+  - **Invariant (`!INVARIANT`):** A missing file can be relocated by `relink --scan` or `repair` only after a complete scan finds one available, root-contained match for its size and full SHA-256. Both commands recheck the physical root identity and destination ownership in their `IMMEDIATE` write transaction. Any ambiguity, scan-inspection failure, concurrent root remap, or root escape aborts without modifying stored locations. Multi-asset repair applies the complete preflight result atomically.
   - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::{inspect_repair_asset, apply_verified_repairs}` retain a `ScannedRoot` handle from the uniqueness scan and verify its identity inside the write transaction.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/git.rs`, `src/registry.rs`
@@ -72,6 +72,8 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Repair offers an identical file belonging to another asset, then hits a uniqueness error. | A matching fingerprint identifies content shared by both assets. | Exclude locations registered to another asset, identify competing batch claims in preview, and recheck ownership in the write transaction. |
+| Audit stops when a registered file is locked. | Opening or reading one file for hashing can fail after its metadata was read. | Record the OS error on that asset and continue checking the others. |
 | Two concurrent metadata edits succeed but a title or note disappears. | A writer copied omitted fields from a stale row. | Acquire the SQLite write transaction before reading the asset, update only requested fields, and read the result before committing. |
 | A file changes size after `add` and before its first fingerprint. | Only its registration size is available for comparison. | Compare the byte count from hashing with the recorded size before adopting the digest. An intentional edit can be accepted with `rpin revalidate <asset>`. |
 | A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |

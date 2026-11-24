@@ -25,9 +25,9 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root -> retry original capture | cancel before registration => no changes
 
-@FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | ok => AuditReport [--json]
+@FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | permission_denied | unreadable | ok => AuditReport [--json]
 
-@FLOW [Repair]: rpin repair [<asset>] -> preflight every selected asset -> complete scan -> root-contained unique sha256 match -> one transaction :: assets.relative_path | scan error / ambiguous_relocation(23) => abort, no mutation
+@FLOW [Repair]: rpin repair [<asset>] -> preflight every selected asset -> complete scan -> unique available SHA-256 match per asset -> recheck destination ownership in one transaction :: assets.relative_path | scan error / ambiguous_relocation(23) => abort, no mutation
 
 @FLOW [Revalidate]: rpin revalidate <asset> -> revalidate_outcome (old vs new sha256 + byte size) -> --dry-run => preview only | :: assets
 
