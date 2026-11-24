@@ -58,7 +58,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `status`: `"resolved"`.
   - `root`: logical storage root name.
   - `relative_path`: slash-separated path relative to `root` (including any resolved member segments).
-  - `resolved_path`: canonical machine-local path on disk without Windows `\\?\` extended-length prefixes.
+  - `resolved_path`: canonical machine-local path. On Windows, ordinary network shares use `\\server\share\folder\file` in `resolve`, `of`, and launch plans. UNC paths keep their verbatim spelling when the ordinary path reaches 260 UTF-16 code units, contains a component ending in a dot or space, or Windows normalizes it differently. File and policy checks use the canonical filesystem path.
 - `verification`:
   - `state`:
     - `"verified"` when the working file matches the recorded fingerprint or the pinned bytes required by a disk-based viewer.

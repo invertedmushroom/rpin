@@ -13,8 +13,7 @@ use super::RpinError;
 use crate::fs_identity::identity;
 use crate::reference::Fragment;
 
-/// Canonicalize a path and strip Windows `\\?\` verbatim prefixes so paths
-/// remain compatible with standard external viewers.
+/// Canonicalize a registry path, retaining the Windows UNC namespace internally.
 ///
 /// # Errors
 ///
@@ -31,6 +30,25 @@ pub fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Ok(canonical)
+}
+
+/// Format ordinary UNC paths for callers and the Windows shell after verification.
+pub(crate) fn external_path(path: String) -> String {
+    #[cfg(windows)]
+    if let Some(share_path) = path.strip_prefix(r"\\?\UNC\") {
+        let ordinary = format!(r"\\{share_path}");
+        // Legacy shell paths must fit MAX_PATH including NUL. Verbatim components
+        // ending in a dot or space can name a different file under Win32 parsing.
+        if ordinary.encode_utf16().count() < 260
+            && !share_path
+                .split('\\')
+                .any(|part| part.ends_with(['.', ' ']))
+            && std::path::absolute(&ordinary).is_ok_and(|full| full == Path::new(&ordinary))
+        {
+            return ordinary;
+        }
+    }
+    path
 }
 
 fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
@@ -208,4 +226,26 @@ pub(crate) fn current_unix_seconds() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::external_path;
+
+    #[test]
+    fn ordinary_unc_spelling_preserves_verbatim_only_names_and_long_paths() {
+        let share = r"\\?\UNC\server\share";
+        assert_eq!(
+            external_path(format!(r"{share}\folder with spaces\雪.png")),
+            r"\\server\share\folder with spaces\雪.png"
+        );
+        let long = format!(r"{share}\{}\{}\file", "é".repeat(130), "x".repeat(110));
+        for path in [
+            long,
+            format!(r"{share}\folder.\note.txt"),
+            format!(r"{share}\note "),
+        ] {
+            assert_eq!(external_path(path.clone()), path);
+        }
+    }
 }

@@ -32,7 +32,7 @@ fn user_subkey(key: &str) -> Result<&str, RpinError> {
 fn verify_command(
     value: &RegValue<'_>,
     executables: &[&Path],
-    args: Option<&str>,
+    allowed_args: &[&str],
 ) -> Result<(), RpinError> {
     let text = String::from_reg_value(value).ok();
     if value.vtype == REG_SZ
@@ -48,9 +48,8 @@ fn verify_command(
             && executables
                 .iter()
                 .any(|exe| path.eq_ignore_ascii_case(&exe.to_string_lossy()))
-            && args.is_none_or(|expected| {
-                tail.starts_with(char::is_whitespace) && tail.trim() == expected
-            })
+            && (allowed_args.is_empty()
+                || (tail.starts_with(char::is_whitespace) && allowed_args.contains(&tail.trim())))
         {
             return Ok(());
         }
@@ -81,7 +80,7 @@ pub(super) fn install(key: &str, expected: &Path, command: &str) -> Result<(), R
         ));
     }
     if let Some(value) = optional(handler.get_raw_value(""))? {
-        verify_command(&value, &[expected], None)?;
+        verify_command(&value, &[expected], &[])?;
     } else if let Some(verb) = existing_verb {
         let retained = if disposition == REG_OPENED_EXISTING_KEY {
             &handler
@@ -118,7 +117,7 @@ pub(super) fn uninstall(key: &str, expected: &Path) -> Result<(), RpinError> {
             .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
     let value = optional(handler.get_raw_value(""))?
         .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
-    verify_command(&value, &[expected], None)?;
+    verify_command(&value, &[expected], &[])?;
     handler.delete_value("").map_err(registry_error)?;
     drop(handler);
     for (name, text) in VALUES {
@@ -160,7 +159,7 @@ fn reclaim_command(key: &RegKey, expected: &Path) -> Result<(), RpinError> {
         if name
             .strip_prefix(REINSTALL_OWNER_PREFIX)
             .is_some_and(|slot| slot.parse::<u64>().is_ok())
-            && verify_command(&command, &[expected], None).is_ok()
+            && verify_command(&command, &[expected], &[]).is_ok()
         {
             return key.delete_value(name).map_err(registry_error);
         }
@@ -198,22 +197,22 @@ const CONTEXT_MENU_VERBS: &[(&str, &str, &str)] = &[
     (
         r"Directory\shell\rpin.copy",
         "Rootpin: Copy Folder Reference",
-        "capture \"%1\" --copy",
+        r#"capture "%1\." --copy"#,
     ),
     (
         r"Directory\shell\rpin.copy.md",
         "Rootpin: Copy Folder Markdown Link",
-        "capture \"%1\" --markdown --copy",
+        r#"capture "%1\." --markdown --copy"#,
     ),
     (
         r"Directory\shell\rpin.track",
         "Rootpin: Track Folder",
-        "track-folder \"%1\"",
+        r#"track-folder "%1\.""#,
     ),
     (
         r"Directory\Background\shell\rpin.track",
         "Rootpin: Track Current Folder",
-        "track-folder \"%V\"",
+        r#"track-folder "%V\.""#,
     ),
 ];
 
@@ -306,5 +305,7 @@ fn verify_menu_verb(
         return Err(foreign());
     }
     let value = optional(command.get_raw_value(""))?.ok_or_else(foreign)?;
-    verify_command(&value, owners, Some(args))
+    // Earlier directory verbs quoted the placeholder without a trailing \. component.
+    let previous_args = args.replace(r#"\.""#, "\"");
+    verify_command(&value, owners, &[args, &previous_args])
 }

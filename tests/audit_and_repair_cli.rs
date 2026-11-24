@@ -1276,6 +1276,137 @@ fn audit_missing_database_is_read_only_and_reports_missing_file() {
 }
 
 #[cfg(windows)]
+fn invoke_explorer_folder_verb(
+    env: &TestEnv,
+    classes: &winreg::RegKey,
+    verb: &str,
+    placeholder: &str,
+    path: &Path,
+    name: &str,
+) -> Output {
+    use std::os::windows::process::CommandExt;
+
+    let command: String = classes
+        .open_subkey(format!(r"{verb}\command"))
+        .unwrap()
+        .get_value("")
+        .unwrap();
+    let (exe, template) = command
+        .strip_prefix('"')
+        .unwrap()
+        .split_once("\" ")
+        .unwrap();
+    assert_eq!(
+        Path::new(exe),
+        rpin::registry::canonicalize_clean(Path::new(env!("CARGO_BIN_EXE_rpin-open"))).unwrap()
+    );
+    let path_arg = format!("{}\\", path.display().to_string().trim_end_matches('\\'));
+    Command::new(exe)
+        .raw_arg(template.replace(placeholder, &path_arg))
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env("RPIN_TRACK_ROOT_NAME", name)
+        .output()
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn explorer_tracks_drive_roots_and_folders_with_trailing_separators() {
+    let env = TestEnv::new();
+    let subkey = format!(r"Software\Classes\rpin-track-args-{}", std::process::id());
+    let classes_root = format!(r"HKCU\{subkey}");
+    let helper =
+        rpin::registry::canonicalize_clean(Path::new(env!("CARGO_BIN_EXE_rpin-open"))).unwrap();
+    let (classes, _) = winreg::HKCU.create_subkey(&subkey).unwrap();
+    let folder = env.root().join("Folder with spaces");
+    fs::create_dir(&folder).unwrap();
+    let drive = folder.ancestors().last().unwrap();
+    let verbs = [
+        (
+            r"Directory\Background\shell\rpin.track",
+            "%V",
+            drive,
+            "test-drive",
+        ),
+        (
+            r"Directory\shell\rpin.track",
+            "%1",
+            folder.as_path(),
+            "test-folder",
+        ),
+    ];
+    let menu = |operation| {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .arg(operation)
+            .env("RPIN_CONTEXT_MENU_REG_ROOT", &classes_root)
+            .env("RPIN_OPEN_EXE", &helper)
+            .output()
+            .unwrap()
+    };
+    assert!(menu("install-context-menu").status.success());
+    // Recreate the commands written by older versions, then upgrade in place.
+    for (verb, placeholder, _, _) in verbs {
+        let (command, _) = classes.create_subkey(format!(r"{verb}\command")).unwrap();
+        command
+            .set_value(
+                "",
+                &format!(r#""{}" track-folder "{placeholder}""#, helper.display()),
+            )
+            .unwrap();
+    }
+    let install = menu("install-context-menu");
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let invoke = |verb, placeholder, path: &Path, name| {
+        invoke_explorer_folder_verb(&env, &classes, verb, placeholder, path, name)
+    };
+    let mut results = Vec::from(
+        verbs.map(|(verb, placeholder, path, name)| invoke(verb, placeholder, path, name)),
+    );
+    let child = folder.join("Project Notes");
+    fs::create_dir(&child).unwrap();
+    for verb in [
+        r"Directory\shell\rpin.copy",
+        r"Directory\shell\rpin.copy.md",
+    ] {
+        results.push(invoke(verb, "%1", &child, "unused"));
+    }
+    let uninstall = menu("uninstall-context-menu");
+    drop(classes);
+    winreg::HKCU.delete_subkey_all(&subkey).unwrap();
+    assert!(uninstall.status.success());
+    for result in results {
+        assert!(
+            result.status.success(),
+            "rpin-open {}: {:?}",
+            result.status,
+            fs::read_to_string(env.db_path.parent().unwrap().join("rpin-open.log"))
+        );
+    }
+    let roots = env.run_json(["root", "list"]);
+    for (_, _, path, name) in verbs {
+        let entry = roots
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["root"] == name)
+            .unwrap();
+        assert_eq!(Path::new(entry["local_path"].as_str().unwrap()), path);
+    }
+    let lookup = env.run_json(["of", child.to_str().unwrap()]);
+    let reference = lookup["canonical_reference"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(env.clipboard_file).unwrap(),
+        format!("[Project Notes]({reference})")
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs() {
     let env = TestEnv::new();

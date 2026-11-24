@@ -419,7 +419,9 @@ impl Registry {
             root: root_name,
             relative_path,
             members,
-            resolved_path: canonical_target.to_string_lossy().into_owned(),
+            resolved_path: crate::registry::external_path(
+                canonical_target.to_string_lossy().into_owned(),
+            ),
             verification,
             policy: record.policy,
             title: record.title,

@@ -360,6 +360,71 @@ fn windows_reveal_uses_the_full_path_for_native_and_custom_file_managers() {
 
 #[cfg(windows)]
 #[test]
+fn network_share_paths_reach_resolve_lookup_and_explorer_in_unc_form() {
+    use std::path::{Component, Prefix};
+
+    let env = TestEnv::new();
+    let local = rpin::registry::canonicalize_clean(env.root()).unwrap();
+    let mut components = local.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return;
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        return;
+    };
+    let mut share = PathBuf::from(format!(r"\\localhost\{}$", char::from(drive)));
+    for component in components {
+        if let Component::Normal(part) = component {
+            share.push(part);
+        }
+    }
+    if !share.is_dir() {
+        eprintln!("Local SMB administrative share unavailable; skipping live UNC check");
+        return;
+    }
+    let folder = share.join("shared docs");
+    let file = folder.join("črni diagram.png");
+    fs::create_dir(local.join("shared docs")).unwrap();
+    fs::write(local.join("shared docs").join("črni diagram.png"), b"image").unwrap();
+    env.run_text(["root", "add", "share", share.to_str().unwrap()]);
+    env.run_text(["add", folder.to_str().unwrap(), "--alias", "docs"]);
+    let member = env.run_json([
+        "capture",
+        file.to_str().unwrap(),
+        "--folder-member",
+        "--json",
+    ]);
+    let standalone = env.run_text(["add", file.to_str().unwrap(), "--quarantine"]);
+    for reference in [member["canonical_reference"].as_str().unwrap(), &standalone] {
+        let resolved = env.run_json(["resolve", reference]);
+        assert_eq!(
+            resolved["location"]["resolved_path"],
+            file.to_str().unwrap()
+        );
+        let plan = Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(["open", "--dry-run", reference])
+            .env("RPIN_DB", &env.db_path)
+            .env_remove("RPIN_FILE_MANAGER")
+            .output()
+            .unwrap();
+        assert!(
+            plan.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plan.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&plan.stdout).unwrap()["target_path"],
+            file.to_str().unwrap()
+        );
+    }
+    assert_eq!(
+        env.run_json(["of", file.to_str().unwrap()])["resolved_path"],
+        file.to_str().unwrap()
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn native_reveal_reports_a_target_that_disappeared_after_planning() {
     use rpin::opener::{LaunchPlan, execute_launch};
     use rpin::reference::ErrorKind;

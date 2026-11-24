@@ -61,6 +61,7 @@ impl Registry {
             EntryKind::Directory => Self::resolve_directory_asset(target),
         }?;
         resolution.policy = self.effective_asset_policy(&resolution)?;
+        resolution.location.resolved_path = super::external_path(resolution.location.resolved_path);
         Ok(resolution)
     }
 
