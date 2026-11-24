@@ -225,6 +225,15 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub(crate) fn allow_git_pin(self) -> Result<(), RpinError> {
+        if self.quarantine {
+            return Err(RpinError::policy_denied(
+                "Git pins are unavailable for quarantined files. Use an unpinned reference to reveal the file.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Merge two policies monotonically so sensitivity, license restriction,
     /// and quarantine are never downgraded.
     #[must_use]

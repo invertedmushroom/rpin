@@ -37,8 +37,8 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns `UnknownAsset` (20), `UnmappedRoot` (21), `MissingFile` (22), or
-    /// `InvalidReference` (10).
+    /// Returns a typed error for an invalid or unavailable target, failed
+    /// verification, or a Git pin denied by effective quarantine policy.
     pub fn resolve(&mut self, reference: &Reference) -> Result<Resolution, RpinError> {
         let record = self.load_asset(&reference.asset)?;
         let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
@@ -58,15 +58,43 @@ impl Registry {
 
         let mut resolution = match entry_kind {
             EntryKind::File => self.resolve_file_asset(target),
-            EntryKind::Directory => Self::resolve_directory_asset(target),
+            EntryKind::Directory => self.resolve_directory_asset(target),
         }?;
-        resolution.policy = self.effective_asset_policy(&resolution)?;
+        resolution.policy = self.effective_asset_policy(
+            Some(&resolution.asset_id),
+            Path::new(&resolution.location.resolved_path),
+            resolution.entry_kind,
+        )?;
+        if reference.revision.is_some() {
+            resolution.policy.allow_git_pin()?;
+        }
         resolution.location.resolved_path = super::external_path(resolution.location.resolved_path);
         Ok(resolution)
     }
 
-    fn effective_asset_policy(&mut self, resolution: &Resolution) -> Result<Policy, RpinError> {
-        let target = Path::new(&resolution.location.resolved_path);
+    pub(crate) fn effective_asset_policy(
+        &mut self,
+        asset_id: Option<&str>,
+        target: &Path,
+        kind: EntryKind,
+    ) -> Result<Policy, RpinError> {
+        let tx = self
+            .conn
+            .transaction()
+            .sql_err("failed to read asset policies")?;
+        let policy = asset_id
+            .map(|id| super::store::load_policy_tx(&tx, id))
+            .transpose()?
+            .unwrap_or_default();
+        Self::effective_policy_tx(&tx, policy, target, kind)
+    }
+
+    pub(crate) fn effective_policy_tx(
+        tx: &Transaction<'_>,
+        mut policy: Policy,
+        target: &Path,
+        kind: EntryKind,
+    ) -> Result<Policy, RpinError> {
         let target_id = identity(target).map_err(|e| {
             RpinError::missing_file(format!(
                 "failed to inspect resolved target '{}': {e}",
@@ -86,14 +114,9 @@ impl Registry {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let tx = self
-            .conn
-            .transaction()
-            .sql_err("failed to read asset policies")?;
-        let mut policy = super::store::load_policy_tx(&tx, &resolution.asset_id)?;
-        if resolution.entry_kind == EntryKind::File {
+        if kind == EntryKind::File {
             policy = merge_stricter_policies_tx(
-                &tx,
+                tx,
                 EntryKind::File,
                 policy,
                 std::slice::from_ref(&target_id),
@@ -101,7 +124,7 @@ impl Registry {
         } else {
             directories.push(target_id);
         }
-        merge_stricter_policies_tx(&tx, EntryKind::Directory, policy, &directories)
+        merge_stricter_policies_tx(tx, EntryKind::Directory, policy, &directories)
     }
 
     /// Resolve a batch of raw `rpin:` reference strings in a single call,
@@ -184,24 +207,8 @@ impl Registry {
             ));
         }
 
-        let verification = if let Some(rev) = &reference.revision {
-            resolve_git_file(
-                canonical_root,
-                &canonical_file,
-                rev,
-                reference.fragment.as_ref(),
-            )?
-        } else {
-            let (sha, size) =
-                self.verify_file_content(&record, &canonical_file, reference.fragment.as_ref())?;
-            VerificationResolution {
-                state: VerificationState::Verified,
-                sha256: Some(sha),
-                size_bytes: Some(size),
-                revision: None,
-                repository_path: None,
-            }
-        };
+        let verification =
+            self.verify_file_reference(reference, &record, canonical_root, &canonical_file)?;
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -234,6 +241,39 @@ impl Registry {
             tags: record.tags,
             captured_at: record.captured_at,
             fragment: reference.fragment.clone(),
+        })
+    }
+
+    fn verify_file_reference(
+        &mut self,
+        reference: &Reference,
+        record: &AssetRecord,
+        root: &Path,
+        file: &Path,
+    ) -> Result<VerificationResolution, RpinError> {
+        let fragment = reference.fragment.as_ref();
+        if let Some(rev) = &reference.revision {
+            self.effective_asset_policy(Some(&record.asset_id), file, EntryKind::File)?
+                .allow_git_pin()?;
+            return resolve_git_file(root, file, rev, fragment);
+        }
+        let ((sha, size), state) = match record.entry_kind {
+            EntryKind::File => (
+                self.verify_file_content(record, file, fragment)?,
+                VerificationState::Verified,
+            ),
+            EntryKind::Directory => {
+                let bytes = compute_file_sha256(file)?;
+                validate_file_fragment(file, fragment)?;
+                (bytes, VerificationState::FolderMember)
+            }
+        };
+        Ok(VerificationResolution {
+            state,
+            sha256: Some(sha),
+            size_bytes: Some(size),
+            revision: None,
+            repository_path: None,
         })
     }
 
@@ -270,7 +310,10 @@ impl Registry {
         Ok((sha, size))
     }
 
-    fn resolve_directory_asset(target: ResolvedTarget<'_>) -> Result<Resolution, RpinError> {
+    fn resolve_directory_asset(
+        &mut self,
+        target: ResolvedTarget<'_>,
+    ) -> Result<Resolution, RpinError> {
         let ResolvedTarget {
             reference,
             record,
@@ -311,12 +354,14 @@ impl Registry {
 
         let target_meta = fs::metadata(&current_path)
             .map_err(|_| RpinError::missing_file("resolved member target does not exist"))?;
-        let (entry_kind, verification) = verify_directory_member_target(
-            reference,
-            canonical_root,
-            &current_path,
-            target_meta.is_file(),
-        )?;
+        let (entry_kind, verification) = if target_meta.is_file() {
+            (
+                EntryKind::File,
+                self.verify_file_reference(reference, &record, canonical_root, &current_path)?,
+            )
+        } else {
+            (EntryKind::Directory, verify_directory_reference(reference)?)
+        };
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
@@ -482,56 +527,22 @@ fn resolve_member_chain(
     Ok((current_path, resolved_members))
 }
 
-fn verify_directory_member_target(
-    reference: &Reference,
-    canonical_root: &Path,
-    current_path: &Path,
-    is_file: bool,
-) -> Result<(EntryKind, VerificationResolution), RpinError> {
-    if is_file {
-        if let Some(rev) = &reference.revision {
-            return Ok((
-                EntryKind::File,
-                resolve_git_file(
-                    canonical_root,
-                    current_path,
-                    rev,
-                    reference.fragment.as_ref(),
-                )?,
-            ));
-        }
-        let (sha256, size_bytes) = compute_file_sha256(current_path)?;
-        validate_file_fragment(current_path, reference.fragment.as_ref())?;
-        Ok((
-            EntryKind::File,
-            VerificationResolution {
-                state: VerificationState::FolderMember,
-                sha256: Some(sha256),
-                size_bytes: Some(size_bytes),
-                revision: None,
-                repository_path: None,
-            },
-        ))
-    } else {
-        if reference.revision.is_some() {
-            return Err(RpinError::invalid(
-                "git revision pinning requires a file target, not a directory",
-            ));
-        }
-        if reference.fragment.is_some() {
-            return Err(RpinError::invalid(
-                "fragment selector requires a file target, not a directory",
-            ));
-        }
-        Ok((
-            EntryKind::Directory,
-            VerificationResolution {
-                state: VerificationState::Directory,
-                repository_path: None,
-                sha256: None,
-                size_bytes: None,
-                revision: None,
-            },
-        ))
+fn verify_directory_reference(reference: &Reference) -> Result<VerificationResolution, RpinError> {
+    if reference.revision.is_some() {
+        return Err(RpinError::invalid(
+            "git revision pinning requires a file target, not a directory",
+        ));
     }
+    if reference.fragment.is_some() {
+        return Err(RpinError::invalid(
+            "fragment selector requires a file target, not a directory",
+        ));
+    }
+    Ok(VerificationResolution {
+        state: VerificationState::Directory,
+        repository_path: None,
+        sha256: None,
+        size_bytes: None,
+        revision: None,
+    })
 }

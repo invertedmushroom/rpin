@@ -15,7 +15,7 @@ The pre-release SQLite registry contains only development and test data. Update 
 Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `->` sync step, `=>` return/emission, `::` state read/write, `|` branch/fallback, `&` parallel.
 
 ```text
-@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(Windows shell item selection) | Viewer(SumatraPDF -page <N> | Code --goto working path / --file-uri committed Git text | mpv --start=<S> [--end=<E> | --pause] | image_viewer --xywh=<x,y,w,h>) -> execute_launch | --dry-run => plan only
+@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | @<revision> check effective quarantine before Git -> verify commit -> opener::plan_launch -> quarantined? RevealInFileManager(Windows shell item selection) | Viewer(SumatraPDF -page <N> | Code --goto working path / --file-uri committed Git text | mpv --start=<S> [--end=<E> | --pause] | image_viewer --xywh=<x,y,w,h>) -> execute_launch | --dry-run => plan only
 
 @FLOW [Resolve]: rpin resolve [--json] [--batch] <uri>... -> single? Registry::resolve => Resolution | batch/multi? Registry::resolve_batch => BatchResolveReport (exit 0 when ok, else first error code)
 

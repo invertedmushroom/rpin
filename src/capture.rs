@@ -137,8 +137,14 @@ struct InspectedTarget {
     annotation: Option<MatchedAnnotation>,
 }
 
-impl InspectedTarget {
-    fn inspect(root: &Path, path: &Path, options: &CaptureOptions) -> Result<Self, RpinError> {
+impl Registry {
+    fn inspect_capture_target(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        options: &CaptureOptions,
+        location: &AssetPath,
+    ) -> Result<InspectedTarget, RpinError> {
         let metadata_before = fs::metadata(path).map_err(|e| {
             RpinError::missing_file(format!(
                 "cannot inspect capture path '{}': {e}",
@@ -159,15 +165,22 @@ impl InspectedTarget {
                 "fragment selector requires a regular file target",
             ));
         }
-        let annotation = validate_file_fragment(path, options.fragment.as_ref())?;
-        let size_before = metadata_before.len();
-        let modified_before = metadata_before.modified().ok();
-        let bytes = if let Some(revision) = &options.revision {
+        if options.revision.is_some() {
             if entry_kind != EntryKind::File {
                 return Err(RpinError::invalid(
                     "git revision pinning requires a regular file target",
                 ));
             }
+            let asset_id = location.registration.as_ref().map(|r| r.asset_id.as_str());
+            let policy = self.effective_asset_policy(asset_id, path, entry_kind)?;
+            policy
+                .merge_restrictive(options.add.resolved_policy(policy))
+                .allow_git_pin()?;
+        }
+        let annotation = validate_file_fragment(path, options.fragment.as_ref())?;
+        let size_before = metadata_before.len();
+        let modified_before = metadata_before.modified().ok();
+        let bytes = if let Some(revision) = &options.revision {
             let revision = match revision {
                 CaptureRevision::Head => resolve_git_head(root, path)?,
                 CaptureRevision::Commit(rev) => rev.clone(),
@@ -206,7 +219,7 @@ impl InspectedTarget {
         } else {
             None
         };
-        Ok(Self {
+        Ok(InspectedTarget {
             entry_kind,
             bytes,
             annotation,
@@ -305,7 +318,7 @@ impl Registry {
             entry_kind,
             bytes,
             annotation,
-        } = InspectedTarget::inspect(&canonical_root, &canonical_target, options)?;
+        } = self.inspect_capture_target(&canonical_root, &canonical_target, options, &initial)?;
         let tx = self.registration_transaction()?;
         let current = canonicalize_clean(path)
             .map_err(|e| RpinError::missing_file(format!("failed to recheck capture path: {e}")))?;
@@ -407,20 +420,21 @@ fn resolve_or_register_capture_target(
     location: &AssetPath,
     options: &CaptureOptions,
 ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
-    if options.folder_member {
-        if let Some(folder) = &location.registration {
-            Ok((
-                load_asset_conn(tx, &folder.asset_id)?,
-                folder.members.clone(),
-                false,
-            ))
-        } else {
-            Err(RpinError::invalid(
-                "--folder-member requires an enclosing registered directory asset",
-            ))
-        }
+    let (record, members, created) = if options.folder_member {
+        let folder = location.registration.as_ref().ok_or_else(|| {
+            RpinError::invalid("--folder-member requires an enclosing registered directory asset")
+        })?;
+        (
+            load_asset_conn(tx, &folder.asset_id)?,
+            folder.members.clone(),
+            false,
+        )
     } else {
         let (record, created) = register_asset_tx(tx, path, location, &options.add)?;
-        Ok((record, Vec::new(), created))
+        (record, Vec::new(), created)
+    };
+    if options.revision.is_some() {
+        Registry::effective_policy_tx(tx, record.policy, path, EntryKind::File)?.allow_git_pin()?;
     }
+    Ok((record, members, created))
 }

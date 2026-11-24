@@ -33,7 +33,7 @@
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback`; `tests/capture_and_git_cli.rs::capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_folder_assets`; `tests/audit_and_repair_cli.rs::policy_command_tightens_sensitivity_license_and_quarantine_and_refuses_downgrades`.
 - **Scope (`@MODULE`):** `src/capture.rs`, `src/registry.rs`
   - **Invariant (`!INVARIANT`):** Standalone capture hashes the file once before `BEGIN IMMEDIATE` and rechecks `(size_bytes, modified)` using native OS modification time inside the write transaction before committing registration (avoiding full-file I/O under the SQLite write lock and supporting timestamps outside SQLite's positive nanosecond epoch range). Git-pinned capture verifies the commit blob and preserves the unpinned baseline. Adapter history participates in the registration transaction. Asset resolution merges stricter file policies and enclosing directory policies (including quarantine) by OS filesystem identity across all accessible roots (covering 8.3 short aliases, hard links, symlinks/junctions, and case-sensitive directories), without letting unrelated unreadable assets break resolution. When the requested member spelling is absent, exactly one normalized match must exist.
-  - **Enforcement Location:** `capture::Registry::capture()`, `CapturedBytes::{inspect, accept_standalone}`, `Registry::effective_asset_policy()`, `merge_stricter_policies_tx()`, and `match_member_in_dir()`.
+  - **Enforcement Location:** `Registry::inspect_capture_target()`, `CapturedBytes::accept_standalone()`, `Registry::effective_policy_tx()`, `merge_stricter_policies_tx()`, and `match_member_in_dir()`.
   - **Canonical Source:** `tests/capture_and_git_cli.rs::standalone_capture_persists_content_fingerprint_before_reporting_success`; `tests/registry_and_open_cli.rs::folder_reference_inherits_a_stricter_standalone_member_policy`; `tests/registry_and_open_cli.rs::quarantined_directory_propagates_to_contained_standalone_files_across_overlapping_roots`; `tests/registry_and_open_cli.rs::folder_member_normalization_requires_a_unique_on_disk_match`.
 - **Scope (`@MODULE`):** `src/registry.rs`
   - **Invariant (`!INVARIANT`):** An asset location in `assets` is stored only as a logical root name plus a root-relative path (`relative_path`), never as an absolute path or parent traversal.
@@ -45,8 +45,8 @@
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/git.rs`, `src/registry.rs`
   - **Invariant (`!INVARIANT`):** A `@<revision>` prefix identifies a unique Git commit object inside the storage root. Pinned text opens the commit blob in VS Code and checks line bounds against its bytes. Pinned capture and handlers that open disk files require a matching working copy. Current filesystem policy still governs launch.
-  - **Enforcement Location:** `git::resolve_git_file()`, `git::verify_git_revision()`, and `opener::plan_launch()`.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
+  - **Enforcement Location:** `Registry::verify_file_reference()` and `Registry::inspect_capture_target()` check effective quarantine before Git. Pinned resolution checks policy again before returning, and pinned capture rechecks in its registration transaction.
+  - **Canonical Source:** `tests/capture_and_git_cli.rs::quarantined_pins_are_denied_before_git_starts` and `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/lib.rs`
   - **Invariant (`!INVARIANT`):** A quarantined asset never reaches an opening handler (`SumatraPDF` or `VS Code`); it is only revealed in the file manager.
   - **Enforcement Location:** `opener::plan_launch()` quarantine guard before any handler branch.
@@ -72,6 +72,8 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| A Git pin on a quarantined file returns `policy_denied` (31). | Git verification would read the repository before the file could be revealed. | Use an unpinned link to reveal its location. |
+| A file's `of` policy is stricter than its `list` entry. | The path inherits restrictions from an enclosing directory or another registration of the same physical file. | Use `of` or `resolve` to inspect the effective policy. |
 | Explorer's Track Current Folder fails at a drive root. | A trailing backslash escapes the closing quote in the registered command line. | End quoted directory placeholders with a `\.` component. Menu reinstall accepts the exact earlier argument template for the same owned verb. |
 | A network-share link resolves with a verbatim UNC path that Explorer cannot select. | The shell receives the filesystem namespace spelling. | Use the ordinary UNC spelling for the resolved path and launch plan when Windows can represent it faithfully. |
 | Copy Reference prompts to track a file beneath an already tracked share. | Windows can return a bare verbatim UNC prefix for the share root, while its children include a root separator. | Normalize the share root before matching path components and checking filesystem identity. |

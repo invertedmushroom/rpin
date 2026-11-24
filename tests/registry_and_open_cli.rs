@@ -916,7 +916,10 @@ fn quarantined_directory_propagates_to_contained_standalone_files_across_overlap
         "--alias",
         "drop-schematic",
     ]);
+    let lookup = env.run_json(["of", drop_pdf.to_str().unwrap()]);
+    assert_eq!(lookup["verification"]["status"], "unhashed");
     let resolved = env.run_json(["resolve", "rpin:drop-schematic#page=2"]);
+    assert_eq!(lookup["policy"], resolved["policy"]);
     assert_eq!(resolved["policy"]["quarantine"], true);
     assert_eq!(resolved["policy"]["sensitivity"], "confidential");
     assert_eq!(resolved["policy"]["license"], "restricted");
@@ -933,6 +936,15 @@ fn quarantined_directory_propagates_to_contained_standalone_files_across_overlap
     ]);
     let nested_plan = env.run_json(["open", "--dry-run", "rpin:nested-schematic#page=2"]);
     assert_eq!(nested_plan["action"], "reveal_in_file_manager");
+
+    let drawings = nested_dir.join("drawings");
+    fs::create_dir(&drawings).unwrap();
+    env.run_text(["add", drawings.to_str().unwrap(), "--alias", "drawings"]);
+    let loose = drawings.join("note.txt");
+    fs::write(&loose, b"unregistered member").unwrap();
+    let member = env.run_json(["of", loose.to_str().unwrap()]);
+    assert_eq!(member["verification"]["status"], "folder_member");
+    assert_eq!(member["policy"], resolved["policy"]);
 
     // Unrelated file outside the quarantined directory stays unquarantined.
     env.run_text(["add", safe_pdf.to_str().unwrap(), "--alias", "safe-manual"]);
@@ -1049,6 +1061,10 @@ fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
     // inherit quarantine and stricter policy even with different spellings and
     // zero symlinks.
     let resolved = env.run_json(["resolve", "rpin:long-name-doc#page=1"]);
+    assert_eq!(
+        env.run_json(["of", long_file.to_str().unwrap()])["policy"],
+        resolved["policy"]
+    );
     assert_eq!(resolved["policy"]["quarantine"], true);
     assert_eq!(resolved["policy"]["sensitivity"], "confidential");
     assert_eq!(resolved["policy"]["license"], "restricted");

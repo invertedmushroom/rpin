@@ -345,6 +345,75 @@ fn commit_all(repo: &Path, message: &str) -> String {
     run_git(repo, &["rev-parse", "HEAD"])
 }
 
+#[test]
+fn quarantined_pins_are_denied_before_git_starts() {
+    let env = TestEnv::new();
+    let repo = env.root().join("repo");
+    let docs = repo.join("docs");
+    let file = docs.join("steps.txt");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(&file, b"one\ntwo\n").unwrap();
+    run_git(&repo, &["init"]);
+    run_git(&repo, &["config", "user.email", "test@example.com"]);
+    run_git(&repo, &["config", "user.name", "Test User"]);
+    let commit = commit_all(&repo, "fixture");
+    env.run_text(["root", "add", "repo", repo.to_str().unwrap()]);
+    env.run_text(["add", docs.to_str().unwrap(), "--alias", "docs"]);
+    env.run_text(["add", file.to_str().unwrap(), "--alias", "steps"]);
+    let pinned = format!("rpin:steps@{commit}#L1");
+    let member = format!("rpin:docs@{commit}/steps.txt#L1");
+    let trace = env.root().join("git.trace");
+    let clipboard = env.root().join("clipboard.txt");
+    fs::write(&clipboard, "previous").unwrap();
+    let run = |args: &[&str]| {
+        fs::write(&trace, b"").unwrap();
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(args)
+            .env("RPIN_DB", &env.db_path)
+            .env("RPIN_CLIPBOARD_FILE", &clipboard)
+            .env("GIT_TRACE", &trace)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["resolve", &pinned]).status.success());
+    assert!(fs::metadata(&trace).unwrap().len() > 0);
+
+    env.run_text(["policy", "docs", "--quarantine"]);
+    let new_file = docs.join("new.txt");
+    fs::write(&new_file, b"new").unwrap();
+    let external = repo.join("other.txt");
+    fs::write(&external, b"other").unwrap();
+    for args in [
+        &["resolve", pinned.as_str()][..],
+        &["open", "--dry-run", &member],
+        &["capture", new_file.to_str().unwrap(), "--pin-git", "--copy"],
+        &[
+            "capture",
+            file.to_str().unwrap(),
+            "--folder-member",
+            "--rev",
+            &commit,
+        ],
+        &[
+            "capture",
+            external.to_str().unwrap(),
+            "--pin-git",
+            "--quarantine",
+        ],
+    ] {
+        let output = run(args);
+        assert!(
+            fs::read(&trace).unwrap().is_empty(),
+            "Git ran during {args:?}"
+        );
+        assert_eq!(output.status.code(), Some(31));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("policy_denied"));
+    }
+    assert_eq!(env.run_json(["history"]).as_array().unwrap().len(), 0);
+    assert_eq!(env.run_json(["list"]).as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(clipboard).unwrap(), "previous");
+}
+
 fn assert_pinned_line_plan(
     env: &TestEnv,
     reference: &str,
@@ -501,21 +570,16 @@ fn pinned_folder_member_reads_committed_lines_and_honors_quarantine() {
     run_git(&repo, &["config", "user.name", "Test User"]);
     let commit = commit_all(&repo, "Record steps");
     env.run_text(["root", "add", "test", repo.to_str().unwrap()]);
-    env.run_text([
-        "add",
-        folder.to_str().unwrap(),
-        "--alias",
-        "manuals",
-        "--quarantine",
-    ]);
+    env.run_text(["add", folder.to_str().unwrap(), "--alias", "manuals"]);
     fs::write(&file, b"updated").unwrap();
     let reference = format!("rpin:manuals@{commit}/steps.md#L2");
     let resolved = env.run_json(["resolve", &reference]);
     assert_eq!(resolved["verification"]["state"], "git_blob");
-    assert_eq!(resolved["policy"]["quarantine"], true);
+    env.run_text(["policy", "manuals", "--quarantine"]);
+    env.run_err(["open", "--dry-run", &reference], 31, "policy_denied");
     let manager = env.sumatra_exe.to_str().unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["open", "--dry-run", &reference])
+        .args(["open", "--dry-run", "rpin:manuals/steps.md"])
         .env("RPIN_DB", &env.db_path)
         .env("RPIN_FILE_MANAGER", manager)
         .output()

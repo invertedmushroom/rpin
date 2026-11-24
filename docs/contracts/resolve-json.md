@@ -72,7 +72,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
 - `policy`:
   - `sensitivity`: `"public"`, `"internal"`, or `"confidential"`.
   - `license`: `"unrestricted"` or `"restricted"`.
-  - `quarantine`: boolean (`true` forces file-manager reveal only).
+  - `quarantine`: boolean. An unpinned link to a quarantined file reveals it in the file manager. A Git-pinned link to that file returns `policy_denied` (31) before Rootpin invokes Git. The same check applies to `capture --pin-git` and `capture --rev`, including capture that requests quarantine.
   - The resolver merges the strictest policies from registrations for the same physical file and its enclosing directories across accessible roots. Identity checks use filesystem metadata. A searchable Unix directory contributes its policy even when directory listing is restricted. If the resolver cannot identify an ancestor of the target, it returns `policy_denied` (31).
 - `fragment`: `null` when no fragment is present, or a tagged object:
   - `{"type": "pdf_page", "page": 142}`
@@ -270,6 +270,8 @@ Returns an array ordered newest first:
 ## `rpin of <path>` reverse-lookup response (`schema_version: 1`)
 
 `of` searches every containing root. An exact registration takes priority. Otherwise it uses the closest enclosing registered directory, measured by the number of path segments from that directory to the target. Explicit `capture --folder-member` uses the same directory rule. Competing exact IDs, or equally close directory IDs when choosing a folder, produce `ambiguous_asset` (24) with the conflicting IDs and the target path under each root. Explicit links to those IDs or their aliases continue to resolve individually.
+
+The `policy` field uses the same effective sensitivity, license, and quarantine as `resolve` for the path, including restrictions inherited from enclosing folders and other registrations of the same physical file. `list` and `audit` report the policy stored on each registration.
 
 Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
 

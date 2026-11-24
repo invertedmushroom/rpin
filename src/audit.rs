@@ -321,7 +321,7 @@ pub struct MetaOutcome {
 impl Registry {
     /// Perform a read-only reverse lookup for `path` (`rpin of <path>`),
     /// returning the registered asset (or enclosing folder asset + member path)
-    /// and its live verification state without modifying the registry.
+    /// with its effective policy and live verification state without modifying the registry.
     ///
     /// # Errors
     ///
@@ -366,6 +366,7 @@ impl Registry {
             ReverseMatchKind::FolderMember
         };
         let record = load_asset_conn(&tx, &found.asset_id)?;
+        let policy = Self::effective_policy_tx(&tx, record.policy, &canonical_target, target_kind)?;
         let (aliases, retired_aliases) = list_aliases_split_conn(&tx, &found.asset_id)?;
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to finish reverse lookup: {e}")))?;
@@ -423,7 +424,7 @@ impl Registry {
                 canonical_target.to_string_lossy().into_owned(),
             ),
             verification,
-            policy: record.policy,
+            policy,
             title: record.title,
             notes: record.notes,
             tags: record.tags,
