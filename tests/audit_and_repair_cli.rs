@@ -1264,15 +1264,69 @@ fn protocol_uninstall_refuses_base_key_without_owned_command() {
 }
 
 #[test]
-fn audit_missing_database_is_read_only_and_reports_missing_file() {
+fn inspection_commands_report_a_missing_registry_without_creating_it() {
     let env = TestEnv::new();
-    let missing = env.root().join("missing-registry.sqlite3");
-    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
-        .args(["--db", missing.to_str().unwrap(), "audit", "--json"])
+    let missing_dir = env.root().join("mistyped");
+    let missing = missing_dir.join("registry.sqlite3");
+    let db_arg = ["--db", missing.to_str().unwrap()];
+    for args in [
+        &["list"][..],
+        &["root", "list"],
+        &["of", "."],
+        &["history"],
+        &["history", "copy", "1"],
+        &["audit", "--json"],
+        &["resolve", "rpin:manual"],
+        &["resolve", "--batch", "rpin:manual"],
+        &["open", "--dry-run", "rpin:manual"],
+        &["export"],
+        &["repair", "--dry-run"],
+        &["revalidate", "--dry-run", "manual"],
+    ] {
+        let output = env.run(db_arg.iter().chain(args));
+        assert_eq!(output.status.code(), Some(22), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with("missing_file:") && stderr.contains(missing.to_str().unwrap()),
+            "{stderr}"
+        );
+        assert!(
+            !missing_dir.exists(),
+            "{args:?} created the registry directory"
+        );
+    }
+    let protocol = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .arg("rpin:manual")
+        .env("RPIN_DB", &missing)
+        .env("RPIN_NO_GUI_DIALOG", "1")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(22));
-    assert!(!missing.exists(), "audit must not create a registry");
+    assert_eq!(protocol.status.code(), Some(22));
+    assert!(
+        !missing_dir.exists(),
+        "the protocol handler created the override directory"
+    );
+
+    fs::create_dir(&missing_dir).unwrap();
+    env.run_err(db_arg.iter().chain(&["list"]), 22, "missing_file");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn inspection_never_initializes_an_unrelated_sqlite_database() {
+    let env = TestEnv::new();
+    let database = env.root().join("other.sqlite3");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("CREATE TABLE example (value TEXT);")
+        .unwrap();
+    let original = fs::read(&database).unwrap();
+    let db_arg = ["--db", database.to_str().unwrap()];
+    for args in [&["list"][..], &["resolve", "rpin:manual"], &["export"]] {
+        let output = env.run(db_arg.iter().chain(args));
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(fs::read(&database).unwrap(), original);
+    }
 }
 
 #[cfg(windows)]

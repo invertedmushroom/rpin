@@ -142,7 +142,7 @@ impl Application {
     ///
     /// Returns a typed error if the filter or registry query is invalid.
     pub fn history(&self, filter: &HistoryFilter) -> Result<Vec<StoredCapture>, RpinError> {
-        Registry::open(&self.db_path)?.list_capture_history(filter)
+        Registry::open_readonly(&self.db_path)?.list_capture_history(filter)
     }
 
     /// Copy the saved text of one history event without recapturing the asset.

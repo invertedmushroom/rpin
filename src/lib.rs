@@ -129,7 +129,7 @@ pub fn open_with_db(
     dry_run: bool,
 ) -> Result<LaunchPlan, RpinError> {
     let parsed = reference::parse(raw_reference)?;
-    let mut registry = Registry::open(db_path)?;
+    let mut registry = Registry::open_existing(db_path)?;
     let resolution = registry.resolve(&parsed)?;
     let plan = plan_launch(&resolution)?;
     if !dry_run {

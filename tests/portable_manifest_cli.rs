@@ -185,6 +185,10 @@ fn portable_manifest_export_and_import_across_machines_with_root_remapping_and_a
         serde_json::json!(["manuals", "plc"])
     );
     assert_eq!(dry_unmapped["summary"]["unmapped_root_targets"], 4);
+    assert!(
+        !machine_b.db_path.parent().unwrap().exists(),
+        "first import preview created a registry directory"
+    );
 
     machine_b.run_err(
         ["import", manifest_path.to_str().unwrap()],

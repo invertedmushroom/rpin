@@ -180,7 +180,10 @@ fn report_gui_error(raw_args: &[String], error: &RpinError) {
     if let Ok(db_path) = Registry::default_db_path()
         && let Some(dir) = db_path.parent()
     {
-        let _ = fs::create_dir_all(dir);
+        // Error logging may create the app data directory, but never a mistyped override.
+        if std::env::var_os("RPIN_DB").is_none_or(|custom| custom.is_empty()) {
+            let _ = fs::create_dir_all(dir);
+        }
         let log_path = dir.join("rpin-open.log");
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
             let _ = writeln!(file, "args={raw_args:?} error={error}");

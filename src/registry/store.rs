@@ -102,29 +102,48 @@ struct NewAsset<'a> {
 }
 
 impl Registry {
-    /// Open an existing registry without creating or migrating it.
-    ///
-    /// This mode is intended for read-only diagnostics.
+    /// Open an existing registry for inspection without initializing its schema.
     ///
     /// # Errors
     ///
     /// Returns `MissingFile` when the registry does not exist, or
     /// `InvalidReference` when SQLite cannot open it read-only.
     pub fn open_readonly(db_path: &Path) -> Result<Self, RpinError> {
-        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
-            |e| {
-                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen) {
-                    RpinError::missing_file(format!(
-                        "registry database does not exist at '{}'",
-                        db_path.display()
-                    ))
-                } else {
-                    RpinError::invalid(format!("failed to open registry read-only: {e}"))
-                }
-            },
-        )?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")
-            .sql_err("failed to configure read-only audit")?;
+        let registry = Self::open_existing_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        registry
+            .conn
+            .execute_batch("PRAGMA query_only = ON;")
+            .sql_err("failed to configure read-only registry")?;
+        Ok(registry)
+    }
+
+    /// Open an existing registry for updates without initializing its schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MissingFile` for an absent registry, or a registry error if SQLite cannot open it.
+    pub fn open_existing(db_path: &Path) -> Result<Self, RpinError> {
+        Self::open_existing_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    fn open_existing_with_flags(db_path: &Path, flags: OpenFlags) -> Result<Self, RpinError> {
+        let conn = Connection::open_with_flags(db_path, flags).map_err(|e| {
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+                && matches!(db_path.try_exists(), Ok(false))
+            {
+                RpinError::missing_file(format!(
+                    "registry database does not exist at '{}'",
+                    db_path.display()
+                ))
+            } else {
+                RpinError::invalid(format!(
+                    "failed to open registry database '{}': {e}",
+                    db_path.display()
+                ))
+            }
+        })?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+            .sql_err("failed to configure registry connection")?;
         Ok(Self { conn })
     }
 

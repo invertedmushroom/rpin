@@ -111,12 +111,12 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             run_root_add(&db_path, name, Path::new(path), rest)?;
         }
         [cmd, sub] if cmd == "root" && sub == "list" => {
-            print_json(&Registry::open(&db_path)?.list_roots()?)?;
+            print_json(&Registry::open_readonly(&db_path)?.list_roots()?)?;
         }
         [cmd, rest @ ..] if cmd == "list" => run_list(&db_path, rest)?,
         [cmd, rest @ ..] if cmd == "history" => run_history(&db_path, rest)?,
         [cmd, path] if cmd == "of" => {
-            print_json(&Registry::open(&db_path)?.reverse_lookup(Path::new(path))?)?;
+            print_json(&Registry::open_readonly(&db_path)?.reverse_lookup(Path::new(path))?)?;
         }
 
         [cmd, rest @ ..] if cmd == "audit" => run_audit(&db_path, rest)?,
@@ -251,7 +251,7 @@ fn run_list(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
             _ => return Err(CliFailure::Usage),
         }
     }
-    print_json(&Registry::open(db_path)?.list_assets_filtered(&filter)?)?;
+    print_json(&Registry::open_readonly(db_path)?.list_assets_filtered(&filter)?)?;
     Ok(())
 }
 
@@ -328,13 +328,12 @@ fn run_resolve(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     if refs.is_empty() {
         return Err(CliFailure::Usage);
     }
-    let mut registry = Registry::open(db_path)?;
     if !batch && refs.len() == 1 {
         let parsed = reference::parse(&refs[0]).map_err(RpinError::from)?;
-        print_json(&registry.resolve(&parsed)?)?;
+        print_json(&Registry::open_existing(db_path)?.resolve(&parsed)?)?;
         return Ok(());
     }
-    let report = registry.resolve_batch(&refs);
+    let report = Registry::open_existing(db_path)?.resolve_batch(&refs);
     print_json(&report)?;
     if let Some(code) = report.results.iter().find_map(|entry| match entry {
         BatchResolveEntry::Error { error, .. } => Some(error.code),
@@ -360,6 +359,14 @@ fn run_audit(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     Ok(())
 }
 
+fn maintenance_registry(db_path: &Path, dry_run: bool) -> Result<Registry, RpinError> {
+    if dry_run {
+        Registry::open_readonly(db_path)
+    } else {
+        Registry::open_existing(db_path)
+    }
+}
+
 fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut dry_run = false;
     let mut text = false;
@@ -372,7 +379,7 @@ fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
             _ => return Err(CliFailure::Usage),
         }
     }
-    let report = Registry::open(db_path)?.repair(target, dry_run)?;
+    let report = maintenance_registry(db_path, dry_run)?.repair(target, dry_run)?;
     if text {
         let heading = if dry_run {
             "Repair preview"
@@ -404,7 +411,7 @@ fn run_revalidate(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let Some(asset) = target else {
         return Err(CliFailure::Usage);
     };
-    let outcome = Registry::open(db_path)?.revalidate_outcome(asset, dry_run)?;
+    let outcome = maintenance_registry(db_path, dry_run)?.revalidate_outcome(asset, dry_run)?;
     if dry_run || json {
         print_json(&outcome)?;
     } else {
@@ -459,7 +466,7 @@ fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         }
     }
 
-    let manifest = Registry::open(db_path)?.export_manifest(filter_root)?;
+    let manifest = Registry::open_existing(db_path)?.export_manifest(filter_root)?;
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| RpinError::invalid(format!("failed to serialize JSON: {e}")))?;
     if let Some(target_file) = out_file {
@@ -493,7 +500,18 @@ fn run_import(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         RpinError::missing_file(format!("failed to read manifest file '{file_path}': {e}"))
     })?;
     let manifest = parse_manifest_json(&raw)?;
-    let report = Registry::open(db_path)?.import_manifest(&manifest, &options)?;
+    let mut registry = if options.dry_run {
+        match Registry::open_readonly(db_path) {
+            // A new machine can preview which roots it needs before registration.
+            Err(e) if e.kind == reference::ErrorKind::MissingFile => {
+                Registry::open(Path::new(":memory:"))
+            }
+            result => result,
+        }
+    } else {
+        Registry::open(db_path)
+    }?;
+    let report = registry.import_manifest(&manifest, &options)?;
     print_json(&report)?;
     Ok(())
 }

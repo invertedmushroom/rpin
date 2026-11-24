@@ -4,6 +4,8 @@
 - **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin history [--limit <n>] [--asset <asset>]`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [--text] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
+Registry inspection commands (`list`, `root list`, `history`, `history copy`, `of`, and `audit`) open an existing database read-only. `repair --dry-run` and `revalidate --dry-run` do the same. `resolve`, `open` (including `--dry-run`), and `export` may save the first SHA-256 in an existing database. A missing database returns `missing_file` (22) with the requested path. A first-time `import --dry-run` previews against an empty in-memory registry and reports any unmapped roots.
+
 ## `rpin resolve [--json] <ref>` response (`schema_version: 1`)
 
 When a single reference is resolved (without `--batch`), `rpin resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:

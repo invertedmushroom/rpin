@@ -72,6 +72,7 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `rpin list` reports `missing_file` (22) for a database path. | No registry exists at the selected path. Inspection and preview leave that path untouched. | Check the path in the message. For a new registry, register the first folder with `rpin root add`. |
 | A clean CRLF checkout and its pinned text link have different hashes and sizes. | Git stored LF in the commit. | Verify the line endings during pinned capture and keep the checkout fingerprint for unpinned links. |
 | A Git pin on a quarantined file returns `policy_denied` (31). | Git verification would read the repository before the file could be revealed. | Use an unpinned link to reveal its location. |
 | A file's `of` policy is stricter than its `list` entry. | The path inherits restrictions from an enclosing directory or another registration of the same physical file. | Use `of` or `resolve` to inspect the effective policy. |

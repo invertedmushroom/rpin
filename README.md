@@ -184,6 +184,8 @@ Checked in order:
    - Windows: `%LOCALAPPDATA%\rpin\registry.sqlite3`
    - Linux / macOS: `$XDG_DATA_HOME/rpin/registry.sqlite3` (or `~/.local/share/rpin/registry.sqlite3`)
 
+Register your first storage folder with `rpin root add <name> <folder>` to create the registry. If `rpin list` reports `missing_file` (22), its message includes the database path it tried to open. An initialized registry with no assets returns `[]`.
+
 ### Environment Variables
 
 | Variable | Purpose |
