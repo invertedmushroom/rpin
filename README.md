@@ -93,7 +93,7 @@ Both opaque (`rpin:<asset>...`) and authority (`rpin://<asset>...`) forms are ac
 | Component | Syntax | Example | Viewer / Behavior |
 | :--- | :--- | :--- | :--- |
 | **Asset ID or alias** | `<id \| alias>` | `rpin:01ARZ3NDEKTSV4RRFFQ69G5FAV` or `rpin:okuma-svc` | Immutable ID or alias (retired aliases stay resolvable) |
-| **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Verified against Git object SHA before opening |
+| **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Opens committed text in a read-only VS Code Git tab. The Rootpin extension selects the cited lines. |
 | **Folder member** | `/<member/path>` | `rpin:job-2026-10/038.jpg` | Contained member inside a tracked folder asset |
 | **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142` (validates page count) |
 | **Line / range** | `#L<start>[-L<end>]` | `rpin:ladder#L220-L246` | Opens `VS Code --goto <path>:<start>:1` (validates bounds) |

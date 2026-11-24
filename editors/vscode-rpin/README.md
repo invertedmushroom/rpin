@@ -7,9 +7,10 @@ Thin VS Code wrapper around the `rpin` CLI for capturing durable line-range refe
 
 ## Behavior & Guarantees
 
+- On Windows, copying a selection from a saved file whose fingerprint changed opens **Accept and retry**. Accepting copies the original selection. Cancel dismisses the request and preserves the clipboard. Git-pinned capture still verifies the selection against the commit.
 - If clipboard delivery fails after capture, **Retry Copy** copies the saved selection reference again without creating another history entry.
 - **Saved-buffer requirement:** Both capture commands require the active editor buffer to be saved (`!editor.document.isDirty`). Because `rpin capture` reads the saved file on disk to validate `#Lx-Ly` line bounds and compute SHA-256 fingerprints, blocking capture on dirty buffers prevents line-number drift between the editor view and the file on disk.
-- **Reopening `#Lx-Ly` ranges:** When opening a `#Lx-Ly` reference, `rpin` validates that the full `[start, end]` line range exists on disk and launches VS Code with `--reuse-window --goto <path>:<start>:1`, which navigates the cursor to the start line (`<start>`) of the referenced range.
+- Unpinned line links navigate to the start line in the working file. A Git-pinned text link opens a read-only tab from VS Code's built-in Git extension in the repository window. Rootpin selects the referenced lines in the committed text, including after the working copy changes. The registered file must still exist so Rootpin can check its current location and policy.
 
 ## Local Development / Installation
 

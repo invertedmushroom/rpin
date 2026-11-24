@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use crate::reference::{Fragment, time_text};
+use crate::reference::{Fragment, encode_uri_component, time_text};
 use crate::registry::{EntryKind, Resolution, RpinError, canonicalize_clean};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +56,12 @@ pub fn plan_launch(resolution: &Resolution) -> Result<LaunchPlan, RpinError> {
     }
 
     if resolution.entry_kind == EntryKind::File && is_text_or_code_path(resolved_path) {
+        if let (Some(repo), Some(commit)) = (
+            &resolution.verification.repository_path,
+            &resolution.verification.revision,
+        ) {
+            return plan_git_text_launch(repo, resolved_path, commit, resolution.fragment.as_ref());
+        }
         return plan_vscode_launch(resolved_path, resolution.fragment.as_ref());
     }
 
@@ -99,6 +105,49 @@ fn plan_pdf_launch(
     Ok(LaunchPlan::Viewer {
         handler: "sumatrapdf",
         program: sumatra,
+        args,
+    })
+}
+
+fn plan_git_text_launch(
+    repo: &Path,
+    path: &str,
+    commit: &str,
+    fragment: Option<&Fragment>,
+) -> Result<LaunchPlan, RpinError> {
+    let query = serde_json::json!({"path": path, "ref": commit}).to_string();
+    let uri_path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let leading_slash = if uri_path.starts_with('/') { "" } else { "/" };
+    let encoded_path = uri_path
+        .split('/')
+        .map(encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut args = vec![repo.to_string_lossy().into_owned()];
+    let (position, selection) = match fragment {
+        Some(Fragment::Lines { start, end }) => {
+            args.push("--goto".to_owned());
+            (format!(":{start}:1"), format!("#rpin-L{start}-L{end}"))
+        }
+        None => (String::new(), String::new()),
+        _ => {
+            return Err(RpinError::unsupported(
+                "text/code handler only supports #L line fragments",
+            ));
+        }
+    };
+    args.push("--file-uri".to_owned());
+    args.push(format!(
+        "git:{leading_slash}{encoded_path}{position}?{}{selection}",
+        encode_uri_component(&query)
+    ));
+    Ok(LaunchPlan::Viewer {
+        handler: "vscode",
+        program: locate_vscode()?,
         args,
     })
 }
@@ -236,7 +285,17 @@ pub fn execute_launch(plan: &LaunchPlan) -> Result<(), RpinError> {
             program.display()
         )));
     }
-    Command::new(program)
+    let mut command = Command::new(program);
+    if matches!(
+        plan,
+        LaunchPlan::Viewer {
+            handler: "vscode",
+            ..
+        }
+    ) {
+        command.env_remove("ELECTRON_RUN_AS_NODE");
+    }
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -335,6 +335,29 @@ fn standalone_capture_persists_content_fingerprint_before_reporting_success() {
     );
 }
 
+fn commit_all(repo: &Path, message: &str) -> String {
+    run_git(repo, &["add", "."]);
+    run_git(repo, &["commit", "-m", message]);
+    run_git(repo, &["rev-parse", "HEAD"])
+}
+
+fn assert_pinned_line_plan(
+    env: &TestEnv,
+    reference: &str,
+    commit: &str,
+    resolved: &Value,
+) -> Value {
+    let plan = env.run_json(["open", "--dry-run", reference]);
+    assert_eq!(plan["action"], "viewer");
+    assert_eq!(plan["handler"], "vscode");
+    assert_eq!(resolved["verification"]["state"], "git_blob");
+    assert_eq!(plan["args"][0], resolved["verification"]["repository_path"]);
+    assert_eq!(plan["args"][2], "--file-uri");
+    let uri = plan["args"][3].as_str().unwrap();
+    assert!(uri.starts_with("git:/") && uri.contains(commit) && uri.ends_with("#rpin-L2-L5"));
+    plan
+}
+
 #[test]
 fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds() {
     let env = TestEnv::new();
@@ -352,9 +375,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     run_git(&repo_dir, &["init"]);
     run_git(&repo_dir, &["config", "user.email", "test@example.com"]);
     run_git(&repo_dir, &["config", "user.name", "Test User"]);
-    run_git(&repo_dir, &["add", "."]);
-    run_git(&repo_dir, &["commit", "-m", "Initial PLC program"]);
-    let commit1_full = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+    let commit1_full = commit_all(&repo_dir, "Initial PLC program");
     let commit1_short = &commit1_full[..7];
 
     // Also create a tag named `deadbeef` (8 hex chars) to verify tag/branch names are never accepted as revisions.
@@ -390,18 +411,7 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
         serde_json::json!({ "type": "lines", "start": 2, "end": 5 })
     );
 
-    // Plan VS Code launch (`rpin open --dry-run`).
-    let plan = env.run_json(["open", "--dry-run", &short_ref]);
-    assert_eq!(plan["action"], "viewer");
-    assert_eq!(plan["handler"], "vscode");
-    let expected_goto = format!(
-        "{}:2:1",
-        resolved["location"]["resolved_path"].as_str().unwrap()
-    );
-    assert_eq!(
-        plan["args"],
-        serde_json::json!(["--reuse-window", "--goto", expected_goto])
-    );
+    let plan = assert_pinned_line_plan(&env, &short_ref, &commit1_full, &resolved);
 
     // Tag named `deadbeef` must NOT resolve as a commit hash unless the commit OID actually starts with `deadbeef`.
     if !commit1_full.starts_with("deadbeef") {
@@ -429,16 +439,33 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
         "unsupported_fragment",
     );
 
-    // Modify `main.st` in the working tree: the pinned `@commit1` reference must now fail with `missing_file` (22)
-    // instead of opening drifted lines in VS Code!
+    // Old line bounds and bytes belong to the commit, even after all those working lines disappear.
+    fs::write(&st_file, "one line\n").unwrap();
+    assert_eq!(env.run_json(["open", "--dry-run", &short_ref]), plan);
+    env.run_err(
+        [
+            "capture",
+            st_file.to_str().unwrap(),
+            "--pin-git",
+            "--lines",
+            "1",
+        ],
+        22,
+        "missing_file",
+    );
     let v2_content = "// Added header line 1\n// Added header line 2\nPROGRAM Main\nVAR\n  spindle_ok : BOOL;\nEND_VAR\nspindle_ok := FALSE;\nEND_PROGRAM\n";
     fs::write(&st_file, v2_content).unwrap();
-    env.run_err(["open", "--dry-run", &short_ref], 22, "missing_file");
+    env.run_err(
+        [
+            "resolve",
+            &format!("rpin:machine-17-ladder@{commit1_short}#L8"),
+        ],
+        22,
+        "missing_file",
+    );
 
     // Commit v2 and verify a reference pinned to `commit2` resolves and opens cleanly!
-    run_git(&repo_dir, &["add", "."]);
-    run_git(&repo_dir, &["commit", "-m", "Update spindle logic"]);
-    let commit2_full = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+    let commit2_full = commit_all(&repo_dir, "Update spindle logic");
     let captured_v2 = env.run_text([
         "capture",
         st_file.to_str().unwrap(),
@@ -453,6 +480,43 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
     let resolved_v2 = env.run_json(["resolve", &captured_v2]);
     assert_eq!(resolved_v2["verification"]["revision"], commit2_full);
     env.run_err(["resolve", "rpin:machine-17-ladder"], 22, "missing_file");
+}
+
+#[test]
+fn pinned_folder_member_reads_committed_lines_and_honors_quarantine() {
+    let env = TestEnv::new();
+    let repo = env.root().join("repo");
+    let folder = repo.join("manuals");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("steps.md");
+    fs::write(&file, b"one\ntwo\n").unwrap();
+    run_git(&repo, &["init"]);
+    run_git(&repo, &["config", "user.email", "test@example.com"]);
+    run_git(&repo, &["config", "user.name", "Test User"]);
+    let commit = commit_all(&repo, "Record steps");
+    env.run_text(["root", "add", "test", repo.to_str().unwrap()]);
+    env.run_text([
+        "add",
+        folder.to_str().unwrap(),
+        "--alias",
+        "manuals",
+        "--quarantine",
+    ]);
+    fs::write(&file, b"updated").unwrap();
+    let reference = format!("rpin:manuals@{commit}/steps.md#L2");
+    let resolved = env.run_json(["resolve", &reference]);
+    assert_eq!(resolved["verification"]["state"], "git_blob");
+    assert_eq!(resolved["policy"]["quarantine"], true);
+    let manager = env.sumatra_exe.to_str().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["open", "--dry-run", &reference])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_FILE_MANAGER", manager)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let plan: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(plan["action"], "reveal_in_file_manager");
 }
 
 #[test]

@@ -15,7 +15,7 @@ The pre-release SQLite registry contains only development and test data. Update 
 Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `->` sync step, `=>` return/emission, `::` state read/write, `|` branch/fallback, `&` parallel.
 
 ```text
-@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(Windows shell item selection) | Viewer(SumatraPDF -page <N> | Code --reuse-window --goto <path>:<line>:1 | mpv --start=<S> [--end=<E> | --pause] | image_viewer --xywh=<x,y,w,h>) -> execute_launch | --dry-run => plan only
+@FLOW [Open]: rpin open <uri> | rpin-open <uri> -> lib::open_with_db -> reference::parse -> Registry::resolve :: roots,assets,aliases -> lazy sha256 | git @<revision> verify -> opener::plan_launch -> quarantined? RevealInFileManager(Windows shell item selection) | Viewer(SumatraPDF -page <N> | Code --goto working path / --file-uri committed Git text | mpv --start=<S> [--end=<E> | --pause] | image_viewer --xywh=<x,y,w,h>) -> execute_launch | --dry-run => plan only
 
 @FLOW [Resolve]: rpin resolve [--json] [--batch] <uri>... -> single? Registry::resolve => Resolution | batch/multi? Registry::resolve_batch => BatchResolveReport (exit 0 when ok, else first error code)
 
@@ -60,7 +60,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) | None |
 | `src/main.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) | Delegates to `registry` / `audit` / `manifest` / `protocol` |
 | `src/bin/rpin-open.rs` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |
-| `editors/vscode-rpin/` | VS Code extension for `Copy Reference to Selection` and `Copy Git-Pinned Reference to Selection` | Invokes `rpin capture --lines ... --json` |
+| `editors/vscode-rpin/` | VS Code selection capture and range selection in pinned Git tabs | Invokes `rpin capture --lines ... --json` and reads the range from the opened Git URI |
 | `editors/sumatrapdf/` | `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) | Invokes `rpin-open capture "%1" --page %p [--markdown] --copy` |
 | `tests/parse_cli.rs` | CLI `parse` output and exit code tests | None |
 | `tests/registry_and_open_cli.rs` | Core registration, moved root, `relink`, quarantine, UTF-8 folder members, and protocol install tests | Temporary directories and isolated registry keys |

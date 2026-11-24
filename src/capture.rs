@@ -22,6 +22,7 @@ pub enum CaptureRevision {
 
 #[derive(Debug, Clone, Default)]
 pub struct CaptureOptions {
+    pub confirm_changes: bool,
     pub add: AddOptions,
     pub revision: Option<CaptureRevision>,
     pub fragment: Option<Fragment>,

@@ -25,7 +25,8 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
     "resolved_path": "F:\\plc\\machine-17\\ladder\\main.st"
   },
   "verification": {
-    "state": "verified",
+    "state": "git_blob",
+    "repository_path": "F:\\plc\\machine-17",
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "size_bytes": 1048,
     "revision": "3f2a1c70123456789abcdef0123456789abcdef0"
@@ -60,12 +61,13 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `resolved_path`: canonical machine-local path on disk without Windows `\\?\` extended-length prefixes.
 - `verification`:
   - `state`:
-    - `"verified"` when a standalone file asset is verified against its recorded SHA-256 fingerprint or when a file (including a folder member) is verified against a pinned `@<revision>` Git commit blob.
+    - `"verified"` when the working file matches the recorded fingerprint or the pinned bytes required by a disk-based viewer.
+    - `"git_blob"` for pinned text. SHA-256, size, and line bounds describe the committed blob. `repository_path` identifies the local Git repository and `location.resolved_path` identifies the registered working path used for policy.
     - `"folder_member"` when an unpinned folder reference addresses a file. Its digest and size describe the current bytes. A separate registration for the file contributes policy to this reference.
     - `"directory"` when the resolved target is a directory.
   - `sha256`: 64-character lowercase hex SHA-256 digest (`null` when `entry_kind` is `"directory"`).
   - `size_bytes`: file size in bytes (`null` when `entry_kind` is `"directory"`).
-  - `revision` *(omitted when `null`)*: expanded full Git commit hash verified against the enclosing Git repository and working-tree file.
+  - `revision` *(omitted when `null`)*: expanded commit object ID verified against the enclosing Git repository.
 - `policy`:
   - `sensitivity`: `"public"`, `"internal"`, or `"confidential"`.
   - `license`: `"unrestricted"` or `"restricted"`.
@@ -77,7 +79,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - `{"type": "time", "start_ms": 125000, "end_ms": 175000}`
   - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}` (accepted only when `rpin` can prove oriented pixel dimensions; malformed, unreadable, WebP, TIFF, and other unprobed formats are rejected)
 
-Content verification is point-in-time: the resolver proves that the resolved path matched the recorded or pinned content immediately before launch planning. It does not keep the file handle stable or guarantee that another process cannot replace the path between planning and the external viewer reading it.
+Disk verification is point-in-time. Another process can replace a working file between planning and the viewer reading it. For pinned text, VS Code reads the specified commit through its read-only Git filesystem.
 
 ## `rpin resolve [--json] [--batch] <ref1> <ref2> [...]` batch response (`schema_version: 1`)
 
@@ -222,6 +224,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 - Every capture through `Application::capture` commits registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
 - A clipboard failure after commit leaves stdout empty and exits with `handler_unavailable` (30). The error identifies the saved reference and prints a history-copy command with the absolute registry path, quoted for PowerShell on Windows or a POSIX shell on Unix. The command can be run from another directory.
 - External adapters that perform clipboard delivery themselves (such as the VS Code extension) pass `--copied-form uri|markdown` without `--copy` so `capture_history` records `copy_requested: true` and the intended `copied_form` for `rpin history copy <event-id>` replay.
+- With `--confirm-changes`, Windows capture offers the windowless handler's confirmation for an unpinned fingerprint mismatch. An accepted retry returns the usual capture result. Cancel exits successfully, writes JSON `null` with `--json`, and leaves history and clipboard untouched. With dialogs disabled or on another platform, a mismatch returns the usual typed error.
 - The CLI and `Application::capture` reject simultaneous local and adapter clipboard requests before registration or history changes.
 - On Windows, interactive `rpin-open capture` offers a folder picker for an existing file outside all registered roots. It starts in the file’s parent. The chosen directory must contain the file after canonicalization. A single tab-navigable form collects the logical root name and optional tags. Canceling the picker or form leaves roots, assets, history, and clipboard untouched. Confirming registers the root before retrying the original capture once. The confirmed root remains registered if that capture later fails. Terminal capture stays noninteractive. Adapters build the same typed `TrackRootRequest` used by the form, so the workflow can move to TUI or desktop UI without duplicating validation.
 

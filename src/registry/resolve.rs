@@ -18,7 +18,7 @@ use super::{
     VerificationState,
 };
 use crate::fs_identity::{FileIdentity, identity};
-use crate::git::verify_git_revision;
+use crate::git::resolve_git_file;
 use crate::reference::{Reference, validate_member};
 
 struct ResolvedTarget<'a> {
@@ -183,18 +183,28 @@ impl Registry {
             ));
         }
 
-        let (computed_sha, computed_size, resolved_revision) = self.verify_file_content(
-            &record,
-            canonical_root,
-            &canonical_file,
-            reference.revision.as_deref(),
-        )?;
-
-        validate_file_fragment(&canonical_file, reference.fragment.as_ref())?;
+        let verification = if let Some(rev) = &reference.revision {
+            resolve_git_file(
+                canonical_root,
+                &canonical_file,
+                rev,
+                reference.fragment.as_ref(),
+            )?
+        } else {
+            let (sha, size) = self.verify_file_content(&record, &canonical_file)?;
+            validate_file_fragment(&canonical_file, reference.fragment.as_ref())?;
+            VerificationResolution {
+                state: VerificationState::Verified,
+                sha256: Some(sha),
+                size_bytes: Some(size),
+                revision: None,
+                repository_path: None,
+            }
+        };
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
-            revision: resolved_revision.clone(),
+            revision: verification.revision.clone(),
             members: Vec::new(),
             fragment: reference.fragment.clone(),
         };
@@ -216,12 +226,7 @@ impl Registry {
                 relative_path: record.relative_path,
                 resolved_path,
             },
-            verification: VerificationResolution {
-                state: VerificationState::Verified,
-                sha256: Some(computed_sha),
-                size_bytes: Some(computed_size),
-                revision: resolved_revision,
-            },
+            verification,
             policy: record.policy,
             title: record.title,
             notes: record.notes,
@@ -234,16 +239,8 @@ impl Registry {
     fn verify_file_content(
         &mut self,
         record: &AssetRecord,
-        canonical_root: &Path,
         canonical_file: &Path,
-        revision: Option<&str>,
-    ) -> Result<(String, u64, Option<String>), RpinError> {
-        if let Some(rev_prefix) = revision {
-            let (full_commit, blob_sha, blob_size) =
-                verify_git_revision(canonical_root, canonical_file, rev_prefix)?;
-            return Ok((blob_sha, blob_size, Some(full_commit)));
-        }
-
+    ) -> Result<(String, u64), RpinError> {
         let (sha, size) = compute_file_sha256(canonical_file)?;
         if let Some(ref expected_sha) = record.sha256 {
             if *expected_sha != sha {
@@ -274,7 +271,7 @@ impl Registry {
                 }
             }
         }
-        Ok((sha, size, None))
+        Ok((sha, size))
     }
 
     fn resolve_directory_asset(target: ResolvedTarget<'_>) -> Result<Resolution, RpinError> {
@@ -318,7 +315,7 @@ impl Registry {
 
         let target_meta = fs::metadata(&current_path)
             .map_err(|_| RpinError::missing_file("resolved member target does not exist"))?;
-        let (entry_kind, verification, resolved_revision) = verify_directory_member_target(
+        let (entry_kind, verification) = verify_directory_member_target(
             reference,
             canonical_root,
             &current_path,
@@ -327,7 +324,7 @@ impl Registry {
 
         let canonical_ref = Reference {
             asset: reference.asset.clone(),
-            revision: resolved_revision,
+            revision: verification.revision.clone(),
             members: resolved_members,
             fragment: reference.fragment.clone(),
         };
@@ -494,30 +491,30 @@ fn verify_directory_member_target(
     canonical_root: &Path,
     current_path: &Path,
     is_file: bool,
-) -> Result<(EntryKind, VerificationResolution, Option<String>), RpinError> {
+) -> Result<(EntryKind, VerificationResolution), RpinError> {
     if is_file {
-        let (state, (sha256, size_bytes), rev) = if let Some(ref rev_prefix) = reference.revision {
-            let (full_commit, blob_sha, blob_size) =
-                verify_git_revision(canonical_root, current_path, rev_prefix)?;
-            (
-                VerificationState::Verified,
-                (blob_sha, blob_size),
-                Some(full_commit),
-            )
-        } else {
-            let sha_size = compute_file_sha256(current_path)?;
-            (VerificationState::FolderMember, sha_size, None)
-        };
+        if let Some(rev) = &reference.revision {
+            return Ok((
+                EntryKind::File,
+                resolve_git_file(
+                    canonical_root,
+                    current_path,
+                    rev,
+                    reference.fragment.as_ref(),
+                )?,
+            ));
+        }
+        let (sha256, size_bytes) = compute_file_sha256(current_path)?;
         validate_file_fragment(current_path, reference.fragment.as_ref())?;
         Ok((
             EntryKind::File,
             VerificationResolution {
-                state,
+                state: VerificationState::FolderMember,
                 sha256: Some(sha256),
                 size_bytes: Some(size_bytes),
-                revision: rev.clone(),
+                revision: None,
+                repository_path: None,
             },
-            rev,
         ))
     } else {
         if reference.revision.is_some() {
@@ -534,11 +531,11 @@ fn verify_directory_member_target(
             EntryKind::Directory,
             VerificationResolution {
                 state: VerificationState::Directory,
+                repository_path: None,
                 sha256: None,
                 size_bytes: None,
                 revision: None,
             },
-            None,
         ))
     }
 }

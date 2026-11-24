@@ -44,8 +44,8 @@
   - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::{inspect_repair_asset, apply_verified_repairs}` retain a `ScannedRoot` handle from the uniqueness scan and verify its identity inside the write transaction.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/git.rs`, `src/registry.rs`
-  - **Invariant (`!INVARIANT`):** A `@<revision>` prefix resolves strictly against Git commit object IDs inside the asset's storage root (never branch or tag names), rejects ambiguous commit prefixes with `invalid_reference` (10), and fails with `missing_file` (22) when the working-tree file does not match the committed blob.
-  - **Enforcement Location:** `git::verify_git_revision()` and `git::locate_enclosing_git_repo()`.
+  - **Invariant (`!INVARIANT`):** A `@<revision>` prefix identifies a unique Git commit object inside the storage root. Pinned text opens the commit blob in VS Code and checks line bounds against its bytes. Pinned capture and handlers that open disk files require a matching working copy. Current filesystem policy still governs launch.
+  - **Enforcement Location:** `git::resolve_git_file()`, `git::verify_git_revision()`, and `opener::plan_launch()`.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/lib.rs`
   - **Invariant (`!INVARIANT`):** A quarantined asset never reaches an opening handler (`SumatraPDF` or `VS Code`); it is only revealed in the file manager.
@@ -73,6 +73,7 @@
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |
+| Opening large files takes seconds through a debug protocol handler. | Every standalone open verifies the contents, and unoptimized SHA-256 can dominate the read. | Optimize the `sha2` crate in the dev profile and retain full-file verification. |
 | Saving annotations triggers a changed-file dialog or a CLI `missing_file` error. | The PDF's bytes differ from the standalone asset's recorded SHA-256. | Inspect the displayed path. **Accept and retry** authorizes that version for existing unpinned links. Another edit requires a new confirmation. The CLI offers `rpin revalidate --dry-run <asset>` for preview and `rpin revalidate <asset>` for acceptance. |
 
 ## Load-Bearing Rationale (Rejected Simplifications)

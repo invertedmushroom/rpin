@@ -148,35 +148,38 @@ pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Resul
             "PDF assets only support #page=N fragments",
         ));
     }
-    let mut file = File::open(path).map_err(|_| {
+    let file = File::open(path).map_err(|_| {
         RpinError::missing_file(format!("unable to open file '{}'", path.display()))
     })?;
+    validate_line_reader(file, start, end)
+}
+
+pub(crate) fn validate_line_reader(
+    mut file: impl Read,
+    start: u32,
+    end: u32,
+) -> Result<(), RpinError> {
     let mut buffer = [0u8; 8192];
-    let mut total_bytes: u64 = 0;
     let mut newlines: u64 = 0;
     let mut last_byte: u8 = b'\n';
     loop {
-        let count = file.read(&mut buffer).map_err(|e| {
-            RpinError::missing_file(format!("error reading '{}': {e}", path.display()))
-        })?;
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| RpinError::missing_file(format!("error reading lines: {e}")))?;
         if count == 0 {
             break;
         }
-        total_bytes += u64::try_from(count).unwrap_or(0);
         for &b in &buffer[..count] {
             if b == b'\n' {
                 newlines += 1;
             }
         }
+        if newlines >= u64::from(end) {
+            return Ok(());
+        }
         last_byte = buffer[count - 1];
     }
-    let line_count = if total_bytes == 0 {
-        0
-    } else if last_byte == b'\n' {
-        newlines
-    } else {
-        newlines + 1
-    };
+    let line_count = newlines + u64::from(last_byte != b'\n');
     if u64::from(end) > line_count {
         return Err(RpinError::missing_file(format!(
             "line range L{start}-L{end} exceeds file length ({line_count} lines)"

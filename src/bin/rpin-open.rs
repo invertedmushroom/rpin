@@ -8,14 +8,18 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "shared/dialog.rs"]
+mod dialog;
+use dialog::{read_dialog, windows_powershell};
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 
 use rpin::application::{Application, CaptureSource, TrackRootRequest};
 use rpin::reference::ErrorKind;
-use rpin::registry::{ContentChange, Registry, RpinError, canonicalize_clean, parse_tag_list};
+use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list};
 use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
 
 fn main() -> ExitCode {
@@ -35,42 +39,8 @@ fn main() -> ExitCode {
 
 fn run_windowless(raw_args: &[String]) -> Result<(), RpinError> {
     let (db_path, args) = extract_db_flag(raw_args)?;
-    if !cfg!(windows) || std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
-        return dispatch(&db_path, args);
-    }
-    run_with_confirmation(&db_path, args, confirm_change)
-}
-
-fn run_with_confirmation(
-    db_path: &Path,
-    args: &[String],
-    mut confirm: impl FnMut(&ContentChange) -> Result<bool, RpinError>,
-) -> Result<(), RpinError> {
-    loop {
-        let Err(error) = dispatch(db_path, args) else {
-            return Ok(());
-        };
-        let Some(change) = &error.content_change else {
-            return Err(error);
-        };
-        if !confirm(change)? {
-            return Ok(());
-        }
-        Registry::open(db_path)?.accept_content_change(change)?;
-    }
-}
-
-fn confirm_change(change: &ContentChange) -> Result<bool, RpinError> {
-    let mut cmd = windows_powershell();
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Sta",
-        "-Command",
-        include_str!("confirm-change.ps1"),
-    ])
-    .env("RPIN_CHANGED_FILE", change.path());
-    Ok(read_dialog(&mut cmd)?.is_some())
+    dialog::with_confirmation(&db_path, || dispatch(&db_path, args))?;
+    Ok(())
 }
 
 fn dispatch(db_path: &Path, args: &[String]) -> Result<(), RpinError> {
@@ -192,31 +162,6 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
     Ok(Some((name, tags)))
 }
 
-fn read_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {
-    let output = hide_console_window(cmd.stdin(Stdio::null()))
-        .output()
-        .map_err(|e| RpinError::handler_unavailable(format!("failed to open dialog: {e}")))?;
-    if !output.status.success() {
-        return Err(RpinError::handler_unavailable("Rootpin dialog failed"));
-    }
-    let response = String::from_utf8_lossy(&output.stdout);
-    let response = response.trim_end_matches(['\r', '\n']);
-    if response == "CANCEL" {
-        Ok(None)
-    } else if let Some(value) = response.strip_prefix("OK:") {
-        Ok(Some(value.to_owned()))
-    } else {
-        Err(RpinError::handler_unavailable(
-            "Rootpin dialog returned an invalid response",
-        ))
-    }
-}
-
-fn windows_powershell() -> Command {
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Command::new(Path::new(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-}
-
 fn report_gui_error(raw_args: &[String], error: &RpinError) {
     if let Ok(db_path) = Registry::default_db_path()
         && let Some(dir) = db_path.parent()
@@ -258,7 +203,7 @@ fn report_gui_error(raw_args: &[String], error: &RpinError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpin::registry::HistoryFilter;
+    use rpin::registry::{ContentChange, HistoryFilter};
 
     #[test]
     fn page_capture_can_be_cancelled_then_retried_once_after_acceptance() {
@@ -277,29 +222,33 @@ mod tests {
         ]
         .map(str::to_owned);
         let unexpected_prompt = |_: &ContentChange| panic!("unexpected confirmation");
-        run_with_confirmation(&db, &args, unexpected_prompt).unwrap();
+        dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt).unwrap();
         fs::write(&file, b"annotations").unwrap();
 
-        run_with_confirmation(&db, &args, |_| Ok(false)).unwrap();
+        dialog::retry(&db, || dispatch(&db, &args), |_| Ok(false)).unwrap();
         let history = || app.history(&HistoryFilter::default()).unwrap();
         assert_eq!(history().len(), 1);
         let mut approvals = 0;
-        run_with_confirmation(&db, &args, |change| {
-            assert_eq!(change.path(), canonicalize_clean(&file).unwrap());
-            approvals += 1;
-            if approvals == 1 {
-                fs::write(&file, b"another edit").unwrap();
-            }
-            Ok(true)
-        })
+        dialog::retry(
+            &db,
+            || dispatch(&db, &args),
+            |change| {
+                assert_eq!(change.path(), canonicalize_clean(&file).unwrap());
+                approvals += 1;
+                if approvals == 1 {
+                    fs::write(&file, b"another edit").unwrap();
+                }
+                Ok(true)
+            },
+        )
         .unwrap();
         assert_eq!(approvals, 2);
         assert_eq!(history().len(), 2);
         assert!(history()[0].markdown_link.ends_with("#page=2)"));
-        run_with_confirmation(&db, &args, unexpected_prompt).unwrap();
+        dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt).unwrap();
         fs::remove_file(file).unwrap();
         assert_eq!(
-            run_with_confirmation(&db, &args, unexpected_prompt)
+            dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt)
                 .unwrap_err()
                 .kind,
             ErrorKind::MissingFile

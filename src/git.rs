@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::reference::Fragment;
 use crate::registry::{
-    RpinError, canonicalize_clean, compute_bytes_sha256, compute_file_sha256,
-    relative_components_within,
+    RpinError, VerificationResolution, VerificationState, canonicalize_clean, compute_bytes_sha256,
+    compute_file_sha256, relative_components_within, validate_file_fragment, validate_line_reader,
 };
 
 fn run_git_command(dir: &Path, args: &[&str]) -> Result<std::process::Output, RpinError> {
@@ -64,11 +65,17 @@ pub(crate) fn resolve_git_head(
         .to_ascii_lowercase())
 }
 
-pub(crate) fn verify_git_revision(
+struct GitBlob {
+    repository: PathBuf,
+    commit: String,
+    bytes: Vec<u8>,
+}
+
+fn read_git_blob(
     canonical_root: &Path,
     target_file: &Path,
     rev_prefix: &str,
-) -> Result<(String, String, u64), RpinError> {
+) -> Result<GitBlob, RpinError> {
     let normalized_prefix = rev_prefix.to_ascii_lowercase();
     if !(7..=64).contains(&normalized_prefix.len())
         || !normalized_prefix.bytes().all(|b| b.is_ascii_hexdigit())
@@ -138,15 +145,74 @@ pub(crate) fn verify_git_revision(
         )));
     }
 
-    let blob_sha = compute_bytes_sha256(&blob_out.stdout);
-    let blob_size = u64::try_from(blob_out.stdout.len()).unwrap_or(0);
+    Ok(GitBlob {
+        repository: canonical_repo,
+        commit: full_commit,
+        bytes: blob_out.stdout,
+    })
+}
 
+fn verify_working_copy(
+    target_file: &Path,
+    blob: &GitBlob,
+    blob_sha: &str,
+) -> Result<(), RpinError> {
     let (disk_sha, disk_size) = compute_file_sha256(target_file)?;
-    if disk_sha != blob_sha || disk_size != blob_size {
+    if disk_sha != blob_sha || disk_size != blob.bytes.len() as u64 {
         return Err(RpinError::missing_file(format!(
-            "working tree file '{repo_rel_path}' does not match pinned git commit {full_commit}"
+            "working tree file '{}' does not match pinned git commit {}",
+            target_file.display(),
+            blob.commit
         )));
     }
+    Ok(())
+}
 
-    Ok((full_commit, blob_sha, blob_size))
+pub(crate) fn verify_git_revision(
+    root: &Path,
+    file: &Path,
+    revision: &str,
+) -> Result<(String, String, u64), RpinError> {
+    let blob = read_git_blob(root, file, revision)?;
+    let sha = compute_bytes_sha256(&blob.bytes);
+    verify_working_copy(file, &blob, &sha)?;
+    Ok((blob.commit, sha, blob.bytes.len() as u64))
+}
+
+pub(crate) fn resolve_git_file(
+    root: &Path,
+    file: &Path,
+    revision: &str,
+    fragment: Option<&Fragment>,
+) -> Result<VerificationResolution, RpinError> {
+    let blob = read_git_blob(root, file, revision)?;
+    let sha = compute_bytes_sha256(&blob.bytes);
+    let historical = crate::opener::is_text_or_code_path(&file.to_string_lossy());
+    if historical {
+        match fragment {
+            Some(Fragment::Lines { start, end }) => {
+                validate_line_reader(blob.bytes.as_slice(), *start, *end)?;
+            }
+            None => (),
+            _ => {
+                return Err(RpinError::unsupported(
+                    "text/code handler only supports #L line fragments",
+                ));
+            }
+        }
+    } else {
+        verify_working_copy(file, &blob, &sha)?;
+        validate_file_fragment(file, fragment)?;
+    }
+    Ok(VerificationResolution {
+        state: if historical {
+            VerificationState::GitBlob
+        } else {
+            VerificationState::Verified
+        },
+        sha256: Some(sha),
+        size_bytes: Some(blob.bytes.len() as u64),
+        revision: Some(blob.commit),
+        repository_path: historical.then_some(blob.repository),
+    })
 }

@@ -506,7 +506,7 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
     Err(ParseError::unsupported())
 }
 
-fn encode_member(name: &str) -> String {
+pub(crate) fn encode_uri_component(name: &str) -> String {
     let mut output = String::new();
     for byte in name.bytes() {
         if is_raw_member_byte(byte) {
@@ -538,7 +538,7 @@ impl fmt::Display for Reference {
             write!(f, "@{revision}")?;
         }
         for member in &self.members {
-            write!(f, "/{}", encode_member(member))?;
+            write!(f, "/{}", encode_uri_component(member))?;
         }
         match &self.fragment {
             Some(Fragment::PdfPage { page }) => write!(f, "#page={page}")?,

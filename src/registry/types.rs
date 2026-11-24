@@ -360,6 +360,7 @@ pub struct AssetRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationState {
+    GitBlob,
     Verified,
     FolderMember,
     Directory,
@@ -375,6 +376,8 @@ pub struct LocationResolution {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerificationResolution {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_path: Option<PathBuf>,
     pub state: VerificationState,
     pub sha256: Option<String>,
     pub size_bytes: Option<u64>,

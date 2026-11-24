@@ -150,6 +150,7 @@ Options:
   --license <kind>       unrestricted | restricted
   --quarantine           Mark a newly registered asset as quarantined
   --folder-member        Address via an enclosing folder asset instead of standalone
+  --confirm-changes      Offer Windows confirmation for changed files (JSON null on cancel)
   --page <N>             PDF 1-based page fragment (#page=N)
   --lines <L>            Line or range fragment (e.g. 42 or 220-246 -> #L220-L246)
   --time <T>             W3C media time fragment (e.g. 125,175 or 02:05,02:55)

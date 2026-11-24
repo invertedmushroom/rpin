@@ -1,6 +1,8 @@
 //! `rpin` CLI entry point.
 
 mod cli_help;
+#[path = "bin/shared/dialog.rs"]
+mod dialog;
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +16,7 @@ use rpin::registry::{
     parse_tag_list, validate_notes, validate_title,
 };
 use rpin::{
-    capture_with_db_source, extract_db_flag, open_with_db, parse_add_options, protocol, reference,
+    extract_db_flag, open_with_db, parse_add_options, parse_capture_options, protocol, reference,
 };
 
 fn main() -> ExitCode {
@@ -288,7 +290,20 @@ fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 
 fn run_capture(db_path: &Path, target_path: &Path, rest: &[String]) -> Result<(), RpinError> {
     let source = CaptureSource::from_env(CaptureSource::Cli);
-    let (outcome, out_flags) = capture_with_db_source(db_path, target_path, rest, source)?;
+    let (options, out_flags) = parse_capture_options(rest)?;
+    let app = Application::new(db_path);
+    let capture = || app.capture(target_path, &options, out_flags, source);
+    let outcome = if options.confirm_changes {
+        let Some(result) = dialog::with_confirmation(db_path, capture)? else {
+            if out_flags.json {
+                println!("null");
+            }
+            return Ok(());
+        };
+        result.0
+    } else {
+        capture()?.0
+    };
     if out_flags.json {
         print_json(&outcome)?;
     } else if out_flags.markdown {

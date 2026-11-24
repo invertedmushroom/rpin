@@ -24,7 +24,7 @@ pub use crate::metadata::{
 pub use fs_util::{canonicalize_clean, path_is_within};
 pub(crate) use fs_util::{
     compute_bytes_sha256, compute_file_sha256, current_unix_seconds, extract_mtime_ns,
-    join_relative, relative_components_within, validate_file_fragment,
+    join_relative, relative_components_within, validate_file_fragment, validate_line_reader,
 };
 pub(crate) use scan::ScannedRoot;
 pub(crate) use store::{

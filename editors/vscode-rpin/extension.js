@@ -42,6 +42,8 @@ function buildCaptureArgs(filePath, lineRange, { pinGit, copyAsMarkdown }) {
   ];
   if (pinGit) {
     args.push("--pin-git");
+  } else if (process.platform === "win32") {
+    args.push("--confirm-changes");
   }
   return args;
 }
@@ -53,7 +55,7 @@ function buildCaptureArgs(filePath, lineRange, { pinGit, copyAsMarkdown }) {
  */
 async function captureActiveSelection(pinGit) {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || editor.document.isUntitled) {
+  if (!editor || editor.document.uri.scheme !== "file" || editor.document.isUntitled) {
     vscode.window.showWarningMessage("Rootpin: Open a saved file on disk to capture a reference.");
     return;
   }
@@ -84,6 +86,7 @@ async function captureActiveSelection(pinGit) {
     let textToCopy;
     try {
       const outcome = JSON.parse(stdout);
+      if (outcome === null) return;
       textToCopy = copyAsMarkdown ? outcome.markdown_link : outcome.canonical_reference;
       if (typeof textToCopy !== "string" || !textToCopy) {
         throw new Error("Missing reference in capture response");
@@ -110,10 +113,33 @@ async function captureActiveSelection(pinGit) {
 }
 
 /**
- * @param {vscode.ExtensionContext} context
+ * @param {vscode.TextEditor | undefined} editor
+ * @param {vscode.Position} [gotoPosition] Cursor delivered by a repeated --goto.
  */
+function selectPinnedLines(editor, gotoPosition) {
+  if (editor?.document.uri.scheme !== "git") return;
+  const match = /^rpin-L(\d+)-L(\d+)$/.exec(editor.document.uri.fragment);
+  if (!match) return;
+  const first = Number(match[1]) - 1;
+  const last = Number(match[2]) - 1;
+  if (first < 0 || last < first || last >= editor.document.lineCount) return;
+  const start = editor.document.lineAt(first).range.start;
+  if (gotoPosition && !gotoPosition.isEqual(start)) return;
+  const selection = new vscode.Selection(start, editor.document.lineAt(last).range.end);
+  if (editor.selection.isEqual(selection)) return;
+  editor.selection = selection;
+  editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
 function activate(context) {
+  selectPinnedLines(vscode.window.activeTextEditor);
   context.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor(selectPinnedLines),
+    vscode.window.onDidChangeTextEditorSelection(({textEditor, selections, kind}) => {
+      if (kind === vscode.TextEditorSelectionChangeKind.Command && selections.length === 1 && selections[0].isEmpty) {
+        selectPinnedLines(textEditor, selections[0].active);
+      }
+    }),
     vscode.commands.registerCommand("rpin.copySelectionReference", () =>
       captureActiveSelection(false)
     ),

@@ -11,6 +11,7 @@
     "Other"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onCommand:rpin.copySelectionReference",
     "onCommand:rpin.copySelectionPinnedReference"
   ],

@@ -79,7 +79,7 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 | `handler_unavailable` | 30 | open | Required viewer or protocol handler binary is unavailable |
 | `policy_denied` | 31 | open / protocol | Operation denied by asset policy or foreign protocol handler ownership guard |
 
-On Windows, an unpinned standalone fingerprint mismatch in `rpin-open` offers **Accept and retry** or **Cancel**. Approval applies to the displayed path and observed version of that asset. The handler retries the original capture or open through its usual verification and policy checks. Dismissing the dialog ends the action before launch or clipboard delivery. The `rpin` CLI reports the error for explicit revalidation.
+On Windows, an unpinned standalone fingerprint mismatch in `rpin-open` or `rpin capture --confirm-changes` offers **Accept and retry** or **Cancel**. Approval applies to the displayed path and observed version of that asset. The handler retries the original capture or open through its usual verification and policy checks. Dismissing the dialog ends the action before launch or clipboard delivery. Ordinary CLI captures report the error for explicit revalidation.
 
 ## Examples
 

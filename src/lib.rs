@@ -312,6 +312,10 @@ pub fn parse_capture_options(
                 set_capture_fragment(&mut options.fragment, &format!("xywh={value}"))?;
                 index += 2;
             }
+            "--confirm-changes" => {
+                options.confirm_changes = true;
+                index += 1;
+            }
             "--markdown" => {
                 out_flags.markdown = true;
                 index += 1;
