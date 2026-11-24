@@ -1,5 +1,8 @@
 //! Git revision verification (`@<commit-oid>`) inside registered storage roots.
 
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -67,8 +70,39 @@ pub(crate) fn resolve_git_head(
 
 struct GitBlob {
     repository: PathBuf,
+    relative_path: String,
     commit: String,
     bytes: Vec<u8>,
+}
+
+impl GitBlob {
+    fn allows_checkout_eol_change(&self) -> Result<bool, RpinError> {
+        let output = run_git_command(
+            &self.repository,
+            &["check-attr", "-z", "text", "--", &self.relative_path],
+        )?;
+        if !output.status.success() {
+            return Err(RpinError::missing_file(format!(
+                "failed to read Git text attribute for '{}'",
+                self.relative_path
+            )));
+        }
+        // With -z Git emits path, attribute and value, each terminated by NUL.
+        let value = output.stdout.rsplit(|&b| b == 0).nth(1);
+        Ok(match value {
+            Some(b"set") => true,
+            Some(b"auto" | b"unspecified") => std::str::from_utf8(&self.bytes).is_ok(),
+            _ => false,
+        })
+    }
+
+    fn mismatch(&self, file: &Path) -> RpinError {
+        RpinError::missing_file(format!(
+            "working tree file '{}' does not match pinned git commit {}",
+            file.display(),
+            self.commit
+        ))
+    }
 }
 
 fn read_git_blob(
@@ -147,6 +181,7 @@ fn read_git_blob(
 
     Ok(GitBlob {
         repository: canonical_repo,
+        relative_path: repo_rel_path,
         commit: full_commit,
         bytes: blob_out.stdout,
     })
@@ -159,24 +194,71 @@ fn verify_working_copy(
 ) -> Result<(), RpinError> {
     let (disk_sha, disk_size) = compute_file_sha256(target_file)?;
     if disk_sha != blob_sha || disk_size != blob.bytes.len() as u64 {
-        return Err(RpinError::missing_file(format!(
-            "working tree file '{}' does not match pinned git commit {}",
-            target_file.display(),
-            blob.commit
-        )));
+        return Err(blob.mismatch(target_file));
     }
     Ok(())
 }
 
+fn line_content(line: &[u8]) -> (&[u8], bool) {
+    match line.strip_suffix(b"\n") {
+        Some(body) => (body.strip_suffix(b"\r").unwrap_or(body), true),
+        None => (line, false),
+    }
+}
+
+fn verify_text_checkout(file: &Path, blob: &GitBlob) -> Result<(String, u64), RpinError> {
+    let read_error =
+        |e| RpinError::missing_file(format!("error reading '{}': {e}", file.display()));
+    let mut reader = BufReader::new(File::open(file).map_err(read_error)?);
+    let mut line = Vec::new();
+    let mut sha = Sha256::new();
+    let mut size = 0;
+    let mut changed_endings = false;
+    for committed in blob.bytes.split_inclusive(|&byte| byte == b'\n') {
+        line.clear();
+        // A corresponding checkout line can grow by at most one CR.
+        reader
+            .by_ref()
+            .take(committed.len() as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(read_error)?;
+        if line != committed {
+            if line_content(&line) != line_content(committed) {
+                return Err(blob.mismatch(file));
+            }
+            changed_endings = true;
+        }
+        sha.update(&line);
+        size += line.len() as u64;
+    }
+    if !reader.fill_buf().map_err(read_error)?.is_empty() {
+        return Err(blob.mismatch(file));
+    }
+    if changed_endings && !blob.allows_checkout_eol_change()? {
+        return Err(blob.mismatch(file));
+    }
+    Ok((format!("{:x}", sha.finalize()), size))
+}
+
+/// Verify the pin and return its commit ID plus the raw working-file SHA-256 and size.
 pub(crate) fn verify_git_revision(
     root: &Path,
     file: &Path,
     revision: &str,
 ) -> Result<(String, String, u64), RpinError> {
     let blob = read_git_blob(root, file, revision)?;
-    let sha = compute_bytes_sha256(&blob.bytes);
-    verify_working_copy(file, &blob, &sha)?;
-    Ok((blob.commit, sha, blob.bytes.len() as u64))
+    let (working_sha, working_size) =
+        if crate::opener::is_text_or_code_path(&file.to_string_lossy())
+            && blob.bytes.contains(&b'\n')
+            && !blob.bytes.contains(&0)
+        {
+            verify_text_checkout(file, &blob)?
+        } else {
+            let sha = compute_bytes_sha256(&blob.bytes);
+            verify_working_copy(file, &blob, &sha)?;
+            (sha, blob.bytes.len() as u64)
+        };
+    Ok((blob.commit, working_sha, working_size))
 }
 
 pub(crate) fn resolve_git_file(

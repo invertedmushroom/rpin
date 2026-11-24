@@ -44,7 +44,7 @@
   - **Enforcement Location:** `registry::Registry::relink_scan()` and `audit::Registry::{inspect_repair_asset, apply_verified_repairs}` retain a `ScannedRoot` handle from the uniqueness scan and verify its identity inside the write transaction.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity`; `tests/audit_and_repair_cli.rs::repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits`.
 - **Scope (`@MODULE`):** `src/git.rs`, `src/registry.rs`
-  - **Invariant (`!INVARIANT`):** A `@<revision>` prefix identifies a unique Git commit object inside the storage root. Pinned text opens the commit blob in VS Code and checks line bounds against its bytes. Pinned capture and handlers that open disk files require a matching working copy. Current filesystem policy still governs launch.
+  - **Invariant (`!INVARIANT`):** A `@<revision>` prefix identifies a unique Git commit object inside the storage root. Pinned text opens the commit blob in VS Code and checks line bounds against its bytes. Pinned text capture permits LF/CRLF differences at matching line boundaries. Its standalone fingerprint uses the raw working-file bytes. Binary captures and handlers that open disk files require byte identity. Current filesystem policy still governs launch.
   - **Enforcement Location:** `Registry::verify_file_reference()` and `Registry::inspect_capture_target()` check effective quarantine before Git. Pinned resolution checks policy again before returning, and pinned capture rechecks in its registration transaction.
   - **Canonical Source:** `tests/capture_and_git_cli.rs::quarantined_pins_are_denied_before_git_starts` and `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/lib.rs`
@@ -72,6 +72,7 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| A clean CRLF checkout and its pinned text link have different hashes and sizes. | Git stored LF in the commit. | Verify the line endings during pinned capture and keep the checkout fingerprint for unpinned links. |
 | A Git pin on a quarantined file returns `policy_denied` (31). | Git verification would read the repository before the file could be revealed. | Use an unpinned link to reveal its location. |
 | A file's `of` policy is stricter than its `list` entry. | The path inherits restrictions from an enclosing directory or another registration of the same physical file. | Use `of` or `resolve` to inspect the effective policy. |
 | Explorer's Track Current Folder fails at a drive root. | A trailing backslash escapes the closing quote in the registered command line. | End quoted directory placeholders with a `\.` component. Menu reinstall accepts the exact earlier argument template for the same owned verb. |

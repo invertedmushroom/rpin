@@ -5,6 +5,8 @@ Thin VS Code wrapper around the `rpin` CLI for capturing durable line-range refe
 - **Rootpin: Copy Reference to Selection** (`rpin.copySelectionReference`) — invokes `rpin capture <file> --lines <start>-<end> --json` and copies the Markdown link or canonical `rpin:` URI to the clipboard.
 - **Rootpin: Copy Git-Pinned Reference to Selection** (`rpin.copySelectionPinnedReference`) — invokes `rpin capture <file> --lines <start>-<end> --pin-git --json`, verifying that the working-tree file matches `HEAD` before emitting an immutable `@<commit>` reference.
 
+A saved Windows text file can use CRLF when the commit uses LF. The pinned link opens the selected lines from that commit. Edits to the text, trailing spaces, or the final newline require a matching commit before you can pin the selection.
+
 ## Behavior & Guarantees
 
 - On Windows, copying a selection from a saved file whose fingerprint changed opens **Accept and retry**. Accepting copies the original selection. Cancel dismisses the request and preserves the clipboard. Git-pinned capture still verifies the selection against the commit.

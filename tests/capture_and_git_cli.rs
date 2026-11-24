@@ -346,6 +346,135 @@ fn commit_all(repo: &Path, message: &str) -> String {
 }
 
 #[test]
+fn git_pinned_text_accepts_crlf_and_keeps_the_raw_working_fingerprint() {
+    use sha2::{Digest, Sha256};
+
+    let env = TestEnv::new();
+    let repo = env.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init"]);
+    run_git(&repo, &["config", "user.email", "test@example.com"]);
+    run_git(&repo, &["config", "user.name", "Test User"]);
+    run_git(&repo, &["config", "core.autocrlf", "true"]);
+    let file = repo.join("notes.md");
+    let working = b"first\r\nsecond\r\n";
+    let committed = b"first\nsecond\n";
+    fs::write(&file, working).unwrap();
+    let commit = commit_all(&repo, "Record notes");
+    assert_eq!(run_git(&repo, &["status", "--porcelain"]), "");
+    env.run_text(["root", "add", "repo", repo.to_str().unwrap()]);
+    let pinned = env.run_text([
+        "capture",
+        file.to_str().unwrap(),
+        "--pin-git",
+        "--lines",
+        "2",
+    ]);
+    let (unpinned, revision) = pinned.split_once('@').unwrap();
+    assert_eq!(revision, format!("{commit}#L2"));
+    for (reference, bytes) in [
+        (pinned.as_str(), committed.as_slice()),
+        (unpinned, working.as_slice()),
+    ] {
+        let verification = &env.run_json(["resolve", reference])["verification"];
+        assert_eq!(
+            verification["sha256"],
+            format!("{:x}", Sha256::digest(bytes))
+        );
+        assert_eq!(verification["size_bytes"], bytes.len());
+    }
+    let plan = env.run_json(["open", "--dry-run", &pinned]);
+    fs::write(&file, b"first\r\nsecond\n").unwrap();
+    assert_eq!(
+        env.run_text([
+            "capture",
+            file.to_str().unwrap(),
+            "--rev",
+            &commit,
+            "--lines",
+            "2"
+        ]),
+        pinned
+    );
+    assert_eq!(
+        env.run_json(["of", file.to_str().unwrap()])["verification"]["status"],
+        "hash_mismatch"
+    );
+    for edited in [
+        b"First\r\nsecond\r\n".as_slice(),
+        b"first\r\nsecond",
+        b"first\r\r\nsecond\r\n",
+        b"first\r\nsecond \r\n",
+    ] {
+        fs::write(&file, edited).unwrap();
+        env.run_err(
+            ["capture", file.to_str().unwrap(), "--rev", &commit],
+            22,
+            "missing_file",
+        );
+    }
+    assert_eq!(env.run_json(["open", "--dry-run", &pinned]), plan);
+    assert_eq!(env.run_json(["history"]).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn git_pinned_capture_respects_text_and_binary_boundaries() {
+    let env = TestEnv::new();
+    let repo = env.root().join("repo");
+    let folder = repo.join("docs");
+    fs::create_dir_all(&folder).unwrap();
+    run_git(&repo, &["init"]);
+    run_git(&repo, &["config", "user.email", "test@example.com"]);
+    run_git(&repo, &["config", "user.name", "Test User"]);
+    run_git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(
+        repo.join(".gitattributes"),
+        b"raw.txt -text\nlegacy.txt text eol=crlf\n",
+    )
+    .unwrap();
+    let legacy = folder.join("legacy.txt");
+    fs::write(&legacy, b"caf\xe9\r\nnext\r\n").unwrap();
+    let strict = [
+        ("drawing.pdf", b"one\ntwo".as_slice()),
+        ("raw.txt", b"one\ntwo"),
+        ("payload.txt", b"one\0\ntwo"),
+    ];
+    for (name, bytes) in strict {
+        fs::write(folder.join(name), bytes).unwrap();
+    }
+    let commit = commit_all(&repo, "Text and binary fixtures");
+    env.run_text(["root", "add", "repo", repo.to_str().unwrap()]);
+    env.run_text(["add", folder.to_str().unwrap(), "--alias", "docs"]);
+    assert_eq!(
+        env.run_text([
+            "capture",
+            legacy.to_str().unwrap(),
+            "--folder-member",
+            "--rev",
+            &commit,
+            "--lines",
+            "2"
+        ]),
+        format!("rpin:docs@{commit}/legacy.txt#L2"),
+    );
+    for (name, bytes) in strict {
+        let file = folder.join(name);
+        let reference = env.run_text(["capture", file.to_str().unwrap(), "--pin-git"]);
+        let mut changed = bytes.to_vec();
+        changed.insert(bytes.iter().position(|b| *b == b'\n').unwrap(), b'\r');
+        fs::write(&file, changed).unwrap();
+        env.run_err(
+            ["capture", file.to_str().unwrap(), "--pin-git"],
+            22,
+            "missing_file",
+        );
+        if name == "drawing.pdf" {
+            env.run_err(["resolve", &reference], 22, "missing_file");
+        }
+    }
+}
+
+#[test]
 fn quarantined_pins_are_denied_before_git_starts() {
     let env = TestEnv::new();
     let repo = env.root().join("repo");

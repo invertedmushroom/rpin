@@ -117,18 +117,12 @@ impl CaptureOutcome {
     }
 }
 
-enum CapturedBytes {
-    WorkingFile {
-        sha256: String,
-        size_bytes: u64,
-        modified: Option<SystemTime>,
-    },
-    GitBlob {
-        commit: String,
-        sha256: String,
-        size_bytes: u64,
-        modified: Option<SystemTime>,
-    },
+/// The raw working-file fingerprint, including its checkout line endings.
+struct CapturedBytes {
+    sha256: String,
+    size_bytes: u64,
+    modified: Option<SystemTime>,
+    commit: Option<String>,
 }
 
 struct InspectedTarget {
@@ -195,8 +189,8 @@ impl Registry {
                     "captured file changed while its reference was being created",
                 ));
             }
-            Some(CapturedBytes::GitBlob {
-                commit,
+            Some(CapturedBytes {
+                commit: Some(commit),
                 sha256,
                 size_bytes,
                 modified: modified_before,
@@ -211,7 +205,8 @@ impl Registry {
                     "captured file changed while its reference was being created",
                 ));
             }
-            Some(CapturedBytes::WorkingFile {
+            Some(CapturedBytes {
+                commit: None,
                 sha256,
                 size_bytes,
                 modified: modified_before,
@@ -238,19 +233,6 @@ impl CapturedBytes {
         canonical_file: &Path,
         matched_page: Option<u32>,
     ) -> Result<(), RpinError> {
-        let (expected_sha256, expected_size_bytes, expected_modified) = match self {
-            Self::WorkingFile {
-                sha256,
-                size_bytes,
-                modified,
-            }
-            | Self::GitBlob {
-                sha256,
-                size_bytes,
-                modified,
-                ..
-            } => (sha256, *size_bytes, *modified),
-        };
         let metadata = fs::metadata(canonical_file).map_err(|e| {
             RpinError::missing_file(format!(
                 "failed to inspect captured file '{}': {e}",
@@ -259,34 +241,34 @@ impl CapturedBytes {
         })?;
         let current_modified = metadata.modified().ok();
         if !metadata.is_file()
-            || metadata.len() != expected_size_bytes
-            || expected_modified.is_none()
-            || current_modified != expected_modified
+            || metadata.len() != self.size_bytes
+            || self.modified.is_none()
+            || current_modified != self.modified
         {
             return Err(RpinError::missing_file(
                 "captured file changed while its reference was being created",
             ));
         }
         if let Some(expected) = &record.sha256 {
-            if matches!(self, Self::WorkingFile { .. }) && expected != expected_sha256 {
+            if self.commit.is_none() && expected != &self.sha256 {
                 return Err(RpinError::content_changed(
                     record,
                     canonical_file,
                     expected,
-                    expected_sha256,
+                    &self.sha256,
                     matched_page,
                 ));
             }
             return Ok(());
         }
-        record.check_registered_size(expected_size_bytes)?;
-        let size_db = i64::try_from(expected_size_bytes)
+        record.check_registered_size(self.size_bytes)?;
+        let size_db = i64::try_from(self.size_bytes)
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
         let current_mtime_ns = extract_mtime_ns(&metadata);
         tx.execute(
             "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
                  WHERE asset_id = ?4 AND sha256 IS NULL",
-            params![expected_sha256, size_db, current_mtime_ns, record.asset_id],
+            params![self.sha256, size_db, current_mtime_ns, record.asset_id],
         )
         .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
         Ok(())
@@ -348,10 +330,7 @@ impl Registry {
                 )?;
             }
         }
-        let revision = match bytes {
-            Some(CapturedBytes::GitBlob { commit, .. }) => Some(commit),
-            _ => None,
-        };
+        let revision = bytes.and_then(|bytes| bytes.commit);
 
         let asset_ident = if let Some(ref explicit_alias) = options.add.alias {
             parse_alias(explicit_alias)?
