@@ -29,8 +29,8 @@ pub(crate) use fs_util::{
 };
 pub(crate) use scan::{RelocationMatches, ScannedRoot, ensure_location_available};
 pub(crate) use store::{
-    find_enclosing_directory_asset_conn, list_aliases_split_conn, load_asset_conn, load_policy_tx,
-    map_path_to_root_conn, register_asset_tx, resolve_root_dir_conn,
+    AssetPath, PathLookup, list_aliases_split_conn, load_asset_conn, load_policy_tx,
+    locate_asset_path, register_asset_tx, resolve_root_dir_conn,
 };
 pub use types::{
     AddOptions, AssetRecord, AssetSummary, BatchResolveEntry, BatchResolveError,

@@ -7,11 +7,10 @@ use std::{fs, path::Path, time::SystemTime};
 use crate::pdf::MatchedAnnotation;
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
-    AddOptions, AssetRecord, EntryKind, Registry, RpinError, canonicalize_clean,
-    compute_file_sha256, current_unix_seconds, extract_mtime_ns,
-    find_enclosing_directory_asset_conn, list_aliases_split_conn, load_asset_conn,
-    map_path_to_root_conn, register_asset_tx, resolve_git_head, resolve_root_dir_conn,
-    validate_file_fragment, verify_git_revision,
+    AddOptions, AssetPath, AssetRecord, EntryKind, PathLookup, Registry, RpinError,
+    canonicalize_clean, compute_file_sha256, current_unix_seconds, extract_mtime_ns,
+    list_aliases_split_conn, load_asset_conn, locate_asset_path, register_asset_tx,
+    resolve_git_head, resolve_root_dir_conn, validate_file_fragment, verify_git_revision,
 };
 use crate::{CaptureOutputFlags, CopiedForm, application::CaptureSource};
 
@@ -28,6 +27,25 @@ pub struct CaptureOptions {
     pub revision: Option<CaptureRevision>,
     pub fragment: Option<Fragment>,
     pub folder_member: bool,
+}
+
+impl CaptureOptions {
+    fn path_lookup(&self) -> Result<PathLookup, RpinError> {
+        if !self.folder_member {
+            return Ok(PathLookup::Standalone);
+        }
+        if self.add.alias.is_some()
+            || self.add.has_explicit_policy()
+            || self.add.title.is_some()
+            || self.add.notes.is_some()
+            || !self.add.tags.is_empty()
+        {
+            return Err(RpinError::invalid(
+                "--folder-member cannot be combined with --alias, policy, or metadata flags",
+            ));
+        }
+        Ok(PathLookup::FolderMember)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -273,10 +291,14 @@ impl Registry {
         let canonical_target = canonicalize_clean(path).map_err(|e| {
             RpinError::missing_file(format!("failed to canonicalize capture path: {e}"))
         })?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
-        let canonical_root = self.resolve_root_dir(&root_name)?;
+        let lookup = options.path_lookup()?;
+        let initial = locate_asset_path(&self.conn, &canonical_target, lookup)?;
+        let canonical_root = self.resolve_root_dir(&initial.root)?;
         let root_id = crate::fs_identity::identity(&canonical_root).map_err(|e| {
-            RpinError::unmapped_root(format!("cannot inspect storage root '{root_name}': {e}"))
+            RpinError::unmapped_root(format!(
+                "cannot inspect storage root '{}': {e}",
+                initial.root
+            ))
         })?;
 
         let InspectedTarget {
@@ -285,20 +307,19 @@ impl Registry {
             annotation,
         } = InspectedTarget::inspect(&canonical_root, &canonical_target, options)?;
         let tx = self.registration_transaction()?;
-        if map_path_to_root_conn(&tx, &canonical_target)?
-            != (root_name.clone(), relative_path.clone())
-            || !crate::fs_identity::identity(&resolve_root_dir_conn(&tx, &root_name)?)
+        let current = canonicalize_clean(path)
+            .map_err(|e| RpinError::missing_file(format!("failed to recheck capture path: {e}")))?;
+        let location = locate_asset_path(&tx, &current, lookup)?;
+        if current != canonical_target
+            || location.root != initial.root
+            || location.relative_path != initial.relative_path
+            || !crate::fs_identity::identity(&resolve_root_dir_conn(&tx, &location.root)?)
                 .is_ok_and(|current| current == root_id)
         {
             return Err(RpinError::invalid("storage root changed during capture"));
         }
-        let (record, members, created) = resolve_or_register_capture_target(
-            &tx,
-            &canonical_target,
-            &root_name,
-            &relative_path,
-            options,
-        )?;
+        let (record, members, created) =
+            resolve_or_register_capture_target(&tx, &canonical_target, &location, options)?;
         if !options.folder_member {
             if record.entry_kind != entry_kind {
                 return Err(RpinError::missing_file(
@@ -354,8 +375,8 @@ impl Registry {
             markdown_link,
             asset_id: record.asset_id,
             entry_kind,
-            root: root_name,
-            relative_path,
+            root: location.root,
+            relative_path: location.relative_path,
             members: reference.members,
             revision: reference.revision,
             fragment: reference.fragment,
@@ -383,37 +404,23 @@ fn format_markdown_link(label: &str, uri: &str, annotation: Option<&MatchedAnnot
 fn resolve_or_register_capture_target(
     tx: &Transaction<'_>,
     path: &Path,
-    root_name: &str,
-    relative_path: &str,
+    location: &AssetPath,
     options: &CaptureOptions,
 ) -> Result<(AssetRecord, Vec<String>, bool), RpinError> {
     if options.folder_member {
-        if options.add.alias.is_some()
-            || options.add.has_explicit_policy()
-            || options.add.title.is_some()
-            || options.add.notes.is_some()
-            || !options.add.tags.is_empty()
-        {
-            return Err(RpinError::invalid(
-                "--folder-member cannot be combined with --alias, policy, or metadata flags",
-            ));
-        }
-        if let Some((dir_id, member_parts)) =
-            find_enclosing_directory_asset_conn(tx, root_name, relative_path)?
-        {
-            Ok((load_asset_conn(tx, &dir_id)?, member_parts, false))
+        if let Some(folder) = &location.registration {
+            Ok((
+                load_asset_conn(tx, &folder.asset_id)?,
+                folder.members.clone(),
+                false,
+            ))
         } else {
             Err(RpinError::invalid(
                 "--folder-member requires an enclosing registered directory asset",
             ))
         }
     } else {
-        let (record, created) = register_asset_tx(tx, path, &options.add)?;
-        if record.root_name != root_name || record.relative_path != relative_path {
-            return Err(RpinError::missing_file(
-                "capture target changed location during registration",
-            ));
-        }
+        let (record, created) = register_asset_tx(tx, path, location, &options.add)?;
         Ok((record, Vec::new(), created))
     }
 }

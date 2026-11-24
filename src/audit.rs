@@ -12,11 +12,12 @@ use serde::Serialize;
 
 use crate::reference::Reference;
 use crate::registry::{
-    AssetRecord, ContentChange, EntryKind, License, Policy, Registry, RelocationMatches, RpinError,
-    ScannedRoot, Sensitivity, canonicalize_clean, compute_file_sha256, ensure_location_available,
-    extract_mtime_ns, join_relative, list_aliases_split_conn, load_asset_conn, load_policy_tx,
-    normalize_tags, relative_components_within, resolve_root_dir_conn, sha256_reader,
-    validate_notes, validate_title,
+    AssetPath, AssetRecord, ContentChange, EntryKind, License, PathLookup, Policy, Registry,
+    RelocationMatches, RpinError, ScannedRoot, Sensitivity, canonicalize_clean,
+    compute_file_sha256, ensure_location_available, extract_mtime_ns, join_relative,
+    list_aliases_split_conn, load_asset_conn, load_policy_tx, locate_asset_path, normalize_tags,
+    relative_components_within, resolve_root_dir_conn, sha256_reader, validate_notes,
+    validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -326,7 +327,8 @@ impl Registry {
     ///
     /// Returns `MissingFile` (22) if `path` does not exist, `UnmappedRoot` (21)
     /// if `path` is outside all configured storage roots, or `UnknownAsset`
-    /// (20) if `path` is not registered.
+    /// (20) if `path` is not registered. Competing registrations return
+    /// `AmbiguousAsset` (24).
     pub fn reverse_lookup(&self, path: &Path) -> Result<ReverseLookup, RpinError> {
         let metadata = fs::metadata(path).map_err(|_| {
             RpinError::missing_file(format!("path does not exist: {}", path.display()))
@@ -343,30 +345,30 @@ impl Registry {
 
         let canonical_target = canonicalize_clean(path)
             .map_err(|e| RpinError::missing_file(format!("failed to canonicalize path: {e}")))?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
-
-        let (match_kind, record, members) =
-            if let Some(exact_id) = self.find_asset_by_location(&root_name, &relative_path)? {
-                (
-                    ReverseMatchKind::ExactAsset,
-                    self.load_asset(&exact_id)?,
-                    Vec::new(),
-                )
-            } else if let Some((dir_id, member_parts)) =
-                self.find_enclosing_directory_asset(&root_name, &relative_path)?
-            {
-                (
-                    ReverseMatchKind::FolderMember,
-                    self.load_asset(&dir_id)?,
-                    member_parts,
-                )
-            } else {
-                return Err(RpinError::unknown_asset(format!(
-                    "path '{relative_path}' in root '{root_name}' is not registered"
-                )));
-            };
-
-        let (aliases, retired_aliases) = self.list_aliases_split(&record.asset_id)?;
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| RpinError::invalid(format!("failed to start reverse lookup: {e}")))?;
+        let AssetPath {
+            root: root_name,
+            relative_path,
+            registration,
+        } = locate_asset_path(&tx, &canonical_target, PathLookup::ExactOrMember)?;
+        let found = registration.ok_or_else(|| {
+            RpinError::unknown_asset(format!(
+                "path '{relative_path}' in root '{root_name}' is not registered"
+            ))
+        })?;
+        let members = found.members;
+        let match_kind = if members.is_empty() {
+            ReverseMatchKind::ExactAsset
+        } else {
+            ReverseMatchKind::FolderMember
+        };
+        let record = load_asset_conn(&tx, &found.asset_id)?;
+        let (aliases, retired_aliases) = list_aliases_split_conn(&tx, &found.asset_id)?;
+        tx.commit()
+            .map_err(|e| RpinError::invalid(format!("failed to finish reverse lookup: {e}")))?;
         let preferred = aliases
             .first()
             .or_else(|| retired_aliases.first())

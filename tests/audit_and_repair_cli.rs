@@ -560,6 +560,145 @@ fn windowless_track_folder_registers_root_with_name_and_tags() {
 }
 
 #[test]
+fn overlapping_roots_preserve_existing_links_and_place_new_files_under_the_deepest_root() {
+    let env = TestEnv::new();
+    let docs = env.root().join("docs");
+    let manuals = docs.join("manuals");
+    fs::create_dir_all(&manuals).unwrap();
+    let file = manuals.join("note.txt");
+    fs::write(&file, "original").unwrap();
+    let path = file.to_str().unwrap();
+    env.run_text(["root", "add", "docs", docs.to_str().unwrap()]);
+    let original = env.run_json(["capture", path, "--alias", "manual", "--json"]);
+    env.run_text(["root", "add", "manuals", manuals.to_str().unwrap()]);
+
+    let lookup = env.run_json(["of", path]);
+    let capture = env.run_json(["capture", path, "--json"]);
+    for result in [&lookup, &capture] {
+        assert_eq!(result["asset_id"], original["asset_id"]);
+        assert_eq!(result["canonical_reference"], "rpin:manual");
+        assert_eq!(result["root"], "docs");
+        assert_eq!(result["relative_path"], "manuals/note.txt");
+    }
+    assert_eq!(capture["created"], false);
+    env.run_text(["add", path, "--alias", "second-name"]);
+    assert_eq!(
+        env.run_json(["resolve", "rpin:second-name"])["asset_id"],
+        original["asset_id"]
+    );
+    assert_eq!(env.run_json(["list"]).as_array().unwrap().len(), 1);
+
+    let new_file = manuals.join("new.txt");
+    fs::write(&new_file, "new").unwrap();
+    let new = env.run_json(["capture", new_file.to_str().unwrap(), "--json"]);
+    assert_eq!(new["created"], true);
+    assert_eq!(new["root"], "manuals");
+    assert_eq!(new["relative_path"], "new.txt");
+}
+
+#[test]
+fn overlapping_roots_report_conflicting_ids_without_changing_either_asset() {
+    let env = TestEnv::new();
+    let docs = env.root().join("docs");
+    let nested = docs.join("manuals");
+    let other = env.root().join("other");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&other).unwrap();
+    let file = nested.join("note.txt");
+    let other_file = other.join("note.txt");
+    fs::write(&file, "same bytes").unwrap();
+    fs::copy(&file, &other_file).unwrap();
+    env.run_text(["root", "add", "docs", docs.to_str().unwrap()]);
+    env.run_text(["root", "add", "other", other.to_str().unwrap()]);
+    let path = file.to_str().unwrap();
+    let first = env.run_text(["add", path, "--alias", "first"]);
+    let second = env.run_text(["add", other_file.to_str().unwrap(), "--alias", "second"]);
+    let folder_ids = [&nested, &other].map(|root| {
+        let folder = root.join("sections");
+        fs::create_dir(&folder).unwrap();
+        env.run_text(["add", folder.to_str().unwrap()])
+    });
+    let member = nested.join("sections").join("section.txt");
+    fs::write(&member, "a section").unwrap();
+    env.run_text(["root", "add", "other", nested.to_str().unwrap()]);
+
+    let before = env.run_json(["list"]);
+    fs::write(&env.clipboard_file, "prior").unwrap();
+    for args in [
+        vec!["of", path],
+        vec!["add", path, "--title", "changed"],
+        vec!["capture", path, "--copy"],
+        vec!["capture", path, "--folder-member"],
+    ] {
+        let error = env.run_err(args, 24, "ambiguous_asset");
+        assert!(error.contains(&first) && error.contains(&second), "{error}");
+    }
+    let member = member.to_str().unwrap();
+    for args in [
+        vec!["of", member],
+        vec!["capture", member, "--folder-member"],
+    ] {
+        let error = env.run_err(args, 24, "ambiguous_asset");
+        assert!(folder_ids.iter().all(|id| error.contains(id)), "{error}");
+    }
+    assert_eq!(env.run_json(["list"]), before);
+    assert_eq!(env.run_json(["history"]), serde_json::json!([]));
+    assert_eq!(fs::read_to_string(&env.clipboard_file).unwrap(), "prior");
+    for (alias, id) in [("rpin:first", first), ("rpin:second", second)] {
+        assert_eq!(
+            env.run_json(["resolve", alias])["asset_id"],
+            id.trim_start_matches("rpin:")
+        );
+    }
+}
+
+#[test]
+fn overlapping_roots_find_the_nearest_registered_folder_for_member_links() {
+    let env = TestEnv::new();
+    let docs = env.root().join("docs");
+    let manuals = docs.join("manuals");
+    let sections = manuals.join("sections");
+    fs::create_dir_all(&sections).unwrap();
+    let file = sections.join("note.txt");
+    fs::write(&file, "a note").unwrap();
+    let path = file.to_str().unwrap();
+    env.run_text(["root", "add", "docs", docs.to_str().unwrap()]);
+    env.run_text(["add", manuals.to_str().unwrap(), "--alias", "manual"]);
+    env.run_text(["root", "add", "nested", manuals.to_str().unwrap()]);
+
+    assert_eq!(
+        env.run_json(["of", manuals.to_str().unwrap()])["canonical_reference"],
+        "rpin:manual"
+    );
+    for args in [
+        vec!["of", path],
+        vec!["capture", path, "--folder-member", "--json"],
+    ] {
+        let member = env.run_json(args);
+        assert_eq!(
+            member["canonical_reference"],
+            "rpin:manual/sections/note.txt"
+        );
+        assert_eq!(member["root"], "docs");
+        assert_eq!(member["relative_path"], "manuals/sections/note.txt");
+    }
+    env.run_text(["add", sections.to_str().unwrap(), "--alias", "sections"]);
+    assert_eq!(
+        env.run_json(["of", path])["canonical_reference"],
+        "rpin:sections/note.txt"
+    );
+    env.run_text(["add", path, "--alias", "note"]);
+    assert_eq!(
+        env.run_json(["of", path])["canonical_reference"],
+        "rpin:note"
+    );
+    assert_eq!(
+        env.run_json(["capture", path, "--folder-member", "--json"])["canonical_reference"],
+        "rpin:sections/note.txt"
+    );
+}
+
+#[test]
 fn reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits() {
     let env = TestEnv::new();
     let manuals_dir = env.root().join("manuals");

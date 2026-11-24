@@ -51,6 +51,7 @@ pub enum ErrorKind {
     UnmappedRoot,
     MissingFile,
     AmbiguousRelocation,
+    AmbiguousAsset,
     HandlerUnavailable,
     PolicyDenied,
 }
@@ -65,6 +66,7 @@ impl ErrorKind {
             Self::UnmappedRoot => 21,
             Self::MissingFile => 22,
             Self::AmbiguousRelocation => 23,
+            Self::AmbiguousAsset => 24,
             Self::HandlerUnavailable => 30,
             Self::PolicyDenied => 31,
         }
@@ -79,6 +81,7 @@ impl ErrorKind {
             Self::UnmappedRoot => "unmapped_root",
             Self::MissingFile => "missing_file",
             Self::AmbiguousRelocation => "ambiguous_relocation",
+            Self::AmbiguousAsset => "ambiguous_asset",
             Self::HandlerUnavailable => "handler_unavailable",
             Self::PolicyDenied => "policy_denied",
         }

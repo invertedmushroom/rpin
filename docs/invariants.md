@@ -72,6 +72,7 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Adding a nested root hides a registered file from `of` or gives it a second capture ID. | Looking only under the deepest root skips an existing registration under its parent. | Check every containing root for existing ownership. Prefer the deepest root for new registrations and report competing IDs before updating metadata or history. |
 | Repair offers an identical file belonging to another asset, then hits a uniqueness error. | A matching fingerprint identifies content shared by both assets. | Exclude locations registered to another asset, identify competing batch claims in preview, and recheck ownership in the write transaction. |
 | Audit stops when a registered file is locked. | Opening or reading one file for hashing can fail after its metadata was read. | Record the OS error on that asset and continue checking the others. |
 | Two concurrent metadata edits succeed but a title or note disappears. | A writer copied omitted fields from a stale row. | Acquire the SQLite write transaction before reading the asset, update only requested fields, and read the result before committing. |

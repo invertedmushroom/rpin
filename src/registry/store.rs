@@ -501,7 +501,8 @@ impl Registry {
     /// # Errors
     ///
     /// Returns `MissingFile` if `path` does not exist, `UnmappedRoot` if `path`
-    /// is outside all registered roots, or `InvalidReference` if the requested
+    /// is outside all registered roots, `AmbiguousAsset` if multiple registrations
+    /// claim the path, or `InvalidReference` if the requested
     /// alias is invalid or already assigned to a different asset.
     pub fn add_asset(
         &mut self,
@@ -509,7 +510,14 @@ impl Registry {
         options: &AddOptions,
     ) -> Result<AssetRecord, RpinError> {
         let tx = self.registration_transaction()?;
-        let (record, _) = register_asset_tx(&tx, path, options)?;
+        let canonical = canonicalize_clean(path).map_err(|e| {
+            RpinError::missing_file(format!(
+                "failed to canonicalize asset path '{}': {e}",
+                path.display()
+            ))
+        })?;
+        let location = locate_asset_path(&tx, &canonical, PathLookup::Standalone)?;
+        let (record, _) = register_asset_tx(&tx, &canonical, &location, options)?;
         tx.commit().sql_err("failed to commit asset")?;
         Ok(record)
     }
@@ -616,14 +624,6 @@ impl Registry {
         find_asset_by_location_conn(&self.conn, root_name, relative_path)
     }
 
-    pub(crate) fn find_enclosing_directory_asset(
-        &self,
-        root_name: &str,
-        relative_path: &str,
-    ) -> Result<Option<(String, Vec<String>)>, RpinError> {
-        find_enclosing_directory_asset_conn(&self.conn, root_name, relative_path)
-    }
-
     pub(crate) fn list_aliases_split(
         &self,
         asset_id: &str,
@@ -648,13 +648,17 @@ impl Registry {
         &self,
         canonical_target: &Path,
     ) -> Result<(String, String), RpinError> {
-        map_path_to_root_conn(&self.conn, canonical_target)
+        deepest_root_location(
+            matching_root_locations_conn(&self.conn, canonical_target)?,
+            canonical_target,
+        )
     }
 }
 
 pub(crate) fn register_asset_tx(
     tx: &Transaction<'_>,
     path: &Path,
+    location: &AssetPath,
     options: &AddOptions,
 ) -> Result<(AssetRecord, bool), RpinError> {
     let validated_alias = options.alias.as_deref().map(parse_alias).transpose()?;
@@ -674,12 +678,9 @@ pub(crate) fn register_asset_tx(
         ));
     };
 
-    let canonical_target = canonicalize_clean(path)
-        .map_err(|e| RpinError::missing_file(format!("failed to canonicalize asset path: {e}")))?;
-    let (root_name, relative_path) = map_path_to_root_conn(tx, &canonical_target)?;
-    let root_default_tags = list_root_tags_conn(tx, &root_name)?;
+    let root_default_tags = list_root_tags_conn(tx, &location.root)?;
     let (fm_title, fm_tags) = if entry_kind == EntryKind::File {
-        extract_markdown_frontmatter(&canonical_target)
+        extract_markdown_frontmatter(path)
     } else {
         (None, Vec::new())
     };
@@ -690,8 +691,10 @@ pub(crate) fn register_asset_tx(
         .then(|| extract_mtime_ns(&metadata))
         .flatten();
 
-    let existing_record = find_asset_by_location_conn(tx, &root_name, &relative_path)?
-        .map(|id| load_asset_conn(tx, &id))
+    let existing_record = location
+        .registration
+        .as_ref()
+        .map(|found| load_asset_conn(tx, &found.asset_id))
         .transpose()?;
 
     let created = existing_record.is_none();
@@ -711,8 +714,8 @@ pub(crate) fn register_asset_tx(
             tx,
             &NewAsset {
                 entry_kind,
-                root_name: &root_name,
-                relative_path: &relative_path,
+                root_name: &location.root,
+                relative_path: &location.relative_path,
                 size_bytes,
                 mtime_ns,
                 validated_alias: validated_alias.as_deref(),
@@ -816,11 +819,11 @@ pub(crate) fn find_asset_by_location_conn(
     .sql_err("failed to query existing asset")
 }
 
-pub(crate) fn find_enclosing_directory_asset_conn(
+fn find_enclosing_directory_asset_conn(
     conn: &Connection,
     root_name: &str,
     relative_path: &str,
-) -> Result<Option<(String, Vec<String>)>, RpinError> {
+) -> Result<Option<RegisteredTarget>, RpinError> {
     let mut stmt = conn
         .prepare(
             "SELECT asset_id, relative_path
@@ -843,7 +846,10 @@ pub(crate) fn find_enclosing_directory_asset_conn(
         {
             let segments: Vec<String> = remainder.split('/').map(str::to_owned).collect();
             if segments.iter().all(|s| validate_member(s).is_ok()) {
-                return Ok(Some((asset_id, segments)));
+                return Ok(Some(RegisteredTarget {
+                    asset_id,
+                    members: segments,
+                }));
             }
         }
     }
@@ -909,11 +915,93 @@ pub(crate) fn resolve_root_dir_conn(
     })
 }
 
-pub(crate) fn map_path_to_root_conn(
+pub(crate) struct AssetPath {
+    pub root: String,
+    pub relative_path: String,
+    pub registration: Option<RegisteredTarget>,
+}
+
+pub(crate) struct RegisteredTarget {
+    pub asset_id: String,
+    /// Empty for an exact registration.
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathLookup {
+    Standalone,
+    FolderMember,
+    ExactOrMember,
+}
+
+pub(crate) fn locate_asset_path(
     conn: &Connection,
     canonical_target: &Path,
-) -> Result<(String, String), RpinError> {
+    lookup: PathLookup,
+) -> Result<AssetPath, RpinError> {
     let matches = matching_root_locations_conn(conn, canonical_target)?;
+    let mut owners = Vec::new();
+    for (_, root, path) in &matches {
+        if let Some(id) = find_asset_by_location_conn(conn, root, path)? {
+            owners.push((
+                root,
+                path,
+                RegisteredTarget {
+                    asset_id: id,
+                    members: Vec::new(),
+                },
+            ));
+        }
+    }
+    let use_enclosing_folder = match owners.len() {
+        0 => lookup != PathLookup::Standalone,
+        1 => lookup == PathLookup::FolderMember,
+        _ => false,
+    };
+    if use_enclosing_folder {
+        owners.clear();
+        for (_, root, path) in &matches {
+            if let Some(folder) = find_enclosing_directory_asset_conn(conn, root, path)? {
+                owners.push((root, path, folder));
+            }
+        }
+        if let Some(nearest) = owners.iter().map(|(_, _, found)| found.members.len()).min() {
+            owners.retain(|(_, _, found)| found.members.len() == nearest);
+        }
+    }
+    if owners.len() > 1 {
+        let claims: Vec<_> = owners
+            .iter()
+            .map(|(root, path, found)| format!("rpin:{} ({root}/{path})", found.asset_id))
+            .collect();
+        return Err(RpinError::new(
+            crate::reference::ErrorKind::AmbiguousAsset,
+            format!(
+                "'{}' matches multiple registered assets: {}",
+                canonical_target.display(),
+                claims.join(", ")
+            ),
+        ));
+    }
+    if let Some((root, relative_path, registration)) = owners.pop() {
+        return Ok(AssetPath {
+            root: root.clone(),
+            relative_path: relative_path.clone(),
+            registration: Some(registration),
+        });
+    }
+    let (root, relative_path) = deepest_root_location(matches, canonical_target)?;
+    Ok(AssetPath {
+        root,
+        relative_path,
+        registration: None,
+    })
+}
+
+fn deepest_root_location(
+    matches: Vec<(PathBuf, String, String)>,
+    canonical_target: &Path,
+) -> Result<(String, String), RpinError> {
     // Roots are ordered by name. Keep the first name on equal depth.
     let (_, name, relative) = matches
         .into_iter()

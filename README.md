@@ -200,11 +200,12 @@ Checked in order:
 
 | Code | Meaning | Code | Meaning |
 | :---: | :--- | :---: | :--- |
-| `0` | Success | `21` | `unmapped_root` |
-| `2` | CLI usage error | `22` | `missing_file` |
-| `10` | `invalid_reference` | `23` | `ambiguous_relocation` |
+| `0` | Success | `22` | `missing_file` |
+| `2` | CLI usage error | `23` | `ambiguous_relocation` |
+| `10` | `invalid_reference` | `24` | `ambiguous_asset` |
 | `11` | `unsupported_fragment` | `30` | `handler_unavailable` |
 | `20` | `unknown_asset` | `31` | `policy_denied` |
+| `21` | `unmapped_root` | | |
 
 ---
 

@@ -221,6 +221,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 ```
 
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
+- Across overlapping roots, standalone capture and `add` reuse the exact registration under its original root. New assets use the deepest containing root, with ties settled by root name in alphabetical order. Capture reports the owning root and the target path relative to it, including for Git pins and folder members.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 - Standalone file capture hashes the file once before `BEGIN IMMEDIATE`, then rechecks `(size_bytes, modified)` using native OS modification time inside the write transaction before committing (avoiding full-file I/O under the SQLite write lock). An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
 - When establishing the first digest, capture and export apply the same registered-size check as resolve. A rejected capture leaves the registration, history, and clipboard intact.
@@ -266,6 +267,8 @@ Returns an array ordered newest first:
 - `source` identifies the adapter (`cli`, `windowless`, `vscode`, `sumatrapdf`, `explorer`, `tui`, or `desktop`).
 
 ## `rpin of <path>` reverse-lookup response (`schema_version: 1`)
+
+`of` searches every containing root. An exact registration takes priority. Otherwise it uses the closest enclosing registered directory, measured by the number of path segments from that directory to the target. Explicit `capture --folder-member` uses the same directory rule. Competing exact IDs, or equally close directory IDs when choosing a folder, produce `ambiguous_asset` (24) with the conflicting IDs and the target path under each root. Explicit links to those IDs or their aliases continue to resolve individually.
 
 Inspects an existing on-disk path and returns its registered asset identity, aliases, policy, and non-mutating verification status (`verified`, `folder_member`, `unhashed`, `hash_mismatch`, or `directory`), or exits with `unknown_asset` (`20`) if the path is not registered directly or inside a registered directory asset:
 

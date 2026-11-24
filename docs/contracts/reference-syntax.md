@@ -80,6 +80,7 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 | `unmapped_root` | 21 | resolve | Storage root is unmapped or its mapped directory is missing |
 | `missing_file` | 22 | resolve / capture | Registered file/member is missing, escapes root, or fails SHA-256 verification. An unpinned standalone fingerprint mismatch names the file and gives the asset-specific `rpin revalidate` command. |
 | `ambiguous_relocation` | 23 | relink / repair | Several available paths match one asset, several assets propose the same destination in a batch, or another asset claims the destination before the update |
+| `ambiguous_asset` | 24 | of / add / capture | Multiple IDs claim the target path across storage roots, or several equally close registered directories qualify for a folder-member lookup |
 | `handler_unavailable` | 30 | open | Required viewer or protocol handler binary is unavailable |
 | `policy_denied` | 31 | open / protocol | Operation denied by asset policy or foreign protocol handler ownership guard |
 

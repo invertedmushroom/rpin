@@ -60,6 +60,7 @@ Exit Codes:
   10  invalid_reference     11  unsupported_fragment
   20  unknown_asset         21  unmapped_root
   22  missing_file          23  ambiguous_relocation
+  24  ambiguous_asset
   30  handler_unavailable   31  policy_denied
 
 Run 'rpin <command> --help' or 'rpin help <command>' for detailed command options.";
@@ -246,6 +247,8 @@ Options:
 
 const HELP_OF: &str = "\
 Reverse-lookup an on-disk file or folder to inspect its asset identity and live state.
+Searches every containing storage root for an exact registration, then for the
+closest registered folder. Conflicting asset IDs are reported together.
 
 Usage:
   rpin of <path>";

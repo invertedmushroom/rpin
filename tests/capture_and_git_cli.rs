@@ -401,6 +401,8 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
         captured,
         format!("rpin:machine-17-ladder@{commit1_full}#L2-L5")
     );
+    // Later captures must still use the registered root containing the Git repository.
+    env.run_text(["root", "add", "ladder", ladder_dir.to_str().unwrap()]);
 
     // Resolve using the 7-char abbreviated commit prefix.
     let short_ref = format!("rpin:machine-17-ladder@{commit1_short}#L2-L5");
