@@ -30,6 +30,9 @@ pub enum LaunchPlan {
         args: Vec<String>,
         target_path: String,
     },
+    #[cfg(windows)]
+    #[serde(rename = "reveal_in_file_manager")]
+    WindowsShellReveal { target_path: String },
 }
 
 /// Build a validated `LaunchPlan` for a resolved reference without spawning any
@@ -209,13 +212,21 @@ fn plan_image_launch(
     }
 }
 
-/// Execute a validated `LaunchPlan` using a direct argument array.
+/// Execute a validated `LaunchPlan` through the Windows shell or a child process.
 ///
 /// # Errors
 ///
-/// Returns `HandlerUnavailable` (30) if the process cannot be spawned.
+/// Returns `HandlerUnavailable` (30) if the shell request or process launch fails.
 pub fn execute_launch(plan: &LaunchPlan) -> Result<(), RpinError> {
     let (program, args) = match plan {
+        #[cfg(windows)]
+        LaunchPlan::WindowsShellReveal { target_path } => {
+            return windows_file_manager::reveal(target_path).map_err(|e| {
+                RpinError::handler_unavailable(format!(
+                    "failed to reveal '{target_path}' in Explorer: {e}"
+                ))
+            });
+        }
         LaunchPlan::Viewer { program, args, .. }
         | LaunchPlan::RevealInFileManager { program, args, .. } => (program, args),
     };
@@ -721,36 +732,34 @@ fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, RpinError
         });
     }
 
-    if cfg!(windows) {
-        let system_root =
-            env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-        let explorer = PathBuf::from(system_root).join("explorer.exe");
-        if explorer.is_file() {
-            return Ok(LaunchPlan::RevealInFileManager {
-                program: explorer,
-                args: vec![format!("/select,{resolved_path}")],
-                target_path: resolved_path.to_owned(),
-            });
-        }
-    } else if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            let xdg = dir.join("xdg-open");
-            if xdg.is_file() {
-                let reveal_dir = Path::new(resolved_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new(resolved_path))
-                    .to_string_lossy()
-                    .into_owned();
-                return Ok(LaunchPlan::RevealInFileManager {
-                    program: xdg,
-                    args: vec![reveal_dir],
-                    target_path: resolved_path.to_owned(),
-                });
+    #[cfg(windows)]
+    {
+        Ok(LaunchPlan::WindowsShellReveal {
+            target_path: resolved_path.to_owned(),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(path_var) = env::var_os("PATH") {
+            for dir in env::split_paths(&path_var) {
+                let xdg = dir.join("xdg-open");
+                if xdg.is_file() {
+                    let reveal_dir = Path::new(resolved_path)
+                        .parent()
+                        .unwrap_or_else(|| Path::new(resolved_path))
+                        .to_string_lossy()
+                        .into_owned();
+                    return Ok(LaunchPlan::RevealInFileManager {
+                        program: xdg,
+                        args: vec![reveal_dir],
+                        target_path: resolved_path.to_owned(),
+                    });
+                }
             }
         }
-    }
 
-    Err(RpinError::handler_unavailable(
-        "file manager executable was not found",
-    ))
+        Err(RpinError::handler_unavailable(
+            "file manager executable was not found",
+        ))
+    }
 }

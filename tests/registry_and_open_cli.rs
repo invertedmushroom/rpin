@@ -317,6 +317,60 @@ fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback()
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_reveal_uses_the_full_path_for_native_and_custom_file_managers() {
+    let env = TestEnv::new();
+    let root = env.root().join("test files");
+    fs::create_dir_all(&root).unwrap();
+    let image = root.join("n egative,space.png");
+    fs::write(&image, b"fixture").unwrap();
+    let image = rpin::registry::canonicalize_clean(&image).unwrap();
+    env.run_text(["root", "add", "test", root.to_str().unwrap()]);
+    let reference = env.run_text(["add", image.to_str().unwrap(), "--quarantine"]);
+
+    let mut open = Command::new(env!("CARGO_BIN_EXE_rpin"));
+    open.args(["open", "--dry-run", &reference])
+        .env("RPIN_DB", &env.db_path)
+        .env_remove("RPIN_FILE_MANAGER");
+    let plan = |cmd: &mut Command| -> Value {
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        plan(&mut open),
+        serde_json::json!({
+            "action": "reveal_in_file_manager",
+            "target_path": image
+        })
+    );
+    let custom = plan(open.env("RPIN_FILE_MANAGER", &env.sumatra_exe));
+    assert_eq!(custom["action"], "reveal_in_file_manager");
+    assert_eq!(custom["args"], serde_json::json!(["--reveal", image]));
+}
+
+#[cfg(windows)]
+#[test]
+fn native_reveal_reports_a_target_that_disappeared_after_planning() {
+    use rpin::opener::{LaunchPlan, execute_launch};
+    use rpin::reference::ErrorKind;
+
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("gone.png");
+    let plan = LaunchPlan::WindowsShellReveal {
+        target_path: missing.to_str().unwrap().to_owned(),
+    };
+    assert_eq!(
+        execute_launch(&plan).unwrap_err().kind,
+        ErrorKind::HandlerUnavailable
+    );
+}
+
 #[test]
 fn quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer() {
     let env = TestEnv::new();

@@ -49,7 +49,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 | Windows `Win+R` / Shell (`ShellExecute`) | N/A | Verified | **Verified** | Opens `SumatraPDF` on `#page=N`, `VS Code` on `#Lx`, and Explorer on folder/file targets |
 | `SumatraPDF` (`ExternalViewers`) | Verified (`--page %p`) | Verified (`-page N`) | **Verified** | Windowless `Ctrl+Shift+C` / `Ctrl+Shift+M` copies current page reference |
 | `Visual Studio Code` (`vscode-rpin`) | Verified (`#Lx-Ly`, `@commit`) | Verified (`--goto file:line:1`) | **Verified** | Guards against dirty buffers; navigates to start line on reopen |
-| Windows Explorer context menu | Verified (file & folder) | Verified (`/select,<path>`) | **Verified** | Windowless `rpin-open capture`; native warning dialog on unmapped roots |
+| Windows Explorer context menu | Verified (file & folder) | Verified (native Explorer selection) | **Verified** | Windowless `rpin-open capture`; native warning dialog on unmapped roots |
 | `Obsidian` — Reading View | External paste | Needs live test | Not tested | Test direct `[label](rpin:...)` click and error dialog on verification failure |
 | `Obsidian` — Live Preview | External paste | Needs live test | Not tested | Check percent-encoding and custom URI dispatch in Live Preview |
 | `Obsidian` — Source Mode | External paste | Needs live test | Not tested | Check `Ctrl+Click` dispatch to `rpin-open` |

@@ -68,6 +68,12 @@
   - **Enforcement Location:** `manifest::Registry::export_manifest()`, `manifest::Registry::ensure_file_hashed_for_export()`, `manifest::write_manifest_file()`, `manifest::Registry::import_manifest()`, `manifest::validate_manifest_entry()`, and `registry::Policy::merge_restrictive()`.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/portable_manifest_cli.rs`.
 
+## Operational diagnostics
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |
+
 ## Load-Bearing Rationale (Rejected Simplifications)
 
 - **Accepting `rpin://` and `rpin://<asset>/` on input while emitting opaque `rpin:` on output (`src/reference.rs`):**

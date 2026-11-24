@@ -184,11 +184,10 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
   ```json
   {
     "action": "reveal_in_file_manager",
-    "program": "explorer.exe",
-    "args": ["/select,F:\\incoming\\vendor-drop.pdf"],
     "target_path": "F:\\incoming\\vendor-drop.pdf"
   }
   ```
+  The default Windows plan passes `target_path` to the shell's item-selection API. Process-based plans also include `program` and `args`. A configured `RPIN_FILE_MANAGER` receives `--reveal` and the full path as separate arguments.
 
 ## `rpin root list` and `rpin list` responses
 
