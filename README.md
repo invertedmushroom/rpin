@@ -155,6 +155,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 
 - **VS Code** — [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) adds **Rootpin: Copy Reference to Selection** and **Rootpin: Copy Git-Pinned Reference to Selection**, with dirty-buffer protection so line numbers always match the saved file on disk.
 - **SumatraPDF** — [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) configures `ExternalViewers` shortcuts (`Ctrl+Shift+C` / `Ctrl+Shift+M`) to capture the currently viewed PDF page (`--page %p`) silently via `rpin-open.exe`.
+- **mpv** — Copy the current audio or video timestamp as an `rpin:` link with `Ctrl+Shift+C` or as Markdown with `Ctrl+Shift+M`. [Install the mpv script](editors/mpv/README.md).
 - **Windows Explorer** — `rpin install-context-menu` adds file and folder actions. Capturing a file outside registered roots prompts you to pick its storage root folder, logical name, and optional tags before copying the reference.
 - **Markdown Frontmatter** — Registering a `.md` file automatically extracts `title` and `tags` from YAML frontmatter (read-only) unless overridden by CLI flags.
 

@@ -224,9 +224,7 @@ impl CapturedBytes {
         }
         if let Some(expected) = &record.sha256 {
             if matches!(self, Self::WorkingFile { .. }) && expected != expected_sha256 {
-                return Err(RpinError::missing_file(
-                    "captured file content no longer matches recorded SHA-256",
-                ));
+                return Err(RpinError::content_changed(record));
             }
             return Ok(());
         }

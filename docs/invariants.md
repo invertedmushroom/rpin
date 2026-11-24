@@ -73,6 +73,7 @@
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |
+| Saving annotations makes a page link or a new page capture report `missing_file`. | The PDF is present, but its bytes differ from the standalone asset's recorded SHA-256. | Inspect the edit. Use `rpin revalidate --dry-run <asset>` to preview the fingerprint change and `rpin revalidate <asset>` to accept it for existing unpinned links. |
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

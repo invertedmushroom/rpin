@@ -47,6 +47,13 @@ impl RpinError {
         Self::new(ErrorKind::MissingFile, detail)
     }
 
+    pub(crate) fn content_changed(record: &AssetRecord) -> Self {
+        Self::missing_file(format!(
+            "The file {:?} has changed since its SHA-256 was recorded. If this edit was intentional, run `rpin revalidate {}` to accept this version for existing unpinned links.",
+            record.relative_path, record.asset_id
+        ))
+    }
+
     #[must_use]
     pub fn ambiguous_relocation(detail: impl Into<String>) -> Self {
         Self::new(ErrorKind::AmbiguousRelocation, detail)

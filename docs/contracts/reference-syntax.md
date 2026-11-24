@@ -74,7 +74,7 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 | `unsupported_fragment` | 11 | parse / open | Unknown, reserved (`annot=<id>`, `page=label:...`), or media-mismatched fragment selector |
 | `unknown_asset` | 20 | resolve | Asset alias, ID, or reverse-lookup path does not exist in the registry |
 | `unmapped_root` | 21 | resolve | Storage root is unmapped or its mapped directory is missing |
-| `missing_file` | 22 | resolve | Registered file/member is missing, escapes root, or fails SHA-256 verification |
+| `missing_file` | 22 | resolve / capture | Registered file/member is missing, escapes root, or fails SHA-256 verification. An unpinned standalone fingerprint mismatch names the file and gives the asset-specific `rpin revalidate` command. |
 | `ambiguous_relocation` | 23 | relink / repair | Multiple files in the storage root match the asset's SHA-256 |
 | `handler_unavailable` | 30 | open | Required viewer or protocol handler binary is unavailable |
 | `policy_denied` | 31 | open / protocol | Operation denied by asset policy or foreign protocol handler ownership guard |

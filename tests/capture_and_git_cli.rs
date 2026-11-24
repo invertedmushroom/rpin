@@ -303,8 +303,8 @@ fn standalone_capture_persists_content_fingerprint_before_reporting_success() {
     env.run_text(["root", "add", "docs", root.to_str().unwrap()]);
     env.run_text(["capture", file.to_str().unwrap(), "--alias", "same-size"]);
     fs::write(&file, b"other").unwrap();
-    env.run_err(["resolve", "rpin:same-size"], 22, "missing_file");
-    env.run_err(
+    let open_error = env.run_err(["open", "--dry-run", "rpin:same-size"], 22, "missing_file");
+    let capture_error = env.run_err(
         [
             "capture",
             file.to_str().unwrap(),
@@ -317,6 +317,13 @@ fn standalone_capture_persists_content_fingerprint_before_reporting_success() {
         "missing_file",
     );
     let assets = env.run_json(["list"]);
+    let id = assets[0]["asset_id"].as_str().unwrap();
+    for message in [open_error, capture_error] {
+        assert!(
+            message.contains(&format!("rpin revalidate {id}")),
+            "{message}"
+        );
+    }
     assert_eq!(assets[0]["aliases"], serde_json::json!(["same-size"]));
     assert!(assets[0]["title"].is_null());
     assert_eq!(
