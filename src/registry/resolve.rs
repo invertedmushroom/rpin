@@ -261,24 +261,7 @@ impl Registry {
                 ));
             }
         } else {
-            let size_db = i64::try_from(size)
-                .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-            let changed = self
-                .conn
-                .execute(
-                    "UPDATE assets SET sha256 = ?1, size_bytes = ?2
-                     WHERE asset_id = ?3 AND sha256 IS NULL",
-                    params![sha, size_db, record.asset_id],
-                )
-                .sql_err("failed to store lazy SHA-256")?;
-            if changed == 0 {
-                let current = self.load_asset(&record.asset_id)?;
-                if current.sha256.as_deref() != Some(&sha) || current.size_bytes != Some(size) {
-                    return Err(RpinError::missing_file(
-                        "file fingerprint changed concurrently during resolution",
-                    ));
-                }
-            }
+            self.store_lazy_fingerprint(record, &sha, size)?;
         }
         if matched_page.is_none() {
             validate_file_fragment(canonical_file, fragment)?;

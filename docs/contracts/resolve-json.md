@@ -62,6 +62,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
 - `verification`:
   - `state`:
     - `"verified"` when the working file matches the recorded fingerprint or the pinned bytes required by a disk-based viewer.
+      For a standalone file registered by `add`, the first unpinned resolve records a digest only if the number of bytes hashed matches the registered size, when available. A size change returns `missing_file` (22) and preserves the pending baseline. Use `rpin revalidate <asset>` to accept an intentional edit. Before the first digest, the size check cannot detect same-length edits.
     - `"git_blob"` for pinned text. SHA-256, size, and line bounds describe the committed blob. `repository_path` identifies the local Git repository and `location.resolved_path` identifies the registered working path used for policy.
     - `"folder_member"` when an unpinned folder reference addresses a file. Its digest and size describe the current bytes. A separate registration for the file contributes policy to this reference.
     - `"directory"` when the resolved target is a directory.
@@ -222,6 +223,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
 - Standalone file capture hashes the file once before `BEGIN IMMEDIATE`, then rechecks `(size_bytes, modified)` using native OS modification time inside the write transaction before committing (avoiding full-file I/O under the SQLite write lock). An unpinned capture must match the recorded baseline. A Git-pinned capture must match the requested commit's blob. Both establish a missing baseline and preserve an existing one. Ordinary `add` hashes lazily.
+- When establishing the first digest, capture and export apply the same registered-size check as resolve. A rejected capture leaves the registration, history, and clipboard intact.
 - Every capture through `Application::capture` commits registration, aliases, metadata, fingerprint acceptance, and one `capture_history` event in a single transaction. A failed validation or history insert rolls back those writes. The optional clipboard write follows the commit.
 - A clipboard failure after commit leaves stdout empty and exits with `handler_unavailable` (30). The error identifies the saved reference and prints a history-copy command with the absolute registry path, quoted for PowerShell on Windows or a POSIX shell on Unix. The command can be run from another directory.
 - External adapters that perform clipboard delivery themselves (such as the VS Code extension) pass `--copied-form uri|markdown` without `--copy` so `capture_history` records `copy_requested: true` and the intended `copied_form` for `rpin history copy <event-id>` replay.
@@ -423,6 +425,7 @@ Curates optional typed descriptive metadata (`title`, `notes`, and normalized lo
 
 - `title` must be a non-empty single-line string without control characters; when present on a standalone file asset, `rpin capture --markdown` uses `[<title>](rpin:...)` as the Markdown link label.
 - `tags` are normalized to lowercase ASCII (`a-z`, `0-9`, `-`, `_`, `.`, `/`) and accept comma- or semicolon-separated lists (`--tag "okuma,spindle"` or `--tag "cnc;manual"`).
+- `meta` edits only the requested fields. Concurrent edits to different fields are preserved. The returned metadata and `changed` flag describe that command's transaction.
 - `rpin root add <name> <path> [--tag <tag>]...` attaches default tags to a storage root so newly registered assets under that root inherit them automatically.
 - When registering a `.md` / `.markdown` file, `rpin` performs a read-only check of the top YAML frontmatter block (`---\ntitle: ...\ntags: [...]\n---`) to populate initial `title` and `tags`.
 - `rpin list [--root <name>] [--tag <tag>]... [--query <text>]` filters the asset list by root, required tags, and case-insensitive substring across `asset_id`, `aliases`, `relative_path`, `title`, `notes`, and `tags`.

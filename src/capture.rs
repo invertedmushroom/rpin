@@ -248,6 +248,7 @@ impl CapturedBytes {
             }
             return Ok(());
         }
+        record.check_registered_size(expected_size_bytes)?;
         let size_db = i64::try_from(expected_size_bytes)
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
         let current_mtime_ns = extract_mtime_ns(&metadata);

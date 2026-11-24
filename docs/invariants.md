@@ -72,6 +72,8 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Two concurrent metadata edits succeed but a title or note disappears. | A writer copied omitted fields from a stale row. | Acquire the SQLite write transaction before reading the asset, update only requested fields, and read the result before committing. |
+| A file changes size after `add` and before its first fingerprint. | Only its registration size is available for comparison. | Compare the byte count from hashing with the recorded size before adopting the digest. An intentional edit can be accepted with `rpin revalidate <asset>`. |
 | A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |
 | Opening large files takes seconds through a debug protocol handler. | Every standalone open verifies the contents, and unoptimized SHA-256 can dominate the read. | Optimize the `sha2` crate in the dev profile and retain full-file verification. |
 | Saving annotations triggers a changed-file dialog or a CLI `missing_file` error. | The PDF's bytes differ from the standalone asset's recorded SHA-256. | Inspect the displayed path. **Accept and retry** authorizes that version for existing unpinned links. Another edit requires a new confirmation. The CLI offers `rpin revalidate --dry-run <asset>` for preview and `rpin revalidate <asset>` for acceptance. |

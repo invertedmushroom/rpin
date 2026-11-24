@@ -7,15 +7,15 @@ use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::reference::Reference;
 use crate::registry::{
     AssetRecord, ContentChange, EntryKind, License, Policy, Registry, RpinError, ScannedRoot,
     Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
-    load_policy_tx, normalize_tags, relative_components_within, resolve_root_dir_conn,
-    validate_notes, validate_title,
+    list_aliases_split_conn, load_asset_conn, load_policy_tx, normalize_tags,
+    relative_components_within, resolve_root_dir_conn, validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -491,18 +491,9 @@ impl Registry {
         })
     }
 
-    fn preferred_canonical_reference(&self, asset_id: &str) -> Result<String, RpinError> {
-        let (aliases, retired_aliases) = self.list_aliases_split(asset_id)?;
-        let preferred = aliases
-            .first()
-            .or_else(|| retired_aliases.first())
-            .map_or(asset_id, String::as_str);
-        Ok(format!("rpin:{preferred}"))
-    }
-
     fn audit_single_asset(&self, asset_id: &str) -> Result<AssetAuditEntry, RpinError> {
         let record = self.load_asset(asset_id)?;
-        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+        let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
 
         let Ok(canonical_root) = self.resolve_root_dir(&record.root_name) else {
             let (status, detail) = self.audit_unavailable_root(&record.root_name)?;
@@ -804,7 +795,7 @@ impl Registry {
                 "repair is only supported for file assets",
             ));
         }
-        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+        let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
 
         let Ok(canonical_root) = self.resolve_root_dir(&record.root_name) else {
             return Ok(make_repair_entry(
@@ -908,7 +899,7 @@ impl Registry {
                 "revalidate is only supported for file assets",
             ));
         }
-        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+        let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
         let canonical_root = self.resolve_root_dir(&record.root_name)?;
         let asset_path = join_relative(&canonical_root, &record.relative_path);
         let metadata = fs::metadata(&asset_path).map_err(|_| {
@@ -1025,7 +1016,7 @@ impl Registry {
             ));
         }
         let record = self.load_asset(asset)?;
-        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
+        let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
         let reason = update.reason.as_deref().map(validate_title).transpose()?;
 
         let tx = self
@@ -1088,50 +1079,47 @@ impl Registry {
                 "rpin meta requires at least one of --title, --clear-title, --notes, --clear-notes, --tag, or --untag",
             ));
         }
-        let record = self.load_asset(asset)?;
-        let canonical_reference = self.preferred_canonical_reference(&record.asset_id)?;
-
-        let new_title = match &update.title {
-            Some(Some(raw)) => Some(validate_title(raw)?),
-            Some(None) => None,
-            None => record.title.clone(),
-        };
-        let new_notes = match &update.notes {
-            Some(Some(raw)) => Some(validate_notes(raw)?),
-            Some(None) => None,
-            None => record.notes.clone(),
-        };
-        let add_tags = normalize_tags(&update.add_tags)?;
-        let remove_tags = normalize_tags(&update.remove_tags)?;
-
         let tx = self
             .conn
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| RpinError::invalid(format!("failed to start meta transaction: {e}")))?;
-        tx.execute(
-            "UPDATE assets SET title = ?1, notes = ?2 WHERE asset_id = ?3",
-            params![new_title, new_notes, record.asset_id],
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to update asset metadata: {e}")))?;
+        let record = load_asset_conn(&tx, asset)?;
+        let canonical_reference = preferred_canonical_reference(&tx, &record.asset_id)?;
+        if let Some(title) = &update.title {
+            let title = title.as_deref().map(validate_title).transpose()?;
+            tx.execute(
+                "UPDATE assets SET title = ?1 WHERE asset_id = ?2",
+                params![title, record.asset_id],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to update asset title: {e}")))?;
+        }
+        if let Some(notes) = &update.notes {
+            let notes = notes.as_deref().map(validate_notes).transpose()?;
+            tx.execute(
+                "UPDATE assets SET notes = ?1 WHERE asset_id = ?2",
+                params![notes, record.asset_id],
+            )
+            .map_err(|e| RpinError::invalid(format!("failed to update asset notes: {e}")))?;
+        }
 
-        for tag in &add_tags {
+        for tag in normalize_tags(&update.add_tags)? {
             tx.execute(
                 "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
                 params![record.asset_id, tag],
             )
             .map_err(|e| RpinError::invalid(format!("failed to add tag '{tag}': {e}")))?;
         }
-        for tag in &remove_tags {
+        for tag in normalize_tags(&update.remove_tags)? {
             tx.execute(
                 "DELETE FROM asset_tags WHERE asset_id = ?1 AND tag = ?2",
                 params![record.asset_id, tag],
             )
             .map_err(|e| RpinError::invalid(format!("failed to remove tag '{tag}': {e}")))?;
         }
+        let updated = load_asset_conn(&tx, &record.asset_id)?;
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit asset metadata: {e}")))?;
 
-        let updated = self.load_asset(&record.asset_id)?;
         let changed = updated.title != record.title
             || updated.notes != record.notes
             || updated.tags != record.tags;
@@ -1147,6 +1135,15 @@ impl Registry {
             captured_at: updated.captured_at,
         })
     }
+}
+
+fn preferred_canonical_reference(conn: &Connection, asset_id: &str) -> Result<String, RpinError> {
+    let (aliases, retired_aliases) = list_aliases_split_conn(conn, asset_id)?;
+    let preferred = aliases
+        .first()
+        .or_else(|| retired_aliases.first())
+        .map_or(asset_id, String::as_str);
+    Ok(format!("rpin:{preferred}"))
 }
 
 fn audit_target_content(
@@ -1378,6 +1375,65 @@ mod tests {
     use super::*;
     use crate::registry::AddOptions;
     use tempfile::TempDir;
+
+    #[test]
+    fn editing_notes_preserves_a_concurrent_title_edit() {
+        use std::sync::{OnceLock, mpsc};
+        use std::{thread, time::Duration};
+
+        static WAITING: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+        let temp = TempDir::new().unwrap();
+        let db = temp.path().join("registry.sqlite3");
+        let file = temp.path().join("manual.txt");
+        fs::write(&file, "manual").unwrap();
+        let mut first = Registry::open(&db).unwrap();
+        first.set_root("docs", temp.path()).unwrap();
+        let asset = first.add_asset(&file, &AddOptions::default()).unwrap();
+        let mut second = Registry::open(&db).unwrap();
+
+        // Release the first writer only once SQLite observes the second writer waiting.
+        let (sender, receiver) = mpsc::channel();
+        WAITING.set(sender).unwrap();
+        second
+            .conn
+            .busy_handler(Some(|attempt| {
+                if attempt == 0 {
+                    let _ = WAITING.get().unwrap().send(());
+                }
+                thread::sleep(Duration::from_millis(2));
+                attempt < 2500
+            }))
+            .unwrap();
+        let tx = first.conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE assets SET title = 'New title' WHERE asset_id = ?1",
+            [&asset.asset_id],
+        )
+        .unwrap();
+        let id = asset.asset_id.clone();
+        let editor = thread::spawn(move || {
+            second.update_metadata(
+                &id,
+                &MetaUpdate {
+                    notes: Some(Some("New notes".into())),
+                    ..Default::default()
+                },
+            )
+        });
+        let blocked = receiver.recv_timeout(Duration::from_secs(5));
+        tx.commit().unwrap();
+        blocked.unwrap();
+        let outcome = editor.join().unwrap().unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.title.as_deref(), Some("New title"));
+        assert_eq!(outcome.notes.as_deref(), Some("New notes"));
+        let persisted = first.load_asset(&asset.asset_id).unwrap();
+        assert_eq!(
+            (persisted.title, persisted.notes),
+            (outcome.title, outcome.notes)
+        );
+    }
 
     #[test]
     fn apply_verified_repairs_aborts_when_physical_root_was_remapped() {

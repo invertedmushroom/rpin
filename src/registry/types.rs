@@ -366,6 +366,20 @@ pub struct AssetRecord {
     pub captured_at: Option<u64>,
 }
 
+impl AssetRecord {
+    pub(crate) fn check_registered_size(&self, observed: u64) -> Result<(), RpinError> {
+        if let Some(registered) = self.size_bytes
+            && observed != registered
+        {
+            return Err(RpinError::missing_file(format!(
+                "file size changed since registration for {:?} ({registered} to {observed} bytes). If intentional, run `rpin revalidate {}` to accept this version.",
+                self.relative_path, self.asset_id
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationState {

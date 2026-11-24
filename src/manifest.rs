@@ -349,14 +349,7 @@ impl Registry {
                 record.asset_id, record.root_name, record.relative_path
             )));
         }
-        if let Some(recorded_size) = record.size_bytes
-            && recorded_size != meta.len()
-        {
-            return Err(RpinError::missing_file(format!(
-                "cannot export unhashed file asset '{}': file size changed since registration",
-                record.asset_id
-            )));
-        }
+        record.check_registered_size(meta.len())?;
         let canonical_file = canonicalize_clean(&target_path)
             .map_err(|_| RpinError::missing_file("failed to canonicalize export file path"))?;
         if relative_components_within(&canonical_file, &canonical_root).is_none() {
@@ -364,25 +357,7 @@ impl Registry {
         }
 
         let (sha256, size_bytes) = compute_file_sha256(&canonical_file)?;
-        let size_db = i64::try_from(size_bytes)
-            .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE assets SET sha256 = ?1, size_bytes = ?2
-                 WHERE asset_id = ?3 AND sha256 IS NULL",
-                params![sha256, size_db, record.asset_id],
-            )
-            .map_err(|e| RpinError::invalid(format!("failed to persist export SHA-256: {e}")))?;
-        if changed == 0 {
-            let current = self.load_asset(&record.asset_id)?;
-            if current.sha256.as_deref() != Some(&sha256) || current.size_bytes != Some(size_bytes)
-            {
-                return Err(RpinError::missing_file(
-                    "file fingerprint changed concurrently during export",
-                ));
-            }
-        }
+        self.store_lazy_fingerprint(record, &sha256, size_bytes)?;
         Ok((sha256, size_bytes))
     }
 

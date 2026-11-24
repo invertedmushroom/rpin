@@ -1417,6 +1417,38 @@ fn repair_dry_run_flags_size_changed_unhashed_file_matching_audit() {
 }
 
 #[test]
+fn first_fingerprint_requires_revalidation_if_the_registered_size_changed() {
+    let env = TestEnv::new();
+    let file = env.root().join("manual.txt");
+    fs::write(&file, b"initial").unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let reference = env.run_text(["add", file.to_str().unwrap()]);
+    fs::write(&file, b"edited before first hash").unwrap();
+    fs::write(&env.clipboard_file, b"previous link").unwrap();
+
+    for args in [
+        vec!["resolve", &reference],
+        vec!["capture", file.to_str().unwrap(), "--copy"],
+        vec!["export"],
+    ] {
+        let error = env.run_err(args, 22, "missing_file");
+        assert!(error.contains("revalidate"), "{error}");
+        let preview = env.run_json(["revalidate", "--dry-run", "--json", &reference]);
+        assert!(preview["previous_sha256"].is_null());
+        assert_eq!(preview["previous_size_bytes"], 7);
+    }
+    assert_eq!(env.run_json(["history"]), serde_json::json!([]));
+    assert_eq!(fs::read(&env.clipboard_file).unwrap(), b"previous link");
+
+    env.run_text(["revalidate", &reference]);
+    assert_eq!(
+        env.run_json(["resolve", &reference])["verification"]["state"],
+        "verified"
+    );
+    assert_eq!(env.run_text(["capture", file.to_str().unwrap()]), reference);
+}
+
+#[test]
 fn clipboard_retry_command_targets_the_captured_registry_not_default() {
     let env = TestEnv::new();
     let blue_db = Path::new("blue $budget's files").join("blue.sqlite3");
