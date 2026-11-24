@@ -21,6 +21,7 @@ pub mod history;
 pub mod manifest;
 pub mod metadata;
 pub mod opener;
+mod pdf;
 pub mod protocol;
 pub mod reference;
 pub mod registry;
@@ -295,6 +296,11 @@ pub fn parse_capture_options(
             "--page" => {
                 let value = next_flag_value(flags, index, flag)?;
                 set_capture_fragment(&mut options.fragment, &format!("page={value}"))?;
+                index += 2;
+            }
+            "--annotation" => {
+                let value = next_flag_value(flags, index, flag)?;
+                set_capture_fragment(&mut options.fragment, &format!("annot={value}"))?;
                 index += 2;
             }
             "--lines" => {

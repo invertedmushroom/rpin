@@ -86,6 +86,18 @@ fn plan_pdf_launch(
     resolved_path: &str,
     fragment: Option<&Fragment>,
 ) -> Result<LaunchPlan, RpinError> {
+    if let Some(Fragment::PdfAnnotation { page, fingerprint }) = fragment {
+        let viewer = annotation_viewer()?;
+        return Ok(LaunchPlan::Viewer {
+            handler: "sumatrapdf",
+            program: viewer,
+            args: vec![
+                "-rpin-annotation".into(),
+                format!("v1.{page}.{fingerprint}"),
+                resolved_path.into(),
+            ],
+        });
+    }
     let sumatra = locate_sumatrapdf()?;
     let args = match fragment {
         None => vec![resolved_path.to_owned()],
@@ -98,7 +110,7 @@ fn plan_pdf_launch(
         }
         Some(_) => {
             return Err(RpinError::unsupported(
-                "PDF handler only supports #page=N fragments",
+                "PDF handler supports #page=N and #annot=<id> fragments",
             ));
         }
     };
@@ -517,6 +529,9 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
     if let Some(path) = check_env_executable("RPIN_SUMATRAPDF")? {
         return Ok(path);
     }
+    if let Ok(viewer) = annotation_viewer() {
+        return Ok(viewer);
+    }
     let mut candidates = env_dir_candidates(
         &["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"],
         &[&["SumatraPDF", "SumatraPDF.exe"]],
@@ -533,6 +548,19 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
     first_existing_executable(
         candidates,
         "SumatraPDF executable was not found; install SumatraPDF or set RPIN_SUMATRAPDF",
+    )
+}
+
+fn annotation_viewer() -> Result<PathBuf, RpinError> {
+    if let Some(path) = check_env_executable("RPIN_SUMATRAPDF_ANNOTATIONS")? {
+        return Ok(path);
+    }
+    first_existing_executable(
+        env_dir_candidates(
+            &["LOCALAPPDATA"],
+            &[&["rpin", "SumatraPDF", "SumatraPDF.exe"]],
+        ),
+        "install the Rootpin-enabled SumatraPDF build to select PDF annotations",
     )
 }
 
@@ -622,7 +650,7 @@ pub fn validate_image_region_fragment(
     let path_str = path.to_string_lossy();
     if is_pdf_path(&path_str) {
         return Err(RpinError::unsupported(
-            "PDF assets only support #page=N fragments",
+            "PDF assets support #page=N and #annot=<id> fragments",
         ));
     }
     if is_text_or_code_path(&path_str) {

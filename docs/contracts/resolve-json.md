@@ -75,6 +75,7 @@ When a single reference is resolved (without `--batch`), `rpin resolve <ref>` ex
   - The resolver merges the strictest policies from registrations for the same physical file and its enclosing directories across accessible roots. Identity checks use filesystem metadata. A searchable Unix directory contributes its policy even when directory listing is restricted. If the resolver cannot identify an ancestor of the target, it returns `policy_denied` (31).
 - `fragment`: `null` when no fragment is present, or a tagged object:
   - `{"type": "pdf_page", "page": 142}`
+  - `{"type": "pdf_annotation", "page": 2, "fingerprint": "<64 lowercase hex characters>"}`
   - `{"type": "lines", "start": 220, "end": 246}`
   - `{"type": "time", "start_ms": 125000, "end_ms": 175000}`
   - `{"type": "image_region", "x": 10, "y": 20, "width": 300, "height": 200}` (accepted only when `rpin` can prove oriented pixel dimensions; malformed, unreadable, WebP, TIFF, and other unprobed formats are rejected)

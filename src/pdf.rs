@@ -1,0 +1,155 @@
+use std::path::Path;
+
+use crate::registry::RpinError;
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use sha2::{Digest, Sha256};
+
+fn validate_annotation(
+    doc: &Document,
+    id: ObjectId,
+    page: u32,
+    fingerprint: &str,
+) -> Result<(), RpinError> {
+    let inspect = |error: lopdf::Error| {
+        RpinError::missing_file(format!(
+            "cannot inspect annotations on page {page}: {error}"
+        ))
+    };
+    let dict = doc.get_dictionary(id).map_err(inspect)?;
+    let mut found = false;
+    if dict.has(b"Annots") {
+        let entries = dict
+            .get_deref(b"Annots", doc)
+            .and_then(Object::as_array)
+            .map_err(inspect)?;
+        for entry in entries {
+            let (_, entry) = doc.dereference(entry).map_err(inspect)?;
+            let annot = entry.as_dict().map_err(inspect)?;
+            if annotation_fingerprint(doc, annot).as_deref() == Some(fingerprint) {
+                if found {
+                    return Err(RpinError::missing_file(format!(
+                        "multiple annotations match on page {page}"
+                    )));
+                }
+                found = true;
+            }
+        }
+    }
+    if !found {
+        return Err(RpinError::missing_file(format!(
+            "the saved annotation could not be found on page {page}"
+        )));
+    }
+    Ok(())
+}
+
+// The Sumatra adapter computes the same v1 fingerprint from the selected PDF dictionary.
+fn annotation_fingerprint(doc: &Document, annot: &Dictionary) -> Option<String> {
+    let kind = annot.get_deref(b"Subtype", doc).ok()?.as_name().ok()?;
+    if !matches!(
+        kind,
+        b"Square"
+            | b"Circle"
+            | b"Text"
+            | b"FreeText"
+            | b"Line"
+            | b"Stamp"
+            | b"Highlight"
+            | b"Underline"
+            | b"StrikeOut"
+            | b"Squiggly"
+            | b"Caret"
+            | b"Ink"
+            | b"Polygon"
+            | b"PolyLine"
+            | b"Redact"
+    ) {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(kind);
+    hash.update([0]);
+    if let Some(name) = annot
+        .get_deref(b"NM", doc)
+        .ok()
+        .and_then(|v| v.as_str().ok())
+        .filter(|s| !s.is_empty())
+    {
+        hash.update(b"N");
+        hash.update(name);
+    } else {
+        hash.update(b"R");
+        let rect = annot.get_deref(b"Rect", doc).ok()?.as_array().ok()?;
+        let rect: &[_; 4] = rect.as_slice().try_into().ok()?;
+        for component in rect {
+            let value = doc.dereference(component).ok()?.1.as_float().ok()?;
+            if !value.is_finite() {
+                return None;
+            }
+            hash.update(if value == 0.0 { 0u32 } else { value.to_bits() }.to_be_bytes());
+        }
+        if let Ok(date) = annot
+            .get_deref(b"CreationDate", doc)
+            .and_then(Object::as_str)
+        {
+            hash.update(date);
+        }
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
+pub(crate) fn validate_page(
+    path: &Path,
+    page: u32,
+    annotation: Option<&str>,
+) -> Result<(), RpinError> {
+    if page == 0 {
+        return Err(RpinError::invalid("PDF pages start at 1"));
+    }
+    if !crate::opener::is_pdf_path(&path.to_string_lossy()) {
+        return Err(RpinError::unsupported("PDF selectors require a PDF file"));
+    }
+    let (doc, pages) = read_pages(path).map_err(|error| {
+        RpinError::missing_file(format!(
+            "cannot verify PDF page {page} in '{}': {error}",
+            path.display()
+        ))
+    })?;
+    let count = pages.len();
+    let Some(&id) = pages.get((page - 1) as usize) else {
+        let unit = if count == 1 { "page" } else { "pages" };
+        return Err(RpinError::missing_file(format!(
+            "requested page {page}, but '{}' has {count} {unit}",
+            path.display()
+        )));
+    };
+    if let Some(fingerprint) = annotation {
+        validate_annotation(&doc, id, page, fingerprint)?;
+    }
+    Ok(())
+}
+
+fn read_pages(path: &Path) -> Result<(Document, Vec<ObjectId>), lopdf::Error> {
+    // /Count can be stale, and lopdf's page_iter() yields placeholders for missing children.
+    let doc = lopdf::Document::load(path)?;
+    let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            return Err(lopdf::Error::ReferenceCycle(id));
+        }
+        let node = doc.get_dictionary(id)?;
+        match node.get_type()? {
+            b"Page" if id != root => pages.push(id),
+            b"Pages" => {
+                for child in node.get_deref(b"Kids", &doc)?.as_array()?.iter().rev() {
+                    pending.push(child.as_reference()?);
+                }
+            }
+            _ => return Err(lopdf::Error::Syntax("invalid PDF page tree".into())),
+        }
+    }
+    Ok((doc, pages))
+}

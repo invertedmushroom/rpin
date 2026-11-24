@@ -38,11 +38,13 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 | `t=s` / `t=npt:s` | W3C Media Fragments URI 1.0 | Start timestamp in Normal Play Time | Non-negative seconds (`125.5`), `mm:ss[.mmm]`, or `hh:mm:ss[.mmm]` (`mm, ss < 60`), at most 3 fractional digits; canonicalized to seconds (`#t=134`) |
 | `t=s,e` / `t=npt:s,e` | W3C Media Fragments URI 1.0 | Bounded time range | End greater than start; both `s` and `e` accept seconds, `mm:ss`, or `hh:mm:ss` |
 | `xywh=x,y,w,h` / `xywh=pixel:x,y,w,h` | W3C Media Fragments URI 1.0 | Image region in oriented pixels | Non-negative `x` and `y`, positive `w` and `h`, all `u32`; canonicalized to `#xywh=x,y,w,h` |
-| `annot=<id>` *(reserved)* | W3C Web Annotation `FragmentSelector` | PDF or registry annotation identifier | 1–128 ASCII characters in `[A-Za-z0-9._-]`; valid syntax returns `unsupported_fragment` (`11`) until annotation resolution is implemented |
+| `annot=v1.<page>.<digest>` | Rootpin | Saved PDF markup annotation | Physical page and SHA-256 annotation fingerprint. Capture and resolution require one matching mark on that page. Missing or ambiguous matches return `missing_file` (22). |
+
+For a v1 annotation, the digest covers its PDF subtype and its nonempty embedded name (/NM). An unnamed mark uses the subtype, raw PDF rectangle and creation date when present. Page moves and changes to these identifying fields can invalidate a link. The whole-file fingerprint is verified separately.
 
 No whitespace, signs, exponent notation, `NaN`, or `Infinity` is allowed in numeric fragments. Timestamp canonicalization strips optional `npt:`, converts `mm:ss` / `hh:mm:ss` to seconds, and trims leading zeros and trailing fractional zeros. Spatial canonicalization strips optional `pixel:`. Overflow is rejected.
 
-The reserved `annot=<id>`, `page=label:...`, W3C `xywh=percent:...` / `xywh=pct:...`, and W3C `t=smpte:...` / `t=clock:...` selectors and other unknown selectors return `unsupported_fragment` (`11`) rather than silently falling back to page 1 or whole-file views. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference` (`10`).
+Other annotation ID formats and the reserved `page=label:...`, W3C `xywh=percent:...` / `xywh=pct:...`, and W3C `t=smpte:...` / `t=clock:...` selectors and other unknown selectors return `unsupported_fragment` (`11`) rather than silently falling back to page 1 or whole-file views. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference` (`10`).
 
 ## Intra-repo vs. external linking policy
 
@@ -71,7 +73,7 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 | Kind | Exit code | Stage | Meaning |
 | --- | --- | --- | --- |
 | `invalid_reference` | 10 | parse / cli | Malformed scheme, identity, path, revision, selector, or command constraint |
-| `unsupported_fragment` | 11 | parse / open | Unknown, reserved (`annot=<id>`, `page=label:...`), or media-mismatched fragment selector |
+| `unsupported_fragment` | 11 | parse / open | Unknown, reserved (`page=label:...`), or media-mismatched fragment selector |
 | `unknown_asset` | 20 | resolve | Asset alias, ID, or reverse-lookup path does not exist in the registry |
 | `unmapped_root` | 21 | resolve | Storage root is unmapped or its mapped directory is missing |
 | `missing_file` | 22 | resolve / capture | Registered file/member is missing, escapes root, or fails SHA-256 verification. An unpinned standalone fingerprint mismatch names the file and gives the asset-specific `rpin revalidate` command. |

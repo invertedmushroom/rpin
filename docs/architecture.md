@@ -61,7 +61,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/main.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) | Delegates to `registry` / `audit` / `manifest` / `protocol` |
 | `src/bin/rpin-open.rs` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |
 | `editors/vscode-rpin/` | VS Code selection capture and range selection in pinned Git tabs | Invokes `rpin capture --lines ... --json` and reads the range from the opened Git URI |
-| `editors/sumatrapdf/` | `SumatraPDF` `ExternalViewers` integration for capturing the currently viewed PDF page (`--page %p`) | Invokes `rpin-open capture "%1" --page %p [--markdown] --copy` |
+| `editors/sumatrapdf/`, `src/pdf.rs` | Native SumatraPDF annotation selection, page shortcuts, saved markup matching and physical page validation | Viewer owns selection and edits. Rootpin reads PDF dictionaries and verifies the link |
 | `tests/parse_cli.rs` | CLI `parse` output and exit code tests | None |
 | `tests/registry_and_open_cli.rs` | Core registration, moved root, `relink`, quarantine, UTF-8 folder members, and protocol install tests | Temporary directories and isolated registry keys |
 | `tests/capture_and_git_cli.rs` | `root list`, `list`, `alias retire`, `capture` (standalone vs. `--folder-member`), VS Code `#L`, and Git `@<revision>` pinning tests | Temporary directories and Git repositories |

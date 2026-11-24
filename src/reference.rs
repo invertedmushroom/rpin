@@ -23,6 +23,10 @@ pub enum Fragment {
     PdfPage {
         page: u32,
     },
+    PdfAnnotation {
+        page: u32,
+        fingerprint: String,
+    },
     Lines {
         start: u32,
         end: u32,
@@ -457,6 +461,18 @@ fn parse_fragment(raw: &str) -> Result<Fragment, ParseError> {
         {
             return Err(ParseError::invalid("invalid PDF annotation identifier"));
         }
+        if let Some(locator) = annot.strip_prefix("v1.") {
+            let (page, digest) = locator
+                .split_once('.')
+                .ok_or_else(|| ParseError::invalid("expected annotation page and fingerprint"))?;
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ParseError::invalid("invalid annotation fingerprint"));
+            }
+            return Ok(Fragment::PdfAnnotation {
+                page: positive(page)?,
+                fingerprint: digest.to_ascii_lowercase(),
+            });
+        }
         return Err(ParseError::unsupported());
     }
     if let Some(lines) = raw.strip_prefix('L') {
@@ -542,6 +558,9 @@ impl fmt::Display for Reference {
         }
         match &self.fragment {
             Some(Fragment::PdfPage { page }) => write!(f, "#page={page}")?,
+            Some(Fragment::PdfAnnotation { page, fingerprint }) => {
+                write!(f, "#annot=v1.{page}.{fingerprint}")?;
+            }
             Some(Fragment::Lines { start, end }) if start == end => write!(f, "#L{start}")?,
             Some(Fragment::Lines { start, end }) => write!(f, "#L{start}-L{end}")?,
             Some(Fragment::Time { start_ms, end_ms }) => {

@@ -96,6 +96,7 @@ Both opaque (`rpin:<asset>...`) and authority (`rpin://<asset>...`) forms are ac
 | **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Opens committed text in a read-only VS Code Git tab. The Rootpin extension selects the cited lines. |
 | **Folder member** | `/<member/path>` | `rpin:job-2026-10/038.jpg` | Contained member inside a tracked folder asset |
 | **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142` (validates page count) |
+| **Saved PDF annotation** | `#annot=v1.<page>.<fingerprint>` | Copy from the Annotations window | Selects the matching mark in [SumatraPDF for Rootpin](editors/sumatrapdf/README.md) |
 | **Line / range** | `#L<start>[-L<end>]` | `rpin:ladder#L220-L246` | Opens `VS Code --goto <path>:<start>:1` (validates bounds) |
 | **Media time** | `#t=[npt:]<s>[,<e>]` | `rpin:training#t=02:05,02:55` | Opens `mpv` at start/end interval (W3C Media Fragments) |
 | **Image region** | `#xywh=[pixel:]x,y,w,h` | `rpin:wiring#xywh=120,80,340,210` | EXIF-aware bounds check; opens via `RPIN_IMAGE_VIEWER` |
@@ -154,7 +155,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 ## Editor & OS Integrations
 
 - **VS Code** — [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) adds **Rootpin: Copy Reference to Selection** and **Rootpin: Copy Git-Pinned Reference to Selection**, with dirty-buffer protection so line numbers always match the saved file on disk.
-- **SumatraPDF** — [`editors/sumatrapdf/`](editors/sumatrapdf/README.md) configures `ExternalViewers` shortcuts (`Ctrl+Shift+C` / `Ctrl+Shift+M`) to capture the currently viewed PDF page (`--page %p`) silently via `rpin-open.exe`.
+- **SumatraPDF** — Copy page links with the existing shortcuts, or select a saved mark in the [Rootpin-enabled Annotations window](editors/sumatrapdf/README.md) to copy and reopen an annotation link.
 - **mpv** — Copy the current audio or video timestamp as an `rpin:` link with `Ctrl+Shift+C` or as Markdown with `Ctrl+Shift+M`. [Install the mpv script](editors/mpv/README.md).
 - **Windows Explorer** — `rpin install-context-menu` adds file and folder actions. Capturing a file outside registered roots prompts you to pick its storage root folder, logical name, and optional tags before copying the reference.
 - **Markdown Frontmatter** — Registering a `.md` file automatically extracts `title` and `tags` from YAML frontmatter (read-only) unless overridden by CLI flags.
@@ -246,7 +247,6 @@ Core identity, resolution, capture, history, audit/repair/revalidation, policy, 
 
 - Live click-through validation across Obsidian, Logseq, Joplin, OneNote, and browsers.
 - Shared read-only PDF page/region PNG rendering (`snapshot-on-copy` and plugin live previews).
-- Verified PDF annotation resolution (`#annot=<id>`, see [`docs/plan/annot.md`](docs/plan/annot.md)).
 - Scoped, read-only stdio MCP server backed by the same Rust core.
 
 ---

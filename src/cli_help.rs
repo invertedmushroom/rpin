@@ -47,6 +47,7 @@ Cross-Machine Portability:
 Environment Variables:
   RPIN_DB             Override default registry path
   RPIN_SUMATRAPDF     Override SumatraPDF executable path
+  RPIN_SUMATRAPDF_ANNOTATIONS  Override annotation-capable SumatraPDF executable
   RPIN_VSCODE         Override VS Code executable path
   RPIN_MPV            Override mpv executable path (for #t= media fragments)
   RPIN_IMAGE_VIEWER   Configure image viewer for #xywh= region fragments
@@ -152,6 +153,7 @@ Options:
   --folder-member        Address via an enclosing folder asset instead of standalone
   --confirm-changes      Offer Windows confirmation for changed files (JSON null on cancel)
   --page <N>             PDF 1-based page fragment (#page=N)
+  --annotation <id>      Saved PDF mark selected in the Sumatra Annotations window
   --lines <L>            Line or range fragment (e.g. 42 or 220-246 -> #L220-L246)
   --time <T>             W3C media time fragment (e.g. 125,175 or 02:05,02:55)
   --xywh <R>             Image pixel region fragment (x,y,w,h)
@@ -225,9 +227,10 @@ Options:
   --dry-run   Print the LaunchPlan JSON without spawning a viewer process
 
 Notes:
-  PDFs open in SumatraPDF (#page=N), text/code in VS Code (#Lx-Ly), video/audio
-  in mpv (#t=), images with RPIN_IMAGE_VIEWER (#xywh=), and quarantined or
-  unhandled targets are revealed safely in the file manager.";
+  PDF pages open in SumatraPDF (#page=N). Saved marks open in the Annotations
+  window of SumatraPDF for Rootpin (#annot=<id>). Text/code opens in VS Code
+  (#Lx-Ly), video/audio in mpv (#t=), and images with RPIN_IMAGE_VIEWER
+  (#xywh=). Quarantined or unhandled targets are revealed in the file manager.";
 
 const HELP_HISTORY: &str = "\
 Inspect durable capture history or recopy a saved capture without clipboard polling.

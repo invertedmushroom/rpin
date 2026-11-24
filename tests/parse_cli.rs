@@ -89,3 +89,17 @@ fn help_flags_and_subcommand_help_exit_zero_on_stdout() {
     let stderr = String::from_utf8(unknown.stderr).unwrap();
     assert!(stderr.contains("rpin --help"), "{stderr}");
 }
+#[test]
+fn saved_annotation_selector_round_trips() {
+    let reference = format!("rpin:manual#annot=v1.2.{}", "ab".repeat(32));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .args(["parse", &reference])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), reference);
+}

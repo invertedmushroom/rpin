@@ -1017,3 +1017,99 @@ fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
         }
     }
 }
+#[test]
+fn annotation_links_require_one_saved_match_on_the_specified_page() {
+    use lopdf::{Document, Object, dictionary};
+    use sha2::{Digest, Sha256};
+
+    let env = TestEnv::new();
+    let path = env.root().join("drawing.pdf");
+    let write_marks = |count| {
+        let mut doc = Document::load_mem(&blank_pdf(2)).unwrap();
+        let mut marks = Vec::new();
+        for _ in 0..count {
+            let id = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Square", "NM" => Object::string_literal("mark-1"),
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 20.into()],
+            });
+            marks.push(Object::Reference(id));
+        }
+        doc.get_dictionary_mut((4, 0))
+            .unwrap()
+            .set("Annots", Object::Array(marks));
+        doc.save(&path).unwrap();
+    };
+    write_marks(1);
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let digest = format!("{:x}", Sha256::digest(b"Square\0Nmark-1"));
+    let capture = |page| {
+        vec![
+            "capture".to_owned(),
+            path.to_str().unwrap().to_owned(),
+            "--annotation".to_owned(),
+            format!("v1.{page}.{digest}"),
+        ]
+    };
+    env.run_err(capture(1), 22, "missing_file");
+    let reference = env.run_text(capture(2));
+    assert_eq!(env.run_json(["resolve", &reference])["fragment"]["page"], 2);
+    write_marks(2);
+    env.run_text(["revalidate", reference.split('#').next().unwrap()]);
+    let error = env.run_err(["open", "--dry-run", &reference], 22, "missing_file");
+    assert!(error.contains("multiple"), "{error}");
+    write_marks(0);
+    env.run_text(["revalidate", reference.split('#').next().unwrap()]);
+    env.run_err(["resolve", &reference], 22, "missing_file");
+}
+
+#[test]
+fn unnamed_annotation_survives_object_renumbering_but_detects_a_moved_mark() {
+    use lopdf::{Document, Object, dictionary};
+    use sha2::{Digest, Sha256};
+
+    let env = TestEnv::new();
+    let path = env.root().join("marks.pdf");
+    let save = |object_number, x| {
+        let mut doc = Document::load_mem(&blank_pdf(1)).unwrap();
+        let id = (object_number, 0);
+        doc.set_object(
+            id,
+            dictionary! {
+                "Subtype" => "Square", "Rect" => vec![x, 2.into(), 10.into(), 20.into()],
+                "CreationDate" => Object::string_literal("D:20260101"),
+            },
+        );
+        doc.max_id = object_number;
+        doc.get_dictionary_mut((3, 0))
+            .unwrap()
+            .set("Annots", Object::Array(vec![Object::Reference(id)]));
+        doc.save(&path).unwrap();
+    };
+    save(4, 1.5.into());
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let mut hash = Sha256::new();
+    hash.update(b"Square\0R");
+    for coord in [1.5f32, 2.0, 10.0, 20.0] {
+        hash.update(coord.to_be_bytes());
+    }
+    hash.update(b"D:20260101");
+    let id = format!("v1.1.{:x}", hash.finalize());
+    let link = env.run_text([
+        "capture",
+        path.to_str().unwrap(),
+        "--alias",
+        "marks",
+        "--annotation",
+        &id,
+    ]);
+    save(7, 1.5.into());
+    env.run_err(["resolve", &link], 22, "missing_file");
+    env.run_text(["revalidate", "marks"]);
+    assert_eq!(
+        env.run_json(["resolve", &link])["canonical_reference"],
+        link
+    );
+    save(7, 3.into());
+    env.run_text(["revalidate", "marks"]);
+    env.run_err(["resolve", &link], 22, "missing_file");
+}
