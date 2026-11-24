@@ -91,22 +91,36 @@ fn capture_file(db_path: &Path, path: &Path, flags: &[String]) -> Result<(), Rpi
     Ok(())
 }
 
+#[cfg(windows)]
 fn pick_root_folder(file: &Path) -> Result<Option<PathBuf>, RpinError> {
     let parent = file
         .parent()
         .ok_or_else(|| RpinError::invalid("capture file has no parent folder"))?;
-    let mut command = windows_powershell();
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Sta",
-            "-Command",
-            include_str!("pick-root.ps1"),
-        ])
-        .env("RPIN_INITIAL_FOLDER", parent)
-        .env("RPIN_CAPTURE_FILE", file);
-    Ok(read_dialog(&mut command)?.map(Into::into))
+    let folder = rpin::registry::external_path(parent.to_string_lossy().into_owned());
+    let title = format!(
+        "Choose a storage folder for {}",
+        file.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let dialog = wfd::DialogParams {
+        folder: &folder,
+        title: &title,
+        options: wfd::FOS_PICKFOLDERS | wfd::FOS_FORCEFILESYSTEM | wfd::FOS_PATHMUSTEXIST,
+        ..Default::default()
+    };
+    match wfd::open_dialog(dialog) {
+        Ok(selection) => Ok(Some(selection.selected_file_path)),
+        Err(wfd::DialogError::UserCancelled) => Ok(None),
+        Err(error) => Err(RpinError::handler_unavailable(format!(
+            "Windows could not select a storage folder: {error:?}"
+        ))),
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_root_folder(_: &Path) -> Result<Option<PathBuf>, RpinError> {
+    Err(RpinError::handler_unavailable(
+        "interactive folder tracking is currently available from Windows Explorer",
+    ))
 }
 
 fn track_folder(

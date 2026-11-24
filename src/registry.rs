@@ -21,11 +21,11 @@ pub use crate::metadata::{
     extract_markdown_frontmatter, parse_tag, parse_tag_list, validate_notes, validate_title,
 };
 
-pub use fs_util::{canonicalize_clean, path_is_within};
+pub use fs_util::{canonicalize_clean, external_path, path_is_within};
 pub(crate) use fs_util::{
-    compute_bytes_sha256, compute_file_sha256, current_unix_seconds, external_path,
-    extract_mtime_ns, join_relative, relative_components_within, sha256_reader,
-    validate_file_fragment, validate_line_reader,
+    compute_bytes_sha256, compute_file_sha256, current_unix_seconds, extract_mtime_ns,
+    join_relative, relative_components_within, sha256_reader, validate_file_fragment,
+    validate_line_reader,
 };
 pub(crate) use scan::{RelocationMatches, ScannedRoot, ensure_location_available};
 pub(crate) use store::{

@@ -30,6 +30,7 @@ unicode-normalization = "0.1"
 
 [target."cfg(windows)".dependencies]
 clipboard-win = "5.4"
+wfd = "0.1.8"
 windows_file_manager = { package = "opener", version = "0.8.5", features = ["reveal"] }
 winreg = { version = "0.56", features = ["transactions"] }
 

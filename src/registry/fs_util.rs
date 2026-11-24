@@ -21,19 +21,35 @@ use crate::reference::Fragment;
 pub fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
     let canonical = fs::canonicalize(path)?;
     #[cfg(windows)]
-    {
-        if let Some(raw) = canonical.to_str()
-            && let Some(stripped) = raw.strip_prefix(r"\\?\")
-            && !stripped.starts_with(r"UNC\")
-        {
-            return Ok(PathBuf::from(stripped));
-        }
-    }
+    let canonical = normalize_windows_path(canonical);
     Ok(canonical)
 }
 
+#[cfg(windows)]
+fn normalize_windows_path(canonical: PathBuf) -> PathBuf {
+    // Windows returns a bare verbatim UNC prefix for a share root. Its
+    // children have a RootDir component after that prefix in Rust paths.
+    let mut parts = canonical.components();
+    if let Some(Component::Prefix(prefix)) = parts.next()
+        && matches!(prefix.kind(), std::path::Prefix::VerbatimUNC(_, _))
+        && parts.next().is_none()
+    {
+        let mut root = canonical.into_os_string();
+        root.push(r"\");
+        return PathBuf::from(root);
+    }
+    if let Some(raw) = canonical.to_str()
+        && let Some(stripped) = raw.strip_prefix(r"\\?\")
+        && !stripped.starts_with(r"UNC\")
+    {
+        return PathBuf::from(stripped);
+    }
+    canonical
+}
+
 /// Format ordinary UNC paths for callers and the Windows shell after verification.
-pub(crate) fn external_path(path: String) -> String {
+#[must_use]
+pub fn external_path(path: String) -> String {
     #[cfg(windows)]
     if let Some(share_path) = path.strip_prefix(r"\\?\UNC\") {
         let ordinary = format!(r"\\{share_path}");
@@ -230,7 +246,22 @@ pub(crate) fn current_unix_seconds() -> i64 {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::external_path;
+    use super::{external_path, normalize_windows_path, relative_components_within};
+    use std::path::Path;
+
+    #[test]
+    fn bare_unc_share_contains_its_direct_children() {
+        let child = Path::new(r"\\?\UNC\server\share\paper.pdf");
+        for spelling in [r"\\?\UNC\server\share", r"\\?\UNC\server\share\"] {
+            let root = normalize_windows_path(spelling.into());
+            assert_eq!(
+                relative_components_within(child, &root).unwrap(),
+                ["paper.pdf"]
+            );
+            let sibling = Path::new(r"\\?\UNC\server\share-two\paper.pdf");
+            assert!(relative_components_within(sibling, &root).is_none());
+        }
+    }
 
     #[test]
     fn ordinary_unc_spelling_preserves_verbatim_only_names_and_long_paths() {

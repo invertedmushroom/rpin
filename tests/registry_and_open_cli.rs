@@ -372,7 +372,8 @@ fn network_share_paths_reach_resolve_lookup_and_explorer_in_unc_form() {
     let Prefix::Disk(drive) = prefix.kind() else {
         return;
     };
-    let mut share = PathBuf::from(format!(r"\\localhost\{}$", char::from(drive)));
+    let share_root = PathBuf::from(format!(r"\\localhost\{}$", char::from(drive)));
+    let mut share = share_root.clone();
     for component in components {
         if let Component::Normal(part) = component {
             share.push(part);
@@ -386,6 +387,23 @@ fn network_share_paths_reach_resolve_lookup_and_explorer_in_unc_form() {
     let file = folder.join("črni diagram.png");
     fs::create_dir(local.join("shared docs")).unwrap();
     fs::write(local.join("shared docs").join("črni diagram.png"), b"image").unwrap();
+    let track = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .args(["track-folder", share_root.to_str().unwrap()])
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .env("RPIN_TRACK_ROOT_NAME", "whole-share")
+        .output()
+        .unwrap();
+    assert!(track.status.success(), "track-folder {}", track.status);
+    let whole_share = env.run_json(["capture", file.to_str().unwrap(), "--json"]);
+    assert_eq!(whole_share["root"], "whole-share");
+    assert_eq!(
+        env.run_json([
+            "resolve",
+            whole_share["canonical_reference"].as_str().unwrap()
+        ])["location"]["resolved_path"],
+        file.to_str().unwrap()
+    );
     env.run_text(["root", "add", "share", share.to_str().unwrap()]);
     env.run_text(["add", folder.to_str().unwrap(), "--alias", "docs"]);
     let member = env.run_json([
