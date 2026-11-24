@@ -1,3 +1,7 @@
+#[path = "support/pdf.rs"]
+mod pdf;
+use pdf::blank_pdf;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -107,7 +111,7 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     let root_a = env.root().join("storage_a").join("manuals");
     let pdf_a = root_a.join("okuma").join("osp-p300.pdf");
     fs::create_dir_all(pdf_a.parent().unwrap()).unwrap();
-    fs::write(&pdf_a, b"%PDF-1.7 okuma service manual page 142").unwrap();
+    fs::write(&pdf_a, blank_pdf(142)).unwrap();
 
     // 1. Register root `manuals` at `root_a`.
     let root_out = env.run_text(["root", "add", "manuals", root_a.to_str().unwrap()]);
@@ -377,7 +381,7 @@ fn quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer() {
     let root_dir = env.root().join("incoming");
     fs::create_dir_all(&root_dir).unwrap();
     let pdf_path = root_dir.join("vendor-drop.pdf");
-    fs::write(&pdf_path, b"%PDF-1.7 untrusted file").unwrap();
+    fs::write(&pdf_path, blank_pdf(5)).unwrap();
 
     env.run_text(["root", "add", "incoming", root_dir.to_str().unwrap()]);
     env.run_text([
@@ -413,7 +417,7 @@ fn folder_reference_inherits_a_stricter_standalone_member_policy() {
     let folder = root_dir.join("incoming");
     fs::create_dir_all(&folder).unwrap();
     let pdf = folder.join("vendor.pdf");
-    fs::write(&pdf, b"%PDF-1.7 vendor").unwrap();
+    fs::write(&pdf, blank_pdf(3)).unwrap();
     env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
     env.run_text(["add", folder.to_str().unwrap(), "--alias", "incoming"]);
     env.run_text([
@@ -502,7 +506,7 @@ fn error_exit_codes_cover_unknown_asset_missing_handler_and_invalid_fragments() 
     let root_dir = env.root().join("manuals");
     fs::create_dir_all(&root_dir).unwrap();
     let pdf = root_dir.join("doc.pdf");
-    fs::write(&pdf, b"%PDF-1.7 doc").unwrap();
+    fs::write(&pdf, blank_pdf(1)).unwrap();
 
     env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
     env.run_text(["add", pdf.to_str().unwrap(), "--alias", "doc-pdf"]);
@@ -747,7 +751,7 @@ fn batch_resolve_and_mime_detection_report_structured_outcomes() {
     fs::create_dir_all(&docs_dir).unwrap();
     let pdf = docs_dir.join("plc.pdf");
     let md = docs_dir.join("truth-tables.md");
-    fs::write(&pdf, b"%PDF-1.7 sfm276 sfm277").unwrap();
+    fs::write(&pdf, blank_pdf(18)).unwrap();
     fs::write(&md, b"# Okuma Truth Tables\nStep 14\n").unwrap();
 
     env.run_text(["root", "add", "docs", docs_dir.to_str().unwrap()]);
@@ -806,7 +810,7 @@ fn quarantined_directory_propagates_to_contained_standalone_files_across_overlap
     fs::create_dir_all(&nested_dir).unwrap();
     let drop_pdf = nested_dir.join("schematic.pdf");
     let safe_pdf = root_dir.join("safe.pdf");
-    fs::write(&drop_pdf, b"%PDF-1.7 untrusted drop").unwrap();
+    fs::write(&drop_pdf, blank_pdf(2)).unwrap();
     fs::write(&safe_pdf, b"%PDF-1.7 safe manual").unwrap();
 
     env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
@@ -862,7 +866,7 @@ fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
     let secret_pdf = locked_dir.join("secret.pdf");
     let healthy_pdf = root_dir.join("okuma.pdf");
     fs::write(&secret_pdf, b"%PDF-1.7 confidential drop").unwrap();
-    fs::write(&healthy_pdf, b"%PDF-1.7 okuma service manual").unwrap();
+    fs::write(&healthy_pdf, blank_pdf(1)).unwrap();
 
     env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);
     env.run_text([
@@ -936,7 +940,7 @@ fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
     fs::create_dir_all(&root_dir).unwrap();
     let long_file = root_dir.join("very-long-quarantined-document.pdf");
     let alias_link = root_dir.join("alternate-hardlink-name.pdf");
-    fs::write(&long_file, b"%PDF-1.7 quarantined identity bytes").unwrap();
+    fs::write(&long_file, blank_pdf(1)).unwrap();
     fs::hard_link(&long_file, &alias_link).unwrap();
 
     env.run_text(["root", "add", "manuals", root_dir.to_str().unwrap()]);

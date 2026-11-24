@@ -1,7 +1,7 @@
 # Design Note — PDF Annotations, Source-Asset Protection, and Document Revision Policy
 
 > **Status:** Design note integrated into [`product-roadmap.md`](product-roadmap.md) and [`product-vision.md`](product-vision.md); `#annot=<id>` selector syntax reserved in [`../contracts/reference-syntax.md`](../contracts/reference-syntax.md) and explicit hash revalidation implemented via `rpin revalidate`.  
-> **Updated:** 2026-11-04
+> **Updated:** 2026-11-24
 
 PDF annotations can be referenced, and we should support them. They are a natural extension of the project's purpose: linking to precise locations and information inside existing files.
 
@@ -21,6 +21,12 @@ rpin:machine-manual#annot=abc123
 *(Note: `#annot=<id>` is reserved in `src/reference.rs` so malformed annotation IDs return `invalid_reference` (10) and valid annotation selectors return `unsupported_fragment` (11) until an annotation-capable viewer or picker is wired up.)*
 
 The second link opens the document and navigates to the particular annotation, ideally selecting or highlighting it. For example, a technician can highlight a tolerance in a machine manual, add a comment, and copy a durable link directly to that annotation.
+
+### SumatraPDF save experiment
+
+On a copy of a 41-page PDF, SumatraPDF 3.6.1 added a square and saved it. All eight original markup annotations retained their page, subtype, rectangle, and indirect object number. The eight markups and the new square all lacked a `/NM` name. The comparison excludes PDF links and popup objects.
+
+A separate full rewrite of the saved copy with PyMuPDF renumbered all nine annotation objects. Each annotation could still be matched uniquely in this sample by page, subtype, and rectangle. Overlapping annotations or moved marks could defeat that match. Keep `#annot=<id>` reserved until a resolver can recognize the intended annotation after edits and report an ambiguous match.
 
 ### Important technical considerations
 

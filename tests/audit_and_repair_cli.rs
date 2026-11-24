@@ -6,6 +6,10 @@ use rpin::application::{Application, TrackRootRequest};
 use serde_json::Value;
 use tempfile::TempDir;
 
+#[path = "support/pdf.rs"]
+mod pdf;
+use pdf::blank_pdf;
+
 struct TestEnv {
     temp: TempDir,
     db_path: PathBuf,
@@ -101,10 +105,80 @@ impl TestEnv {
 }
 
 #[test]
+fn missing_pdf_page_never_reaches_capture_history_clipboard_or_viewer() {
+    let env = TestEnv::new();
+    let file = env.root().join("manual.pdf");
+    fs::write(&file, blank_pdf(1)).unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    fs::write(&env.clipboard_file, "previous link").unwrap();
+
+    let error = env.run_err(
+        [
+            "capture",
+            file.to_str().unwrap(),
+            "--alias",
+            "manual",
+            "--page",
+            "2",
+            "--copy",
+        ],
+        22,
+        "missing_file",
+    );
+    assert!(error.contains("page 2"), "{error}");
+    assert!(error.contains("1 page"), "{error}");
+    assert_eq!(env.run_json(["history"]), serde_json::json!([]));
+    assert_eq!(
+        fs::read_to_string(&env.clipboard_file).unwrap(),
+        "previous link"
+    );
+    env.run_err(["resolve", "rpin:manual"], 20, "unknown_asset");
+
+    env.run_text([
+        "capture",
+        file.to_str().unwrap(),
+        "--alias",
+        "manual",
+        "--page",
+        "1",
+    ]);
+    assert_eq!(
+        env.run_err(
+            ["open", "--dry-run", "rpin:manual#page=2"],
+            22,
+            "missing_file"
+        ),
+        error
+    );
+}
+
+#[test]
+fn pdf_page_bounds_use_physical_pages_and_require_a_readable_tree() {
+    let env = TestEnv::new();
+    let file = env.root().join("manual.pdf");
+    let capture = || {
+        env.run_err(
+            ["capture", file.to_str().unwrap(), "--page", "2"],
+            22,
+            "missing_file",
+        )
+    };
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let pdf = String::from_utf8(blank_pdf(1))
+        .unwrap()
+        .replace("/Count 1", "/Count 9");
+    fs::write(&file, pdf).unwrap();
+    assert!(capture().contains("1 page"));
+    fs::write(&file, b"unreadable PDF").unwrap();
+    assert!(capture().contains("cannot verify PDF page 2"));
+    env.run_text(["capture", file.to_str().unwrap()]);
+}
+
+#[test]
 fn confirmation_applies_only_to_the_file_version_shown() {
     let env = TestEnv::new();
     let file = env.root().join("manual.pdf");
-    fs::write(&file, b"original").unwrap();
+    fs::write(&file, blank_pdf(2)).unwrap();
     env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
     let reference = env.run_text([
         "capture",
@@ -120,16 +194,16 @@ fn confirmation_applies_only_to_the_file_version_shown() {
             .content_change
             .expect("the GUI can offer this specific version")
     };
-    fs::write(&file, b"first edit").unwrap();
+    fs::write(&file, blank_pdf(3)).unwrap();
     let first = mismatch();
-    fs::write(&file, b"other edit").unwrap();
+    fs::write(&file, blank_pdf(4)).unwrap();
     let mut registry = rpin::registry::Registry::open(&env.db_path).unwrap();
     registry.accept_content_change(&first).unwrap();
     let second = mismatch();
     assert_ne!(first, second);
     // A concurrent acceptance changes the baseline, even if the observed bytes return.
     env.run_text(["revalidate", "manual"]);
-    fs::write(&file, b"first edit").unwrap();
+    fs::write(&file, blank_pdf(3)).unwrap();
     registry.accept_content_change(&first).unwrap();
     let pending = mismatch();
     // A remapped root can contain identical bytes at a different displayed path.
@@ -223,7 +297,7 @@ fn capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end(
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
     let pdf = manuals_dir.join("spindle.pdf");
-    fs::write(&pdf, b"%PDF-1.7 spindle manual").unwrap();
+    fs::write(&pdf, blank_pdf(142)).unwrap();
 
     env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
 
@@ -321,7 +395,7 @@ fn capture_history_survives_a_later_clipboard_failure() {
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
     let pdf = manuals_dir.join("history.pdf");
-    fs::write(&pdf, b"%PDF-1.7 history").unwrap();
+    fs::write(&pdf, blank_pdf(9)).unwrap();
     env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
 
     let unusable_clipboard = env.root().join("clipboard-directory");
@@ -392,7 +466,7 @@ fn windowless_capture_tracks_only_a_confirmed_containing_folder() {
     fs::create_dir_all(&parent).unwrap();
     fs::create_dir(&sibling).unwrap();
     let file = parent.join("skica.pdf");
-    fs::write(&file, b"sketch").unwrap();
+    fs::write(&file, blank_pdf(7)).unwrap();
     let capture = |folder: &Path, name: Option<&str>, tags: Option<&str>| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
         cmd.args([
@@ -637,11 +711,7 @@ fn repair_dry_run_ambiguity_and_revalidate_handle_moves_and_in_place_edits() {
     );
 
     // 5. Simulate an in-place PDF annotation save (`hash_mismatch`) and explicit `rpin revalidate`.
-    fs::write(
-        &moved_pdf,
-        b"%PDF-1.7 okuma original bytes + embedded highlight annotation",
-    )
-    .unwrap();
+    fs::write(&moved_pdf, blank_pdf(1)).unwrap();
 
     // `resolve` must refuse to silently open modified content (`missing_file` 22).
     env.run_err(["resolve", "rpin:okuma-svc"], 22, "missing_file");
@@ -1105,7 +1175,7 @@ fn policy_command_tightens_sensitivity_license_and_quarantine_and_refuses_downgr
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
     let vendor_pdf = manuals_dir.join("vendor-drop.pdf");
-    fs::write(&vendor_pdf, b"%PDF-1.7 untrusted vendor file").unwrap();
+    fs::write(&vendor_pdf, blank_pdf(1)).unwrap();
 
     env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
     let added = env.run_text(["add", vendor_pdf.to_str().unwrap(), "--alias", "vendor-pdf"]);

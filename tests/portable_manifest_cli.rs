@@ -1,3 +1,7 @@
+#[path = "support/pdf.rs"]
+mod pdf;
+use pdf::blank_pdf;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -169,7 +173,7 @@ fn seed_machine_a(machine_a: &TestMachine, okuma_bytes: &[u8]) -> (String, PathB
 #[test]
 fn portable_manifest_export_and_import_across_machines_with_root_remapping_and_absent_files() {
     let machine_a = TestMachine::new();
-    let okuma_bytes = b"%PDF-1.7 okuma osp-p300 service manual";
+    let okuma_bytes = &blank_pdf(142);
     let (okuma_id, manifest_path) = seed_machine_a(&machine_a, okuma_bytes);
 
     let machine_b = TestMachine::new();

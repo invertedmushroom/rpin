@@ -128,6 +128,7 @@ pub(crate) fn validate_file_fragment(
     fragment: Option<&Fragment>,
 ) -> Result<(), RpinError> {
     match fragment {
+        Some(Fragment::PdfPage { page }) => validate_pdf_page(path, *page),
         Some(Fragment::Lines { start, end }) => validate_line_fragment(path, *start, *end),
         Some(Fragment::ImageRegion {
             x,
@@ -137,6 +138,51 @@ pub(crate) fn validate_file_fragment(
         }) => crate::opener::validate_image_region_fragment(path, *x, *y, *width, *height),
         _ => Ok(()),
     }
+}
+
+fn validate_pdf_page(path: &Path, page: u32) -> Result<(), RpinError> {
+    if !crate::opener::is_pdf_path(&path.to_string_lossy()) {
+        return Err(RpinError::unsupported("#page requires a PDF file"));
+    }
+    let count = pdf_page_count(path).map_err(|error| {
+        RpinError::missing_file(format!(
+            "cannot verify PDF page {page} in '{}': {error}",
+            path.display()
+        ))
+    })?;
+    if page > count {
+        let unit = if count == 1 { "page" } else { "pages" };
+        return Err(RpinError::missing_file(format!(
+            "requested page {page}, but '{}' has {count} {unit}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn pdf_page_count(path: &Path) -> Result<u32, lopdf::Error> {
+    // /Count can be stale, and lopdf's page_iter() yields placeholders for missing children.
+    let doc = lopdf::Document::load(path)?;
+    let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            return Err(lopdf::Error::ReferenceCycle(id));
+        }
+        let node = doc.get_dictionary(id)?;
+        match node.get_type()? {
+            b"Page" if id != root => count += 1,
+            b"Pages" => {
+                for child in node.get_deref(b"Kids", &doc)?.as_array()? {
+                    pending.push(child.as_reference()?);
+                }
+            }
+            _ => return Err(lopdf::Error::Syntax("invalid PDF page tree".into())),
+        }
+    }
+    Ok(count)
 }
 
 pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), RpinError> {

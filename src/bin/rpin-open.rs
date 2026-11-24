@@ -201,7 +201,12 @@ fn report_gui_error(raw_args: &[String], error: &RpinError) {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/pdf.rs"]
+mod pdf;
+
+#[cfg(test)]
 mod tests {
+    use super::pdf::blank_pdf;
     use super::*;
     use rpin::registry::{ContentChange, HistoryFilter};
 
@@ -212,7 +217,7 @@ mod tests {
         let file = temp.path().join("notes.pdf");
         let app = Application::new(&db);
         app.track_root("docs", temp.path(), &[]).unwrap();
-        fs::write(&file, b"original").unwrap();
+        fs::write(&file, blank_pdf(2)).unwrap();
         let args = [
             "capture",
             file.to_str().unwrap(),
@@ -223,7 +228,7 @@ mod tests {
         .map(str::to_owned);
         let unexpected_prompt = |_: &ContentChange| panic!("unexpected confirmation");
         dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt).unwrap();
-        fs::write(&file, b"annotations").unwrap();
+        fs::write(&file, blank_pdf(3)).unwrap();
 
         dialog::retry(&db, || dispatch(&db, &args), |_| Ok(false)).unwrap();
         let history = || app.history(&HistoryFilter::default()).unwrap();
@@ -236,7 +241,7 @@ mod tests {
                 assert_eq!(change.path(), canonicalize_clean(&file).unwrap());
                 approvals += 1;
                 if approvals == 1 {
-                    fs::write(&file, b"another edit").unwrap();
+                    fs::write(&file, blank_pdf(4)).unwrap();
                 }
                 Ok(true)
             },
@@ -246,6 +251,23 @@ mod tests {
         assert_eq!(history().len(), 2);
         assert!(history()[0].markdown_link.ends_with("#page=2)"));
         dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt).unwrap();
+        let reference = history()[0].canonical_reference.clone();
+        fs::write(&file, blank_pdf(1)).unwrap();
+        let mut prompted = false;
+        let error = dialog::retry(
+            &db,
+            || rpin::open_with_db(&db, &reference, true).map(|_| ()),
+            |_| {
+                assert!(!prompted);
+                prompted = true;
+                Ok(true)
+            },
+        )
+        .unwrap_err();
+        assert!(prompted);
+        assert_eq!(error.kind, ErrorKind::MissingFile);
+        assert!(error.detail.contains("page 2"));
+        assert!(error.detail.contains("1 page"));
         fs::remove_file(file).unwrap();
         assert_eq!(
             dialog::retry(&db, || dispatch(&db, &args), unexpected_prompt)

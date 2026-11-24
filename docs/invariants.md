@@ -75,6 +75,7 @@
 | A valid reference to a file with spaces opens Documents or leaves the file unselected. | Explorer can misinterpret a combined `/select,<path>` command-line argument. | Pass the resolved item to `SHOpenFolderAndSelectItems` for native Windows reveals. |
 | Opening large files takes seconds through a debug protocol handler. | Every standalone open verifies the contents, and unoptimized SHA-256 can dominate the read. | Optimize the `sha2` crate in the dev profile and retain full-file verification. |
 | Saving annotations triggers a changed-file dialog or a CLI `missing_file` error. | The PDF's bytes differ from the standalone asset's recorded SHA-256. | Inspect the displayed path. **Accept and retry** authorizes that version for existing unpinned links. Another edit requires a new confirmation. The CLI offers `rpin revalidate --dry-run <asset>` for preview and `rpin revalidate <asset>` for acceptance. |
+| An accepted PDF revision still reports a missing page. | The requested physical page exceeds the new document's page count. | Capture a page that exists in the revised PDF. Capture, resolution, and the retried open all check the page tree. |
 
 ## Load-Bearing Rationale (Rejected Simplifications)
 

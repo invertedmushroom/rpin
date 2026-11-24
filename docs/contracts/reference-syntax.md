@@ -32,7 +32,7 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 
 | Selector | Standard alignment | Interpretation | Conditions |
 | --- | --- | --- | --- |
-| `page=N` | RFC 8118 / PDF Open Parameters | Physical PDF page (1-based) | Positive `u32` (printed publication page/section belongs in Markdown link text) |
+| `page=N` | RFC 8118 / PDF Open Parameters | Physical PDF page (1-based) | Positive `u32`. Capture and resolution count physical pages in the PDF page tree. A missing page or unreadable tree returns `missing_file` (22) before clipboard delivery or launch. |
 | `Lx` | RFC 5147-aligned line selector | Single line | Positive `u32` |
 | `Lx-Ly` | RFC 5147-aligned line range | Inclusive 1-based line range | Positive `u32`, `y >= x`; both numbers have an `L` prefix |
 | `t=s` / `t=npt:s` | W3C Media Fragments URI 1.0 | Start timestamp in Normal Play Time | Non-negative seconds (`125.5`), `mm:ss[.mmm]`, or `hh:mm:ss[.mmm]` (`mm, ss < 60`), at most 3 fractional digits; canonicalized to seconds (`#t=134`) |

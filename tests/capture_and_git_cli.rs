@@ -1,3 +1,7 @@
+#[path = "support/pdf.rs"]
+mod pdf;
+use pdf::blank_pdf;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -140,7 +144,7 @@ fn root_list_asset_list_and_alias_retirement_work_end_to_end() {
     let manuals_dir = env.root().join("manuals");
     fs::create_dir_all(&manuals_dir).unwrap();
     let pdf_path = manuals_dir.join("okuma.pdf");
-    fs::write(&pdf_path, b"%PDF-1.7 okuma").unwrap();
+    fs::write(&pdf_path, blank_pdf(10)).unwrap();
 
     env.run_text(["root", "add", "manuals", manuals_dir.to_str().unwrap()]);
 
@@ -210,7 +214,7 @@ fn capture_reuses_existing_assets_preserves_quarantine_and_detects_enclosing_fol
     fs::write(&photo, synthetic_png(400, 300)).unwrap();
 
     let drop_pdf = jobs_dir.join("vendor.pdf");
-    fs::write(&drop_pdf, b"%PDF-1.7 vendor").unwrap();
+    fs::write(&drop_pdf, blank_pdf(7)).unwrap();
 
     env.run_text(["root", "add", "jobs", jobs_dir.to_str().unwrap()]);
 
