@@ -12,9 +12,10 @@ use serde::Serialize;
 
 use crate::reference::Reference;
 use crate::registry::{
-    AssetRecord, EntryKind, License, Policy, Registry, RpinError, ScannedRoot, Sensitivity,
-    canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative, load_policy_tx,
-    normalize_tags, relative_components_within, validate_notes, validate_title,
+    AssetRecord, ContentChange, EntryKind, License, Policy, Registry, RpinError, ScannedRoot,
+    Sensitivity, canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
+    load_policy_tx, normalize_tags, relative_components_within, resolve_root_dir_conn,
+    validate_notes, validate_title,
 };
 pub use crate::{application::copy_to_clipboard, capture::CaptureOutcome};
 
@@ -881,6 +882,26 @@ impl Registry {
         asset: &str,
         dry_run: bool,
     ) -> Result<RevalidateOutcome, RpinError> {
+        self.revalidate_checked(asset, dry_run, None)
+    }
+
+    /// Accept the displayed change only while both fingerprints and the target path match.
+    /// Retry the original operation afterwards so a newer version gets its own confirmation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error if the file or its registry record cannot be verified or updated.
+    pub fn accept_content_change(&mut self, change: &ContentChange) -> Result<(), RpinError> {
+        self.revalidate_checked(&change.asset_id, false, Some(change))?;
+        Ok(())
+    }
+
+    fn revalidate_checked(
+        &mut self,
+        asset: &str,
+        dry_run: bool,
+        approval: Option<&ContentChange>,
+    ) -> Result<RevalidateOutcome, RpinError> {
         let record = self.load_asset(asset)?;
         if record.entry_kind != EntryKind::File {
             return Err(RpinError::invalid(
@@ -911,16 +932,40 @@ impl Registry {
         let changed = record.sha256.as_deref() != Some(new_sha256.as_str())
             || record.size_bytes != Some(new_size_bytes);
 
-        if !dry_run {
+        let approved = approval.is_none_or(|change| {
+            change.path == canonical_file
+                && record.sha256.as_ref() == Some(&change.previous_sha256)
+                && new_sha256 == change.observed_sha256
+        });
+        if !dry_run && approved {
             let size_db = i64::try_from(new_size_bytes)
                 .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
             let mtime_ns = extract_mtime_ns(&metadata);
-            self.conn
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| RpinError::invalid(format!("failed to start revalidation: {e}")))?;
+            if resolve_root_dir_conn(&tx, &record.root_name)? != canonical_root
+                || canonicalize_clean(&asset_path).ok().as_ref() != Some(&canonical_file)
+            {
+                return Err(RpinError::missing_file(
+                    "file location changed during revalidation",
+                ));
+            }
+            let written = tx
                 .execute(
-                    "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3 WHERE asset_id = ?4",
-                    params![new_sha256, size_db, mtime_ns, record.asset_id],
+                    "UPDATE assets SET sha256 = ?1, size_bytes = ?2, mtime_ns = ?3
+                     WHERE asset_id = ?4 AND root_name = ?5 AND relative_path = ?6 AND sha256 IS ?7",
+                    params![new_sha256, size_db, mtime_ns, record.asset_id, record.root_name, record.relative_path, record.sha256],
                 )
                 .map_err(|e| RpinError::invalid(format!("failed to revalidate asset: {e}")))?;
+            if written == 0 && approval.is_none() {
+                return Err(RpinError::missing_file(
+                    "asset changed concurrently during revalidation",
+                ));
+            }
+            tx.commit()
+                .map_err(|e| RpinError::invalid(format!("failed to commit revalidation: {e}")))?;
         }
 
         Ok(RevalidateOutcome {

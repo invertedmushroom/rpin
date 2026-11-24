@@ -1,6 +1,9 @@
 //! Domain types, policy enums, and response payloads for the asset registry.
 
-use std::fmt;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::{Deserialize, Serialize};
@@ -8,9 +11,26 @@ use serde::{Deserialize, Serialize};
 use crate::reference::{ErrorKind, Fragment, ParseError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentChange {
+    pub(crate) asset_id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) previous_sha256: String,
+    pub(crate) observed_sha256: String,
+}
+
+impl ContentChange {
+    /// The verified local path to display when requesting approval.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpinError {
     pub kind: ErrorKind,
     pub detail: String,
+    pub content_change: Option<Box<ContentChange>>,
 }
 
 impl RpinError {
@@ -19,6 +39,7 @@ impl RpinError {
         Self {
             kind,
             detail: detail.into(),
+            content_change: None,
         }
     }
 
@@ -47,11 +68,23 @@ impl RpinError {
         Self::new(ErrorKind::MissingFile, detail)
     }
 
-    pub(crate) fn content_changed(record: &AssetRecord) -> Self {
-        Self::missing_file(format!(
+    pub(crate) fn content_changed(
+        record: &AssetRecord,
+        path: &Path,
+        previous: &str,
+        observed: &str,
+    ) -> Self {
+        let mut error = Self::missing_file(format!(
             "The file {:?} has changed since its SHA-256 was recorded. If this edit was intentional, run `rpin revalidate {}` to accept this version for existing unpinned links.",
             record.relative_path, record.asset_id
-        ))
+        ));
+        error.content_change = Some(Box::new(ContentChange {
+            asset_id: record.asset_id.clone(),
+            path: path.to_owned(),
+            previous_sha256: previous.to_owned(),
+            observed_sha256: observed.to_owned(),
+        }));
+        error
     }
 
     #[must_use]
@@ -72,10 +105,7 @@ impl RpinError {
 
 impl From<ParseError> for RpinError {
     fn from(error: ParseError) -> Self {
-        Self {
-            kind: error.kind,
-            detail: error.detail.to_owned(),
-        }
+        Self::new(error.kind, error.detail)
     }
 }
 

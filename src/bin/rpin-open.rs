@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use rpin::application::{Application, CaptureSource, TrackRootRequest};
 use rpin::reference::ErrorKind;
-use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list};
+use rpin::registry::{ContentChange, Registry, RpinError, canonicalize_clean, parse_tag_list};
 use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
 
 fn main() -> ExitCode {
@@ -35,18 +35,57 @@ fn main() -> ExitCode {
 
 fn run_windowless(raw_args: &[String]) -> Result<(), RpinError> {
     let (db_path, args) = extract_db_flag(raw_args)?;
+    if !cfg!(windows) || std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
+        return dispatch(&db_path, args);
+    }
+    run_with_confirmation(&db_path, args, confirm_change)
+}
+
+fn run_with_confirmation(
+    db_path: &Path,
+    args: &[String],
+    mut confirm: impl FnMut(&ContentChange) -> Result<bool, RpinError>,
+) -> Result<(), RpinError> {
+    loop {
+        let Err(error) = dispatch(db_path, args) else {
+            return Ok(());
+        };
+        let Some(change) = &error.content_change else {
+            return Err(error);
+        };
+        if !confirm(change)? {
+            return Ok(());
+        }
+        Registry::open(db_path)?.accept_content_change(change)?;
+    }
+}
+
+fn confirm_change(change: &ContentChange) -> Result<bool, RpinError> {
+    let mut cmd = windows_powershell();
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Sta",
+        "-Command",
+        include_str!("confirm-change.ps1"),
+    ])
+    .env("RPIN_CHANGED_FILE", change.path());
+    Ok(read_dialog(&mut cmd)?.is_some())
+}
+
+fn dispatch(db_path: &Path, args: &[String]) -> Result<(), RpinError> {
     match args {
-        [cmd, path, rest @ ..] if cmd == "capture" => capture_file(&db_path, Path::new(path), rest),
+        [cmd, path, rest @ ..] if cmd == "capture" => capture_file(db_path, Path::new(path), rest),
         [cmd, raw_reference] if cmd == "open" => {
-            open_with_db(&db_path, raw_reference, false)?;
+            open_with_db(db_path, raw_reference, false)?;
             Ok(())
         }
         [cmd, path] if cmd == "track-folder" => {
-            track_folder(&db_path, Path::new(path), None)?;
+            track_folder(db_path, Path::new(path), None)?;
             Ok(())
         }
         [raw_reference] => {
-            open_with_db(&db_path, raw_reference, false)?;
+            open_with_db(db_path, raw_reference, false)?;
             Ok(())
         }
         _ => Err(RpinError::invalid(
@@ -97,7 +136,7 @@ fn pick_root_folder(file: &Path) -> Result<Option<PathBuf>, RpinError> {
         ])
         .env("RPIN_INITIAL_FOLDER", parent)
         .env("RPIN_CAPTURE_FILE", file);
-    Ok(read_folder_dialog(&mut command)?.map(Into::into))
+    Ok(read_dialog(&mut command)?.map(Into::into))
 }
 
 fn track_folder(
@@ -145,7 +184,7 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
         include_str!("track-root.ps1"),
     ])
     .env("RPIN_TRACK_ROOT_NAME_DEFAULT", default_name);
-    let Some(response) = read_folder_dialog(&mut cmd)? else {
+    let Some(response) = read_dialog(&mut cmd)? else {
         return Ok(None);
     };
     let (name, tags): (String, String) = serde_json::from_str(&response)
@@ -153,16 +192,12 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
     Ok(Some((name, tags)))
 }
 
-fn read_folder_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {
+fn read_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {
     let output = hide_console_window(cmd.stdin(Stdio::null()))
         .output()
-        .map_err(|e| {
-            RpinError::handler_unavailable(format!("failed to open folder dialog: {e}"))
-        })?;
+        .map_err(|e| RpinError::handler_unavailable(format!("failed to open dialog: {e}")))?;
     if !output.status.success() {
-        return Err(RpinError::handler_unavailable(
-            "folder tracking dialog failed",
-        ));
+        return Err(RpinError::handler_unavailable("Rootpin dialog failed"));
     }
     let response = String::from_utf8_lossy(&output.stdout);
     let response = response.trim_end_matches(['\r', '\n']);
@@ -172,7 +207,7 @@ fn read_folder_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {
         Ok(Some(value.to_owned()))
     } else {
         Err(RpinError::handler_unavailable(
-            "folder tracking dialog returned an invalid response",
+            "Rootpin dialog returned an invalid response",
         ))
     }
 }
@@ -217,5 +252,57 @@ fn report_gui_error(raw_args: &[String], error: &RpinError) {
             .stderr(Stdio::null()),
         )
         .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rpin::registry::HistoryFilter;
+
+    #[test]
+    fn page_capture_can_be_cancelled_then_retried_once_after_acceptance() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("rpin.sqlite3");
+        let file = temp.path().join("notes.pdf");
+        let app = Application::new(&db);
+        app.track_root("docs", temp.path(), &[]).unwrap();
+        fs::write(&file, b"original").unwrap();
+        let args = [
+            "capture",
+            file.to_str().unwrap(),
+            "--page",
+            "2",
+            "--markdown",
+        ]
+        .map(str::to_owned);
+        let unexpected_prompt = |_: &ContentChange| panic!("unexpected confirmation");
+        run_with_confirmation(&db, &args, unexpected_prompt).unwrap();
+        fs::write(&file, b"annotations").unwrap();
+
+        run_with_confirmation(&db, &args, |_| Ok(false)).unwrap();
+        let history = || app.history(&HistoryFilter::default()).unwrap();
+        assert_eq!(history().len(), 1);
+        let mut approvals = 0;
+        run_with_confirmation(&db, &args, |change| {
+            assert_eq!(change.path(), canonicalize_clean(&file).unwrap());
+            approvals += 1;
+            if approvals == 1 {
+                fs::write(&file, b"another edit").unwrap();
+            }
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(approvals, 2);
+        assert_eq!(history().len(), 2);
+        assert!(history()[0].markdown_link.ends_with("#page=2)"));
+        run_with_confirmation(&db, &args, unexpected_prompt).unwrap();
+        fs::remove_file(file).unwrap();
+        assert_eq!(
+            run_with_confirmation(&db, &args, unexpected_prompt)
+                .unwrap_err()
+                .kind,
+            ErrorKind::MissingFile
+        );
     }
 }

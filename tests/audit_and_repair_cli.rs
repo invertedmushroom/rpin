@@ -101,6 +101,53 @@ impl TestEnv {
 }
 
 #[test]
+fn confirmation_applies_only_to_the_file_version_shown() {
+    let env = TestEnv::new();
+    let file = env.root().join("manual.pdf");
+    fs::write(&file, b"original").unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let reference = env.run_text([
+        "capture",
+        file.to_str().unwrap(),
+        "--alias",
+        "manual",
+        "--page",
+        "2",
+    ]);
+    let mismatch = || {
+        rpin::open_with_db(&env.db_path, &reference, true)
+            .unwrap_err()
+            .content_change
+            .expect("the GUI can offer this specific version")
+    };
+    fs::write(&file, b"first edit").unwrap();
+    let first = mismatch();
+    fs::write(&file, b"other edit").unwrap();
+    let mut registry = rpin::registry::Registry::open(&env.db_path).unwrap();
+    registry.accept_content_change(&first).unwrap();
+    let second = mismatch();
+    assert_ne!(first, second);
+    // A concurrent acceptance changes the baseline, even if the observed bytes return.
+    env.run_text(["revalidate", "manual"]);
+    fs::write(&file, b"first edit").unwrap();
+    registry.accept_content_change(&first).unwrap();
+    let pending = mismatch();
+    // A remapped root can contain identical bytes at a different displayed path.
+    let moved = env.root().join("remapped");
+    fs::create_dir(&moved).unwrap();
+    fs::copy(&file, moved.join("manual.pdf")).unwrap();
+    env.run_text(["root", "add", "docs", moved.to_str().unwrap()]);
+    registry.accept_content_change(&pending).unwrap();
+    let remapped = mismatch();
+    assert_ne!(remapped.path(), pending.path());
+    registry.accept_content_change(&remapped).unwrap();
+    assert_eq!(
+        env.run_json(["resolve", &reference])["canonical_reference"],
+        reference
+    );
+}
+
+#[test]
 fn failed_capture_history_insert_rolls_back_registration() {
     let env = TestEnv::new();
     let file = env.root().join("manual.txt");

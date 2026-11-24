@@ -247,7 +247,12 @@ impl Registry {
         let (sha, size) = compute_file_sha256(canonical_file)?;
         if let Some(ref expected_sha) = record.sha256 {
             if *expected_sha != sha {
-                return Err(RpinError::content_changed(record));
+                return Err(RpinError::content_changed(
+                    record,
+                    canonical_file,
+                    expected_sha,
+                    &sha,
+                ));
             }
         } else {
             let size_db = i64::try_from(size)

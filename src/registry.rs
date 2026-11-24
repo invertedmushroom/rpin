@@ -33,9 +33,9 @@ pub(crate) use store::{
 };
 pub use types::{
     AddOptions, AssetRecord, AssetSummary, BatchResolveEntry, BatchResolveError,
-    BatchResolveReport, BatchResolveSummary, EntryKind, License, ListFilter, LocationResolution,
-    Policy, Resolution, RootSummary, RpinError, Sensitivity, VerificationResolution,
-    VerificationState,
+    BatchResolveReport, BatchResolveSummary, ContentChange, EntryKind, License, ListFilter,
+    LocationResolution, Policy, Resolution, RootSummary, RpinError, Sensitivity,
+    VerificationResolution, VerificationState,
 };
 
 pub struct Registry {

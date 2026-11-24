@@ -224,7 +224,12 @@ impl CapturedBytes {
         }
         if let Some(expected) = &record.sha256 {
             if matches!(self, Self::WorkingFile { .. }) && expected != expected_sha256 {
-                return Err(RpinError::content_changed(record));
+                return Err(RpinError::content_changed(
+                    record,
+                    canonical_file,
+                    expected,
+                    expected_sha256,
+                ));
             }
             return Ok(());
         }

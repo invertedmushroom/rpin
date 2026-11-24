@@ -31,6 +31,8 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Revalidate]: rpin revalidate <asset> -> revalidate_outcome (old vs new sha256 + byte size) -> --dry-run => preview only | :: assets
 
+@FLOW [Changed file]: Windows rpin-open capture or protocol click -> unpinned fingerprint mismatch -> show changed path -> cancel | confirm observed version -> compare path and both fingerprints -> retry original action
+
 @FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
 
 @FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog

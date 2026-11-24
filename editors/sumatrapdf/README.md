@@ -31,6 +31,6 @@ ExternalViewers [
 
 ## After saving annotations
 
-Saving an annotation changes the PDF's fingerprint. If you intended the edit, preview it with `rpin revalidate --dry-run <asset-id>`, then accept it with `rpin revalidate <asset-id>`. The error message identifies the asset. You can also find its ID with `rpin of "D:\Manuals\example.pdf"`.
+Saving an annotation changes the PDF's fingerprint. The next time you use a capture shortcut or click an unpinned link, Rootpin shows the full path of the changed file. Choose **Accept and retry** to use that version for existing unpinned links and finish the original action. **Cancel** or **Esc** dismisses the dialog and preserves the previous fingerprint.
 
-Press the capture shortcut again to copy the current page. Existing unpinned links use the accepted PDF and retain their original page numbers. The shortcuts capture a page, including when the cursor is over an annotation.
+Existing links retain their original page numbers. The shortcuts capture a page, including when the cursor is over an annotation. From the CLI, use `rpin revalidate --dry-run <asset-id>` to preview a change and `rpin revalidate <asset-id>` to accept it.
