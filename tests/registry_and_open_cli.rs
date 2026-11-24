@@ -1052,12 +1052,34 @@ fn annotation_links_require_one_saved_match_on_the_specified_page() {
     };
     env.run_err(capture(1), 22, "missing_file");
     let reference = env.run_text(capture(2));
+    let mut markdown = capture(2);
+    markdown.push("--markdown".to_owned());
+    assert_eq!(
+        env.run_text(markdown),
+        format!("[drawing.pdf · p. 2 · Square]({reference})")
+    );
     assert_eq!(env.run_json(["resolve", &reference])["fragment"]["page"], 2);
     write_marks(2);
+    let original_asset = reference.split('#').next().unwrap();
+    let mut registry = rpin::registry::Registry::open(&env.db_path).unwrap();
+    let parsed = rpin::reference::parse(&reference).unwrap();
+    let error = registry.resolve(&parsed).unwrap_err();
+    assert!(error.detail.contains("multiple"), "{error}");
+    assert!(error.content_change.is_none());
+    assert_eq!(
+        env.run_json(["revalidate", "--dry-run", "--json", original_asset])["changed"],
+        true
+    );
     env.run_text(["revalidate", reference.split('#').next().unwrap()]);
     let error = env.run_err(["open", "--dry-run", &reference], 22, "missing_file");
     assert!(error.contains("multiple"), "{error}");
     write_marks(0);
+    let error = registry.resolve(&parsed).unwrap_err();
+    assert!(
+        error.detail.contains("could not be found on page 2"),
+        "{error}"
+    );
+    assert!(error.content_change.is_none());
     env.run_text(["revalidate", reference.split('#').next().unwrap()]);
     env.run_err(["resolve", &reference], 22, "missing_file");
 }
@@ -1103,8 +1125,31 @@ fn unnamed_annotation_survives_object_renumbering_but_detects_a_moved_mark() {
         &id,
     ]);
     save(7, 1.5.into());
-    env.run_err(["resolve", &link], 22, "missing_file");
-    env.run_text(["revalidate", "marks"]);
+    let parsed = rpin::reference::parse(&link).unwrap();
+    let mut registry = rpin::registry::Registry::open(&env.db_path).unwrap();
+    let approval = registry
+        .resolve(&parsed)
+        .unwrap_err()
+        .content_change
+        .unwrap();
+    assert_eq!(approval.matched_annotation_page(), Some(1));
+    let before = env.run_json(["revalidate", "--dry-run", "--json", "marks"]);
+    save(7, 3.into());
+    registry.accept_content_change(&approval).unwrap();
+    let moved = registry.resolve(&parsed).unwrap_err();
+    assert!(moved.content_change.is_none());
+    assert!(moved.detail.contains("could not be found on page 1"));
+    assert_eq!(
+        env.run_json(["revalidate", "--dry-run", "--json", "marks"])["previous_sha256"],
+        before["previous_sha256"]
+    );
+    save(7, 1.5.into());
+    let approval = registry
+        .resolve(&parsed)
+        .unwrap_err()
+        .content_change
+        .unwrap();
+    registry.accept_content_change(&approval).unwrap();
     assert_eq!(
         env.run_json(["resolve", &link])["canonical_reference"],
         link

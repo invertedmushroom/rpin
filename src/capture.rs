@@ -4,6 +4,7 @@ use rusqlite::{Transaction, params};
 use serde::Serialize;
 use std::{fs, path::Path, time::SystemTime};
 
+use crate::pdf::MatchedAnnotation;
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
     AddOptions, AssetRecord, EntryKind, Registry, RpinError, canonicalize_clean,
@@ -112,12 +113,14 @@ enum CapturedBytes {
     },
 }
 
-impl CapturedBytes {
-    fn inspect(
-        root: &Path,
-        path: &Path,
-        options: &CaptureOptions,
-    ) -> Result<(EntryKind, Option<Self>), RpinError> {
+struct InspectedTarget {
+    entry_kind: EntryKind,
+    bytes: Option<CapturedBytes>,
+    annotation: Option<MatchedAnnotation>,
+}
+
+impl InspectedTarget {
+    fn inspect(root: &Path, path: &Path, options: &CaptureOptions) -> Result<Self, RpinError> {
         let metadata_before = fs::metadata(path).map_err(|e| {
             RpinError::missing_file(format!(
                 "cannot inspect capture path '{}': {e}",
@@ -138,10 +141,10 @@ impl CapturedBytes {
                 "fragment selector requires a regular file target",
             ));
         }
-        validate_file_fragment(path, options.fragment.as_ref())?;
+        let annotation = validate_file_fragment(path, options.fragment.as_ref())?;
         let size_before = metadata_before.len();
         let modified_before = metadata_before.modified().ok();
-        if let Some(revision) = &options.revision {
+        let bytes = if let Some(revision) = &options.revision {
             if entry_kind != EntryKind::File {
                 return Err(RpinError::invalid(
                     "git revision pinning requires a regular file target",
@@ -152,29 +155,32 @@ impl CapturedBytes {
                 CaptureRevision::Commit(rev) => rev.clone(),
             };
             let (commit, sha256, size_bytes) = verify_git_revision(root, path, &revision)?;
+            if size_bytes != size_before
+                || annotation
+                    .as_ref()
+                    .is_some_and(|mark| mark.sha256 != sha256)
+            {
+                return Err(RpinError::missing_file(
+                    "captured file changed while its reference was being created",
+                ));
+            }
+            Some(CapturedBytes::GitBlob {
+                commit,
+                sha256,
+                size_bytes,
+                modified: modified_before,
+            })
+        } else if entry_kind == EntryKind::File && !options.folder_member {
+            let (sha256, size_bytes) = match &annotation {
+                Some(mark) => (mark.sha256.clone(), mark.size_bytes),
+                None => compute_file_sha256(path)?,
+            };
             if size_bytes != size_before {
                 return Err(RpinError::missing_file(
                     "captured file changed while its reference was being created",
                 ));
             }
-            return Ok((
-                entry_kind,
-                Some(Self::GitBlob {
-                    commit,
-                    sha256,
-                    size_bytes,
-                    modified: modified_before,
-                }),
-            ));
-        }
-        let bytes = if entry_kind == EntryKind::File && !options.folder_member {
-            let (sha256, size_bytes) = compute_file_sha256(path)?;
-            if size_bytes != size_before {
-                return Err(RpinError::missing_file(
-                    "captured file changed while its reference was being created",
-                ));
-            }
-            Some(Self::WorkingFile {
+            Some(CapturedBytes::WorkingFile {
                 sha256,
                 size_bytes,
                 modified: modified_before,
@@ -182,9 +188,15 @@ impl CapturedBytes {
         } else {
             None
         };
-        Ok((entry_kind, bytes))
+        Ok(Self {
+            entry_kind,
+            bytes,
+            annotation,
+        })
     }
+}
 
+impl CapturedBytes {
     /// Verify `(size_bytes, modified)` inside `BEGIN IMMEDIATE` without
     /// re-hashing the file under the SQLite write lock, then establish an
     /// absent unpinned baseline.
@@ -193,6 +205,7 @@ impl CapturedBytes {
         tx: &Transaction<'_>,
         record: &AssetRecord,
         canonical_file: &Path,
+        matched_page: Option<u32>,
     ) -> Result<(), RpinError> {
         let (expected_sha256, expected_size_bytes, expected_modified) = match self {
             Self::WorkingFile {
@@ -230,6 +243,7 @@ impl CapturedBytes {
                     canonical_file,
                     expected,
                     expected_sha256,
+                    matched_page,
                 ));
             }
             return Ok(());
@@ -264,8 +278,11 @@ impl Registry {
             RpinError::unmapped_root(format!("cannot inspect storage root '{root_name}': {e}"))
         })?;
 
-        let (entry_kind, bytes) =
-            CapturedBytes::inspect(&canonical_root, &canonical_target, options)?;
+        let InspectedTarget {
+            entry_kind,
+            bytes,
+            annotation,
+        } = InspectedTarget::inspect(&canonical_root, &canonical_target, options)?;
         let tx = self.registration_transaction()?;
         if map_path_to_root_conn(&tx, &canonical_target)?
             != (root_name.clone(), relative_path.clone())
@@ -288,7 +305,12 @@ impl Registry {
                 ));
             }
             if let Some(bytes) = &bytes {
-                bytes.accept_standalone(&tx, &record, &canonical_target)?;
+                bytes.accept_standalone(
+                    &tx,
+                    &record,
+                    &canonical_target,
+                    annotation.as_ref().map(|a| a.page),
+                )?;
             }
         }
         let revision = match bytes {
@@ -323,7 +345,7 @@ impl Registry {
                 .and_then(|s| s.to_str())
                 .unwrap_or(&reference.asset)
         };
-        let markdown_link = format!("[{label}]({canonical_reference})");
+        let markdown_link = format_markdown_link(label, &canonical_reference, annotation.as_ref());
 
         let outcome = CaptureOutcome {
             schema_version: 1,
@@ -347,6 +369,13 @@ impl Registry {
         tx.commit()
             .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
         Ok((outcome, event_id))
+    }
+}
+
+fn format_markdown_link(label: &str, uri: &str, annotation: Option<&MatchedAnnotation>) -> String {
+    match annotation {
+        Some(mark) => format!("[{label} · p. {} · {}]({uri})", mark.page, mark.kind),
+        None => format!("[{label}]({uri})"),
     }
 }
 

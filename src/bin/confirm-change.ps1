@@ -23,7 +23,10 @@ try {
     $message.AutoSize = $true
     $message.MaximumSize = [System.Drawing.Size]::new(460, 0)
     $message.UseMnemonic = $false
-    $message.Text = "This file has changed:`r`n$env:RPIN_CHANGED_FILE`r`n`r`nUse this version for existing unpinned links and retry?"
+    $matched = if ($env:RPIN_MATCHED_PAGE) {
+        "The annotation still matches on page $env:RPIN_MATCHED_PAGE.`r`n`r`n"
+    }
+    $message.Text = "This file has changed:`r`n$env:RPIN_CHANGED_FILE`r`n`r`n${matched}Use this version for existing unpinned links and retry?"
     $layout.Controls.Add($message)
 
     $buttons = [System.Windows.Forms.FlowLayoutPanel]::new()

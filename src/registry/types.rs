@@ -16,6 +16,7 @@ pub struct ContentChange {
     pub(crate) path: PathBuf,
     pub(crate) previous_sha256: String,
     pub(crate) observed_sha256: String,
+    matched_annotation_page: Option<u32>,
 }
 
 impl ContentChange {
@@ -23,6 +24,12 @@ impl ContentChange {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Physical page of the unique mark verified in the revision awaiting approval.
+    #[must_use]
+    pub fn matched_annotation_page(&self) -> Option<u32> {
+        self.matched_annotation_page
     }
 }
 
@@ -73,6 +80,7 @@ impl RpinError {
         path: &Path,
         previous: &str,
         observed: &str,
+        matched_annotation_page: Option<u32>,
     ) -> Self {
         let mut error = Self::missing_file(format!(
             "The file {:?} has changed since its SHA-256 was recorded. If this edit was intentional, run `rpin revalidate {}` to accept this version for existing unpinned links.",
@@ -83,6 +91,7 @@ impl RpinError {
             path: path.to_owned(),
             previous_sha256: previous.to_owned(),
             observed_sha256: observed.to_owned(),
+            matched_annotation_page,
         }));
         error
     }

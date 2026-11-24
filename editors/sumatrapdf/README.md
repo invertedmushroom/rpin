@@ -4,7 +4,9 @@
 
 Open the PDF in **SumatraPDF for Rootpin** from the Windows Start menu. Right-click a mark and choose **Edit … Annotation**, or open **Edit Annotations** and select its row. Click **Copy annotation link** below the list. The button's arrow offers **Copy as Markdown**. With the list focused, **Ctrl+Shift+C** copies the URI and **Ctrl+Shift+M** copies Markdown. Save pending annotation edits in Sumatra before copying.
 
-Paste the link into a note, close the PDF, then follow the link. The viewer opens the Annotations window and selects the matching row. If the PDF changed, **Accept and retry** verifies the mark in the saved revision. A missing or ambiguous match produces an error. A quarantined PDF is revealed in the file manager.
+Paste the link into a note, close the PDF, then follow the link. The viewer opens the Annotations window and selects the matching row. Markdown labels include the page and markup type, such as **lm317.pdf · p. 2 · Square**.
+
+If the PDF changed, Rootpin checks the mark in the saved revision first. When exactly one mark matches, the confirmation identifies its page. Choose **Accept and retry** to use that revision for existing unpinned links. If the mark disappeared or several marks match, Rootpin reports the problem and keeps the previous fingerprint. A quarantined PDF is revealed in the file manager.
 
 ### Install on Windows
 
@@ -41,6 +43,6 @@ ExternalViewers [
 
 ## After saving annotations
 
-Saving an annotation changes the PDF's fingerprint. The next time you use a capture shortcut or click an unpinned link, Rootpin shows the full path of the changed file. Choose **Accept and retry** to use that version for existing unpinned links and finish the original action. **Cancel** or **Esc** dismisses the dialog and preserves the previous fingerprint.
+Saving an annotation changes the PDF's fingerprint. When Rootpin offers **Accept and retry**, the dialog shows the full path of the changed file. **Cancel** or **Esc** dismisses the dialog and preserves the previous fingerprint.
 
 With the document focused, the shortcuts capture the current page even when the pointer is over a mark. With the Annotations list focused in SumatraPDF for Rootpin, the same shortcuts capture the selected mark. Both link types retain their original page number. From the CLI, use `rpin revalidate --dry-run <asset-id>` to preview a change and `rpin revalidate <asset-id>` to accept it.

@@ -120,7 +120,7 @@ Support Level 1 wherever the host application dispatches custom URI schemes to t
 ## 7. Open decisions
 
 - **Application protocol compatibility (`Obsidian` & `Logseq`):** Run the Application Compatibility Matrix tests in Obsidian (Reading View, Live Preview, Source Mode) and Logseq desktop to determine whether Level 1 `rpin:` links work directly or whether Logseq requires a thin Level 2 plugin adapter due to its protocol allowlist.
-- **Revalidation & tracked-document revisions:** `rpin revalidate [--dry-run] [--json] <asset>` exposes old-vs-new SHA-256 and byte-size previews before accepting in-place edits; opening an annotation checks that the saved mark still matches uniquely after revalidation. A future preview could show affected links before accepting a revision.
+- **Revalidation & tracked-document revisions:** `rpin revalidate [--dry-run] [--json] <asset>` previews changes to the file fingerprint and size. Following an annotation link checks the selected mark before offering to accept the revision. A future asset-wide preview could check additional captured links.
 - **Shared PDF rendering engine:** Select the Rust-callable PDF rendering backend for Stage A snapshot-on-copy and contextual annotation crops while preserving zero source-file writes (`SOURCE_ASSET_PROTECTION`) and quarantine/confidentiality gates.
 
 ---

@@ -42,6 +42,8 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 
 For a v1 annotation, the digest covers its PDF subtype and its nonempty embedded name (/NM). An unnamed mark uses the subtype, raw PDF rectangle and creation date when present. Page moves and changes to these identifying fields can invalidate a link. The whole-file fingerprint is verified separately.
 
+For an unpinned standalone PDF, Rootpin checks the selected mark and computes the revision fingerprint from the same bytes. A unique match in a changed revision allows the Windows handler to offer **Accept and retry** and identify the matched page. A missing page, unreadable document, or missing or ambiguous mark ends the operation with a typed error and preserves the recorded fingerprint. Acceptance still checks the path and both fingerprints before retrying.
+
 No whitespace, signs, exponent notation, `NaN`, or `Infinity` is allowed in numeric fragments. Timestamp canonicalization strips optional `npt:`, converts `mm:ss` / `hh:mm:ss` to seconds, and trims leading zeros and trailing fractional zeros. Spatial canonicalization strips optional `pixel:`. Overflow is rejected.
 
 Other annotation ID formats and the reserved `page=label:...`, W3C `xywh=percent:...` / `xywh=pct:...`, and W3C `t=smpte:...` / `t=clock:...` selectors and other unknown selectors return `unsupported_fragment` (`11`) rather than silently falling back to page 1 or whole-file views. Selector syntax beginning with a known prefix (`page=`, `L`, `t=`, `xywh=`, `annot=`) but containing invalid values returns `invalid_reference` (`10`).

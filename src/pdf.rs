@@ -4,19 +4,19 @@ use crate::registry::RpinError;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use sha2::{Digest, Sha256};
 
-fn validate_annotation(
+fn find_annotation_kind(
     doc: &Document,
     id: ObjectId,
     page: u32,
     fingerprint: &str,
-) -> Result<(), RpinError> {
+) -> Result<&'static str, RpinError> {
     let inspect = |error: lopdf::Error| {
         RpinError::missing_file(format!(
             "cannot inspect annotations on page {page}: {error}"
         ))
     };
     let dict = doc.get_dictionary(id).map_err(inspect)?;
-    let mut found = false;
+    let mut found = None;
     if dict.has(b"Annots") {
         let entries = dict
             .get_deref(b"Annots", doc)
@@ -25,47 +25,46 @@ fn validate_annotation(
         for entry in entries {
             let (_, entry) = doc.dereference(entry).map_err(inspect)?;
             let annot = entry.as_dict().map_err(inspect)?;
-            if annotation_fingerprint(doc, annot).as_deref() == Some(fingerprint) {
-                if found {
+            if let Some((digest, kind)) = annotation_fingerprint(doc, annot)
+                && digest == fingerprint
+            {
+                if found.is_some() {
                     return Err(RpinError::missing_file(format!(
                         "multiple annotations match on page {page}"
                     )));
                 }
-                found = true;
+                found = Some(kind);
             }
         }
     }
-    if !found {
-        return Err(RpinError::missing_file(format!(
+    found.ok_or_else(|| {
+        RpinError::missing_file(format!(
             "the saved annotation could not be found on page {page}"
-        )));
-    }
-    Ok(())
+        ))
+    })
 }
 
 // The Sumatra adapter computes the same v1 fingerprint from the selected PDF dictionary.
-fn annotation_fingerprint(doc: &Document, annot: &Dictionary) -> Option<String> {
+fn annotation_fingerprint(doc: &Document, annot: &Dictionary) -> Option<(String, &'static str)> {
     let kind = annot.get_deref(b"Subtype", doc).ok()?.as_name().ok()?;
-    if !matches!(
-        kind,
-        b"Square"
-            | b"Circle"
-            | b"Text"
-            | b"FreeText"
-            | b"Line"
-            | b"Stamp"
-            | b"Highlight"
-            | b"Underline"
-            | b"StrikeOut"
-            | b"Squiggly"
-            | b"Caret"
-            | b"Ink"
-            | b"Polygon"
-            | b"PolyLine"
-            | b"Redact"
-    ) {
-        return None;
-    }
+    let display_kind = match kind {
+        b"Square" => "Square",
+        b"Circle" => "Circle",
+        b"Text" => "Text",
+        b"FreeText" => "Free Text",
+        b"Line" => "Line",
+        b"Stamp" => "Stamp",
+        b"Highlight" => "Highlight",
+        b"Underline" => "Underline",
+        b"StrikeOut" => "StrikeOut",
+        b"Squiggly" => "Squiggly",
+        b"Caret" => "Caret",
+        b"Ink" => "Ink",
+        b"Polygon" => "Polygon",
+        b"PolyLine" => "Poly Line",
+        b"Redact" => "Redact",
+        _ => return None,
+    };
     let mut hash = Sha256::new();
     hash.update(kind);
     hash.update([0]);
@@ -95,21 +94,57 @@ fn annotation_fingerprint(doc: &Document, annot: &Dictionary) -> Option<String> 
             hash.update(date);
         }
     }
-    Some(format!("{:x}", hash.finalize()))
+    Some((format!("{:x}", hash.finalize()), display_kind))
 }
 
-pub(crate) fn validate_page(
+pub(crate) struct MatchedAnnotation {
+    pub page: u32,
+    pub kind: &'static str,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+pub(crate) fn inspect_annotation(
     path: &Path,
     page: u32,
-    annotation: Option<&str>,
-) -> Result<(), RpinError> {
+    fingerprint: &str,
+) -> Result<MatchedAnnotation, RpinError> {
+    check_pdf_target(path, page)?;
+    let bytes = std::fs::read(path).map_err(|e| {
+        RpinError::missing_file(format!("cannot read PDF '{}': {e}", path.display()))
+    })?;
+    let (doc, id) = checked_page(path, page, Document::load_mem(&bytes))?;
+    let kind = find_annotation_kind(&doc, id, page, fingerprint)?;
+    // Approval must refer to the exact revision in which the mark matched.
+    Ok(MatchedAnnotation {
+        page,
+        kind,
+        sha256: crate::registry::compute_bytes_sha256(&bytes),
+        size_bytes: bytes.len() as u64,
+    })
+}
+
+pub(crate) fn validate_page(path: &Path, page: u32) -> Result<(), RpinError> {
+    check_pdf_target(path, page)?;
+    checked_page(path, page, Document::load(path)).map(|_| ())
+}
+
+fn check_pdf_target(path: &Path, page: u32) -> Result<(), RpinError> {
     if page == 0 {
         return Err(RpinError::invalid("PDF pages start at 1"));
     }
     if !crate::opener::is_pdf_path(&path.to_string_lossy()) {
         return Err(RpinError::unsupported("PDF selectors require a PDF file"));
     }
-    let (doc, pages) = read_pages(path).map_err(|error| {
+    Ok(())
+}
+
+fn checked_page(
+    path: &Path,
+    page: u32,
+    document: Result<Document, lopdf::Error>,
+) -> Result<(Document, ObjectId), RpinError> {
+    let (doc, pages) = document.and_then(read_pages).map_err(|error| {
         RpinError::missing_file(format!(
             "cannot verify PDF page {page} in '{}': {error}",
             path.display()
@@ -123,15 +158,11 @@ pub(crate) fn validate_page(
             path.display()
         )));
     };
-    if let Some(fingerprint) = annotation {
-        validate_annotation(&doc, id, page, fingerprint)?;
-    }
-    Ok(())
+    Ok((doc, id))
 }
 
-fn read_pages(path: &Path) -> Result<(Document, Vec<ObjectId>), lopdf::Error> {
+fn read_pages(doc: Document) -> Result<(Document, Vec<ObjectId>), lopdf::Error> {
     // /Count can be stale, and lopdf's page_iter() yields placeholders for missing children.
-    let doc = lopdf::Document::load(path)?;
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut pending = vec![root];
     let mut seen = std::collections::HashSet::new();

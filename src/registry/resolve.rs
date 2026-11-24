@@ -19,7 +19,7 @@ use super::{
 };
 use crate::fs_identity::{FileIdentity, identity};
 use crate::git::resolve_git_file;
-use crate::reference::{Reference, validate_member};
+use crate::reference::{Fragment, Reference, validate_member};
 
 struct ResolvedTarget<'a> {
     reference: &'a Reference,
@@ -191,8 +191,8 @@ impl Registry {
                 reference.fragment.as_ref(),
             )?
         } else {
-            let (sha, size) = self.verify_file_content(&record, &canonical_file)?;
-            validate_file_fragment(&canonical_file, reference.fragment.as_ref())?;
+            let (sha, size) =
+                self.verify_file_content(&record, &canonical_file, reference.fragment.as_ref())?;
             VerificationResolution {
                 state: VerificationState::Verified,
                 sha256: Some(sha),
@@ -240,8 +240,16 @@ impl Registry {
         &mut self,
         record: &AssetRecord,
         canonical_file: &Path,
+        fragment: Option<&Fragment>,
     ) -> Result<(String, u64), RpinError> {
-        let (sha, size) = compute_file_sha256(canonical_file)?;
+        let (sha, size, matched_page) =
+            if let Some(Fragment::PdfAnnotation { page, fingerprint }) = fragment {
+                let matched = crate::pdf::inspect_annotation(canonical_file, *page, fingerprint)?;
+                (matched.sha256, matched.size_bytes, Some(*page))
+            } else {
+                let (sha, size) = compute_file_sha256(canonical_file)?;
+                (sha, size, None)
+            };
         if let Some(ref expected_sha) = record.sha256 {
             if *expected_sha != sha {
                 return Err(RpinError::content_changed(
@@ -249,6 +257,7 @@ impl Registry {
                     canonical_file,
                     expected_sha,
                     &sha,
+                    matched_page,
                 ));
             }
         } else {
@@ -270,6 +279,9 @@ impl Registry {
                     ));
                 }
             }
+        }
+        if matched_page.is_none() {
+            validate_file_fragment(canonical_file, fragment)?;
         }
         Ok((sha, size))
     }

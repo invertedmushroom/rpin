@@ -126,11 +126,11 @@ pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), RpinErro
 pub(crate) fn validate_file_fragment(
     path: &Path,
     fragment: Option<&Fragment>,
-) -> Result<(), RpinError> {
+) -> Result<Option<crate::pdf::MatchedAnnotation>, RpinError> {
     match fragment {
-        Some(Fragment::PdfPage { page }) => crate::pdf::validate_page(path, *page, None),
+        Some(Fragment::PdfPage { page }) => crate::pdf::validate_page(path, *page),
         Some(Fragment::PdfAnnotation { page, fingerprint }) => {
-            crate::pdf::validate_page(path, *page, Some(fingerprint))
+            return crate::pdf::inspect_annotation(path, *page, fingerprint).map(Some);
         }
         Some(Fragment::Lines { start, end }) => validate_line_fragment(path, *start, *end),
         Some(Fragment::ImageRegion {
@@ -140,7 +140,8 @@ pub(crate) fn validate_file_fragment(
             height,
         }) => crate::opener::validate_image_region_fragment(path, *x, *y, *width, *height),
         _ => Ok(()),
-    }
+    }?;
+    Ok(None)
 }
 
 pub(crate) fn validate_line_fragment(path: &Path, start: u32, end: u32) -> Result<(), RpinError> {

@@ -46,7 +46,14 @@ fn confirm_change(change: &ContentChange) -> Result<bool, RpinError> {
         "-Command",
         include_str!("../confirm-change.ps1"),
     ])
-    .env("RPIN_CHANGED_FILE", change.path());
+    .env("RPIN_CHANGED_FILE", change.path())
+    .env(
+        "RPIN_MATCHED_PAGE",
+        change
+            .matched_annotation_page()
+            .map(|page| page.to_string())
+            .unwrap_or_default(),
+    );
     Ok(read_dialog(&mut cmd)?.is_some())
 }
 
