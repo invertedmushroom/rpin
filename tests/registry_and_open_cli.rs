@@ -106,6 +106,48 @@ impl TestEnv {
 }
 
 #[test]
+fn root_add_preserves_the_mapping_and_tags_on_a_name_collision() {
+    let env = TestEnv::new();
+    let temp = rpin::registry::canonicalize_clean(env.root()).unwrap();
+    let original = temp.join("original");
+    let other = temp.join("other");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&other).unwrap();
+    let original = original.to_str().unwrap();
+    let other = other.to_str().unwrap();
+
+    env.run_text(["root", "add", "docs", original, "--tag", "first"]);
+    env.run_text(["root", "add", "docs", original, "--tag", "second"]);
+    let prior = env.run_json(["root", "list"]);
+    assert_eq!(prior[0]["tags"], serde_json::json!(["first", "second"]));
+
+    let error = env.run_err(
+        ["root", "add", "docs", other, "--tag", "unwanted"],
+        31,
+        "policy_denied",
+    );
+    assert!(error.contains(original) && error.contains(other), "{error}");
+    assert!(error.contains("--allow-remap"), "{error}");
+    assert_eq!(env.run_json(["root", "list"]), prior);
+
+    env.run_text([
+        "root",
+        "add",
+        "docs",
+        other,
+        "--allow-remap",
+        "--tag",
+        "third",
+    ]);
+    let remapped = env.run_json(["root", "list"]);
+    assert_eq!(remapped[0]["local_path"], other);
+    assert_eq!(
+        remapped[0]["tags"],
+        serde_json::json!(["first", "second", "third"])
+    );
+}
+
+#[test]
 fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     let env = TestEnv::new();
     let root_a = env.root().join("storage_a").join("manuals");
@@ -165,8 +207,19 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     // Before remapping the root, resolution reports `unmapped_root` (exit code 21).
     env.run_err(["resolve", "rpin:okuma-svc#page=142"], 21, "unmapped_root");
 
-    // 5. Update the `manuals` root mapping to `root_b`.
-    env.run_text(["root", "add", "manuals", root_b.to_str().unwrap()]);
+    // 5. Moving the folder leaves its old mapping reserved until explicitly remapped.
+    env.run_err(
+        ["root", "add", "manuals", root_b.to_str().unwrap()],
+        31,
+        "policy_denied",
+    );
+    env.run_text([
+        "root",
+        "add",
+        "manuals",
+        root_b.to_str().unwrap(),
+        "--allow-remap",
+    ]);
 
     // 6. Verify `rpin resolve` and `rpin open --dry-run` succeed without editing the reference!
     let resolved_b = env.run_json(["resolve", "rpin:okuma-svc#page=142"]);

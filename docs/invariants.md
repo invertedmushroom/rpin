@@ -23,10 +23,10 @@
   - **Invariant (`!INVARIANT`):** Every successful capture appends one durable `capture_history` event before any optional clipboard write. `capture_history` records Rootpin capture activity and never represents or guarantees the current contents of the operating-system clipboard.
   - **Enforcement Location:** `application::Application::capture()`, `capture::Registry::capture()`, and the `capture_history` table.
   - **Canonical Source:** [Capture and history JSON](contracts/resolve-json.md) and the [CLI regressions](../tests/audit_and_repair_cli.rs) `failed_capture_history_insert_rolls_back_registration`, `capture_history_survives_a_later_clipboard_failure`, and `capture_json_clipboard_copy_and_windowless_rpin_open_capture_work_end_to_end`.
-- **Scope (`@MODULE`):** `src/application.rs`, `src/bin/rpin-open.rs`, `src/protocol.rs`
-  - **Invariant (`!INVARIANT`):** Interactive folder tracking is explicit and never automatically chooses or remaps an existing logical root. Reusing an existing root name succeeds only when that name already resolves to the same physical directory on disk (by OS filesystem identity); otherwise the operation fails with `policy_denied` (`31`).
-  - **Enforcement Location:** `application::Application::track_root()`, `registry::Registry::track_root_with_tags()`, `registry::same_filesystem_entry()`, and the `rpin-open track-folder` adapter.
-  - **Canonical Source:** `tests/audit_and_repair_cli.rs::windowless_track_folder_registers_root_with_name_and_tags`.
+- **Scope (`@MODULE`):** `src/registry/store.rs`, `src/main.rs`, `src/application.rs`, `src/bin/rpin-open.rs`
+  - **Invariant (`!INVARIANT`):** Explorer tracking and ordinary `root add` reuse a root name only if the operating system identifies both paths as the same physical directory. A conflict preserves both the mapping and default tags. Redirecting a name requires the CLI's `--allow-remap` flag.
+  - **Enforcement Location:** `Registry::track_root_with_tags` checks directory identity in the write transaction. The CLI selects `Registry::set_root_with_tags` for an explicit remap.
+  - **Canonical Source:** `tests/registry_and_open_cli.rs::root_add_preserves_the_mapping_and_tags_on_a_name_collision` and `tests/audit_and_repair_cli.rs::windowless_track_folder_registers_root_with_name_and_tags`.
 - **Scope (`@MODULE`):** `src/registry.rs`, `src/capture.rs`, `src/audit.rs`
   - **Invariant (`!INVARIANT`):** Re-adding, capturing, and importing merge policy restrictively and never silently downgrade or un-quarantine an asset. Normal `rpin policy` updates only tighten policy and reject downgrades with `policy_denied` (`31`). Intentional downgrade/unquarantine requires `--admin --reason`, is recorded in `policy_events`, and does not provide authorization. Capturing a file by default registers or reuses a standalone file asset (`EntryKind::File`) with its own recorded SHA-256 fingerprint even when an enclosing directory asset exists (unless `--folder-member` is explicitly requested), and resolving or reverse-looking-up an unpinned folder member reports `"folder_member"` verification status rather than `"verified"`.
   - **Enforcement Location:** `registry::Registry::add_asset()`, `registry::Registry::resolve_directory_asset()`, `capture::Registry::capture()`, `audit::Registry::update_policy()`, and `audit::Registry::reverse_lookup()`.
@@ -72,6 +72,7 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `root add` reports `policy_denied` (31) and shows two folders. | The name is reserved for another location. This includes a previous folder that is offline. | Choose a new name for a separate folder. To reconnect a moved root, check the two paths and rerun with `--allow-remap`. |
 | `rpin list` reports `missing_file` (22) for a database path. | No registry exists at the selected path. Inspection and preview leave that path untouched. | Check the path in the message. For a new registry, register the first folder with `rpin root add`. |
 | A clean CRLF checkout and its pinned text link have different hashes and sizes. | Git stored LF in the commit. | Verify the line endings during pinned capture and keep the checkout fingerprint for unpinned links. |
 | A Git pin on a quarantined file returns `policy_denied` (31). | Git verification would read the repository before the file could be revealed. | Use an unpinned link to reveal its location. |

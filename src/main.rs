@@ -228,14 +228,21 @@ fn run_root_add(
     rest: &[String],
 ) -> Result<(), CliFailure> {
     let mut tags = Vec::new();
+    let mut allow_remap = false;
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
             "--tag" | "--tags" => tags.extend(parse_tag_list(args.value()?)?),
+            "--allow-remap" => allow_remap = true,
             _ => return Err(CliFailure::Usage),
         }
     }
-    let canonical = Registry::open(db_path)?.set_root_with_tags(name, path, &tags)?;
+    let mut registry = Registry::open(db_path)?;
+    let canonical = if allow_remap {
+        registry.set_root_with_tags(name, path, &tags)?
+    } else {
+        registry.add_root_with_tags(name, path, &tags)?
+    };
     println!("{name} -> {}", canonical.display());
     Ok(())
 }

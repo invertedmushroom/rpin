@@ -14,7 +14,7 @@ Global Options:
   -V, --version   Show version information
 
 Roots, Assets & Metadata:
-  root add        Register or update a logical storage root
+  root add        Register a logical storage root or add default tags
   root list       List configured storage roots as JSON
   add             Register a file or folder asset under a storage root
   alias           Assign or retire an immutable human-readable alias
@@ -110,12 +110,14 @@ const HELP_ROOT: &str = "\
 Manage machine-local logical storage roots.
 
 Usage:
-  rpin root add <name> <path> [--tag <tag>]...
+  rpin root add <name> <path> [--tag <tag>]... [--allow-remap]
   rpin root list
 
 Options:
   --tag, --tags <tag>  Default tags inherited by newly registered assets under
                        this root (repeatable or comma-separated)
+  --allow-remap        Allow an existing root name to point to a different
+                       folder. Existing references follow the new mapping.
 
 Examples:
   rpin root add manuals D:\\manuals --tag reference,cnc

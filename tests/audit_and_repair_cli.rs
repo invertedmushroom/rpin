@@ -210,7 +210,13 @@ fn confirmation_applies_only_to_the_file_version_shown() {
     let moved = env.root().join("remapped");
     fs::create_dir(&moved).unwrap();
     fs::copy(&file, moved.join("manual.pdf")).unwrap();
-    env.run_text(["root", "add", "docs", moved.to_str().unwrap()]);
+    env.run_text([
+        "root",
+        "add",
+        "docs",
+        moved.to_str().unwrap(),
+        "--allow-remap",
+    ]);
     registry.accept_content_change(&pending).unwrap();
     let remapped = mismatch();
     assert_ne!(remapped.path(), pending.path());
@@ -620,7 +626,13 @@ fn overlapping_roots_report_conflicting_ids_without_changing_either_asset() {
     });
     let member = nested.join("sections").join("section.txt");
     fs::write(&member, "a section").unwrap();
-    env.run_text(["root", "add", "other", nested.to_str().unwrap()]);
+    env.run_text([
+        "root",
+        "add",
+        "other",
+        nested.to_str().unwrap(),
+        "--allow-remap",
+    ]);
 
     let before = env.run_json(["list"]);
     fs::write(&env.clipboard_file, "prior").unwrap();

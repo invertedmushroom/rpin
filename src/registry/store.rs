@@ -290,8 +290,7 @@ impl Registry {
         self.set_root_with_tags(name, path, &[])
     }
 
-    /// Register or update a named machine-local storage root and attach default
-    /// inherited tags (`rpin root add <name> <path> [--tag <tag>]...`).
+    /// Set a named root's location, allowing remapping, and merge default tags.
     ///
     /// # Errors
     ///
@@ -305,21 +304,7 @@ impl Registry {
     ) -> Result<PathBuf, RpinError> {
         let root_name = parse_alias(name)?;
         let normalized_tags = normalize_tags(tags)?;
-        let metadata = fs::metadata(path).map_err(|_| {
-            RpinError::missing_file(format!(
-                "storage root directory not found: {}",
-                path.display()
-            ))
-        })?;
-        if !metadata.is_dir() {
-            return Err(RpinError::invalid(format!(
-                "storage root path is not a directory: {}",
-                path.display()
-            )));
-        }
-        let canonical = canonicalize_clean(path).map_err(|e| {
-            RpinError::missing_file(format!("failed to canonicalize storage root: {e}"))
-        })?;
+        let canonical = canonical_root_directory(path)?;
         let canonical_str = canonical.to_string_lossy().into_owned();
         let tx = self
             .conn
@@ -342,7 +327,21 @@ impl Registry {
         Ok(canonical)
     }
 
-    /// Interactively track a root without ever remapping an existing name.
+    /// Register a root or merge tags for the same physical directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PolicyDenied` when the name is bound to another folder.
+    pub fn add_root_with_tags(
+        &mut self,
+        name: &str,
+        path: &Path,
+        tags: &[String],
+    ) -> Result<PathBuf, RpinError> {
+        self.track_root_with_tags(name, &canonical_root_directory(path)?, tags)
+    }
+
+    /// Track a validated directory without remapping an existing name.
     ///
     /// The existence check and mutation share one immediate transaction. The
     /// same canonical path is idempotent and may receive additional tags.
@@ -372,21 +371,23 @@ impl Registry {
             )
             .optional()
             .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
-        match existing {
+        let mapped_path = match existing {
             Some(existing_path) if !same_filesystem_entry(Path::new(&existing_path), canonical) => {
                 return Err(RpinError::policy_denied(format!(
-                    "root name '{root_name}' is already mapped to another folder; choose another name"
+                    "root '{root_name}' is mapped to '{existing_path}'. You selected '{canonical_str}'. \
+                     Choose another name or use 'rpin root add {root_name} <path> --allow-remap' to redirect existing references."
                 )));
             }
-            Some(_) => {}
+            Some(existing_path) => PathBuf::from(existing_path),
             None => {
                 tx.execute(
                     "INSERT INTO roots (name, local_path) VALUES (?1, ?2)",
                     params![root_name, canonical_str],
                 )
                 .sql_err("failed to save storage root")?;
+                canonical.to_path_buf()
             }
-        }
+        };
         for tag in normalized_tags {
             tx.execute(
                 "INSERT OR IGNORE INTO root_tags (root_name, tag) VALUES (?1, ?2)",
@@ -395,7 +396,7 @@ impl Registry {
             .map_err(|e| RpinError::invalid(format!("failed to save root tag '{tag}': {e}")))?;
         }
         tx.commit().sql_err("failed to commit tracked root")?;
-        Ok(canonical.to_path_buf())
+        Ok(mapped_path)
     }
 
     /// List all configured storage roots in alphabetical order.
@@ -799,6 +800,22 @@ pub(crate) fn load_asset_conn(
     .sql_err("failed to query asset")?
     .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))?
     .into_record(tags)
+}
+
+fn canonical_root_directory(path: &Path) -> Result<PathBuf, RpinError> {
+    let canonical = canonicalize_clean(path).map_err(|e| {
+        RpinError::missing_file(format!(
+            "failed to access storage root '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(RpinError::invalid(format!(
+            "storage root path is not a directory: {}",
+            path.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 pub(crate) fn list_root_tags_conn(

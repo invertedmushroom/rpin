@@ -111,7 +111,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 
 | Command | Purpose |
 | :--- | :--- |
-| `rpin root add <name> <path> [--tag <tag>]...` | Map a logical root name to a local directory with optional default tags |
+| `rpin root add <name> <path> [--tag <tag>]... [--allow-remap]` | Register a folder or add default tags. If you move the folder, use `--allow-remap` to point its existing references to the new location. |
 | `rpin root list` | List configured storage roots as JSON |
 | `rpin add <path> [options]` | Register a file or folder asset (`--alias`, `--title`, `--notes`, `--tag`, `--sensitivity`, `--license`, `--quarantine`) |
 | `rpin alias <asset> <alias>` | Assign an immutable alias to an existing asset |

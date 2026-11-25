@@ -37,7 +37,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog
 
-@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> one tab-navigable TrackRootRequest form -> Application::track_root_request -> existing name maps same canonical folder? reuse | different folder? policy_denied | absent? Registry::set_root_with_tags
+@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> TrackRootRequest form -> Application::track_root_request -> Registry::track_root_with_tags -> same physical directory? merge tags | occupied name? policy_denied | new name? register
 ```
 
 Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias immutability, source-asset protection) are indexed in [`invariants.md`](invariants.md).
