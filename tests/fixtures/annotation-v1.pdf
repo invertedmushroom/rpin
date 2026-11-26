@@ -1,0 +1,44 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [3 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [-48 0 384 600] /Resources << >> /Annots [4 0 R 5 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Square /P 3 0 R /NM (mark-1) /Rect [165 390 285 510] /Contents (Named square) /F 4 /C [1 0 0] /BS << /W 3 >> /AP << /N 6 0 R >> >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Square /P 3 0 R /Rect [-0.0 150.5 120 270.5] /CreationDate (D:20260101000000Z) /Contents (Unnamed square) /F 4 /C [0 0 1] /BS << /W 3 >> /AP << /N 7 0 R >> >>
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 120 120] /Resources << >> /Length 38 >>
+stream
+q 1 0 0 RG 3 w 1.5 1.5 117 117 re S Q
+endstream
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 120 120] /Resources << >> /Length 38 >>
+stream
+q 0 0 1 RG 3 w 1.5 1.5 117 117 re S Q
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000233 00000 n 
+0000000405 00000 n 
+0000000605 00000 n 
+0000000759 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+913
+%%EOF

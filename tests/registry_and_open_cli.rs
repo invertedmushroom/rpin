@@ -1217,6 +1217,83 @@ fn quarantine_policy_applies_across_hard_links_and_windows_short_aliases() {
         }
     }
 }
+fn register_annotation_fixture(env: &TestEnv) -> (PathBuf, String) {
+    let pdf = env.root().join("annotation-v1.pdf");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotation-v1.pdf"),
+        &pdf,
+    )
+    .unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let base = env.run_text(["add", pdf.to_str().unwrap()]);
+    (pdf, base)
+}
+
+#[test]
+fn annotation_fixture_matches_v1_locators() {
+    let env = TestEnv::new();
+    let (pdf, base) = register_annotation_fixture(&env);
+    let marks: [Value; 2] =
+        serde_json::from_str(include_str!("fixtures/annotation-v1.json")).unwrap();
+    for mark in marks {
+        let locator = mark["locator"].as_str().unwrap();
+        let link = env.run_text(["capture", pdf.to_str().unwrap(), "--annotation", locator]);
+        assert_eq!(
+            link,
+            format!("{base}#annot={locator}"),
+            "{}",
+            mark["contents"]
+        );
+        let resolved = env.run_json(["resolve", &link]);
+        assert_eq!(resolved["canonical_reference"], link);
+        assert_eq!(resolved["fragment"]["page"], 1);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the patched SumatraPDF viewer and a Windows desktop"]
+fn annotation_fixture_round_trips_through_sumatra() {
+    let env = TestEnv::new();
+    let (_, base) = register_annotation_fixture(&env);
+    let viewer = std::env::var_os("RPIN_SUMATRAPDF_ANNOTATIONS").map_or_else(
+        || {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+                .join("rpin/SumatraPDF/SumatraPDF.exe")
+        },
+        PathBuf::from,
+    );
+    fs::copy(viewer, &env.sumatra_exe)
+        .expect("install SumatraPDF for Rootpin or set RPIN_SUMATRAPDF_ANNOTATIONS");
+    fs::copy(
+        env!("CARGO_BIN_EXE_rpin-open"),
+        env.sumatra_exe.with_file_name("rpin-open.exe"),
+    )
+    .unwrap();
+    let status = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/sumatrapdf/test-annotations.ps1"))
+        .arg(env!("CARGO_BIN_EXE_rpin"))
+        .arg(base)
+        .arg(env.root())
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", env.root().join("clipboard.txt"))
+        .env("RPIN_SUMATRAPDF_ANNOTATIONS", &env.sumatra_exe)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "Sumatra annotation check failed: {status}"
+    );
+}
+
 #[test]
 fn annotation_links_require_one_saved_match_on_the_specified_page() {
     use lopdf::{Document, Object, dictionary};

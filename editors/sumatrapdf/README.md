@@ -8,6 +8,24 @@ Paste the link into a note, close the PDF, then follow the link. The viewer open
 
 If the PDF changed, Rootpin checks the mark in the saved revision first. When exactly one mark matches, the confirmation identifies its page. Choose **Accept and retry** to use that revision for existing unpinned links. If the mark disappeared or several marks match, Rootpin reports the problem and keeps the previous fingerprint. A quarantined PDF is revealed in the file manager.
 
+### Test the annotation links
+
+The [one-page test PDF](../../tests/fixtures/annotation-v1.pdf) has two Square annotations. The red square at the upper right has the embedded name `mark-1`. The blue square at the lower left has no embedded name, so its fingerprint uses the rectangle (including `-0.0` and a fractional coordinate) and creation date. Their Contents fields identify the selected row. Both expected v1 locators are in the [fixture data](../../tests/fixtures/annotation-v1.json).
+
+From the repository root, run the capture and resolve check:
+
+```powershell
+cargo test --test registry_and_open_cli annotation_fixture_matches_v1_locators
+```
+
+On a Windows desktop with SumatraPDF for Rootpin installed, this check clicks **Copy annotation link** for each mark, compares the copied URI with the expected one, and reopens it to verify the selection:
+
+```powershell
+cargo test --test registry_and_open_cli annotation_fixture_round_trips_through_sumatra -- --ignored
+```
+
+Each check registers a temporary copy of the PDF. The viewer check also uses private Sumatra settings and sends clipboard output to a temporary file.
+
 ### Install on Windows
 
 With Rust, Git, the Visual Studio 2022 C++ build tools and the Windows SDK installed, run `./editors/sumatrapdf/install.ps1` from the repository root. It builds the [native patch](annotation-links.patch) against SumatraPDF 3.6.1, installs the portable viewer and capture helper under `%LOCALAPPDATA%\rpin\SumatraPDF`, and adds the Start menu shortcut. Close this viewer before updating it. Clickable links use the normal [Rootpin protocol registration](../../README.md).
