@@ -23,7 +23,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [ClipboardRetry]: post-commit clipboard error -> rpin history copy <event-id> -> read saved representation :: capture_history -> clipboard
 
-@FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root -> retry original capture | cancel before registration => no changes
+@FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root_request -> retry original capture | cancel before registration => no changes
 
 @FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | permission_denied | unreadable | ok => AuditReport [--json]
 
@@ -48,7 +48,8 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | :--- | :--- | :--- |
 | `src/reference.rs` | Dependency-free URI parsing, `rpin://` normalization, W3C Media Fragments (`#t=[npt:]`, `#xywh=[pixel:]`) canonicalization, and error exit codes | None |
 | `src/application.rs` | Typed workflows and drafts shared by terminal, GUI, and plugin adapters. `TrackRootRequest` owns root name, tags, folder, and capture-containment validation. Capture copies to the clipboard after the registry transaction commits | Delegates to `registry` and `capture` |
-| `src/registry.rs`, `src/registry/{types,store,resolve,scan,fs_util}.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`), typed SQL row mapping, root mappings with inherited tags, shared asset registration, alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
+| `src/registry.rs`, `src/registry/{types,store,resolve,scan,fs_util}.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`, `policy_events`), typed SQL row mapping, root mappings with inherited tags, shared asset registration, ownership lookup across overlapping roots (`locate_asset_path`), alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
+| `src/fs_identity.rs` | Filesystem identity (volume and file index, or device and inode) read without opening file contents | None |
 | `src/git.rs` | Enclosing Git repository lookup, `HEAD` commit resolution, and strict `@<commit-oid>` blob verification | None (invokes read-only `git` subprocesses) |
 | `src/metadata.rs` | Typed `title`, `notes`, and `tag` validation/normalization plus read-only Markdown YAML frontmatter extraction | None |
 | `src/history.rs` | Durable capture history queries (`list_capture_history`, `history_clipboard_text`) | Machine-local SQLite (`capture_history`) |
@@ -58,9 +59,10 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/opener.rs` | Quarantine gate, IANA `mime` detection, fail-closed EXIF-aware `#xywh=` image dimension inspection, `SumatraPDF` / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs`, `src/protocol/registration.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer capture/root-tracking context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) | None |
-| `src/main.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) | Delegates to `registry` / `audit` / `manifest` / `protocol` |
-| `src/bin/rpin-open.rs` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |
+| `src/main.rs`, `src/cli_help.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `history`, `history copy`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) and its `help` text | Delegates to `registry` / `audit` / `manifest` / `protocol` |
+| `src/bin/rpin-open.rs`, `src/bin/shared/dialog.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |
 | `editors/vscode-rpin/` | VS Code selection capture and range selection in pinned Git tabs | Invokes `rpin capture --lines ... --json` and reads the range from the opened Git URI |
+| `editors/mpv/` | `mpv` timestamp capture script | Invokes `rpin capture --time ...` |
 | `editors/sumatrapdf/`, `src/pdf.rs` | Native SumatraPDF annotation selection, page shortcuts, saved markup matching and physical page validation | Viewer owns selection and edits. Rootpin reads PDF dictionaries and verifies the link |
 | `tests/parse_cli.rs` | CLI `parse` output and exit code tests | None |
 | `tests/registry_and_open_cli.rs` | Core registration, moved root, `relink`, quarantine, UTF-8 folder members, and protocol install tests | Temporary directories and isolated registry keys |

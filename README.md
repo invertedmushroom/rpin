@@ -59,7 +59,7 @@ rpin capture D:\manuals\okuma-svc.pdf --alias okuma-svc --page 142 --markdown --
 Outputs and copies:
 
 ```markdown
-[okuma-svc.pdf p.142](rpin:okuma-svc#page=142)
+[okuma-svc.pdf](rpin:okuma-svc#page=142)
 ```
 
 ### 4. Resolve and open

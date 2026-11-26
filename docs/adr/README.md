@@ -10,4 +10,4 @@ Create an ADR only when all three conditions hold:
 ## Index
 
 - [`0000-adr-template.md`](0000-adr-template.md): template for new ADRs.
-- [`0001-os-level-reference-service.md`](0001-os-level-reference-service.md): `kref` is an application-independent registry and resolver, written in Rust.
+- [`0001-os-level-reference-service.md`](0001-os-level-reference-service.md): `rpin` is an application-independent registry and resolver, written in Rust.

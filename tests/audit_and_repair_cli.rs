@@ -1277,7 +1277,7 @@ fn protocol_uninstall_refuses_base_key_without_owned_command() {
 }
 
 #[test]
-fn inspection_commands_report_a_missing_registry_without_creating_it() {
+fn commands_that_need_an_existing_registry_report_its_absence_without_creating_it() {
     let env = TestEnv::new();
     let missing_dir = env.root().join("mistyped");
     let missing = missing_dir.join("registry.sqlite3");
@@ -1295,6 +1295,11 @@ fn inspection_commands_report_a_missing_registry_without_creating_it() {
         &["export"],
         &["repair", "--dry-run"],
         &["revalidate", "--dry-run", "manual"],
+        &["meta", "manual", "--title", "Manual"],
+        &["policy", "manual", "--quarantine"],
+        &["alias", "manual", "handbook"],
+        &["alias", "retire", "manual"],
+        &["relink", "manual", "--scan"],
     ] {
         let output = env.run(db_arg.iter().chain(args));
         assert_eq!(output.status.code(), Some(22), "{args:?}");

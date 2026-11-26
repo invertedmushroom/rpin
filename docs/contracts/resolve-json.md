@@ -4,7 +4,7 @@
 - **Scope:** Local CLI output for `rpin resolve <ref>`, `rpin open --dry-run <ref>`, `rpin capture --json ...`, `rpin history [--limit <n>] [--asset <asset>]`, `rpin of <path>`, `rpin audit --json`, `rpin repair [--dry-run] [--text] [<asset>]`, `rpin revalidate [--dry-run] [--json] <asset>`, `rpin export [--root <name>] [--out <file>]`, `rpin import [--dry-run] [--map-root <from>=<to>] <file>`, `rpin root list`, and `rpin list`.
 - **Security boundary:** `location.resolved_path`, `local_path`, `resolved_path`, and `location.root` are machine-local filesystem details permitted on the local CLI only. A future HTTP or MCP interface must not expose raw filesystem paths without an explicit authorization boundary.
 
-Registry inspection commands (`list`, `root list`, `history`, `history copy`, `of`, and `audit`) open an existing database read-only. `repair --dry-run` and `revalidate --dry-run` do the same. `resolve`, `open` (including `--dry-run`), and `export` may save the first SHA-256 in an existing database. A missing database returns `missing_file` (22) with the requested path. A first-time `import --dry-run` previews against an empty in-memory registry and reports any unmapped roots.
+Registry inspection commands (`list`, `root list`, `history`, `history copy`, `of`, and `audit`) open an existing database read-only. `repair --dry-run` and `revalidate --dry-run` do the same. `resolve`, `open` (including `--dry-run`), and `export` may save the first SHA-256 in an existing database. Commands that edit a registered asset (`alias`, `relink`, `meta`, `policy`, `repair`, and `revalidate`) also require an existing database. A missing database returns `missing_file` (22) with the requested path. A first-time `import --dry-run` previews against an empty in-memory registry and reports any unmapped roots.
 
 A failed SQLite operation or unreadable stored record returns `storage_error` (40). Batch resolution includes the kind, code, and detail for the affected reference. Import stops on an unreadable existing asset during both preview and apply.
 
@@ -215,7 +215,6 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
   "entry_kind": "file",
   "root": "manuals",
   "relative_path": "okuma/osp-p300.pdf",
-  "revision": null,
   "fragment": {
     "type": "pdf_page",
     "page": 142
@@ -224,6 +223,7 @@ When `--json` is passed to `rpin capture`, stdout receives a `CaptureOutcome` ob
 }
 ```
 
+- `revision` *(omitted when absent)*: full commit ID of a Git-pinned capture.
 - `created`: `true` when `capture` registered a new asset entry, `false` when it reused an existing file or enclosing directory asset.
 - Across overlapping roots, standalone capture and `add` reuse the exact registration under its original root. New assets use the deepest containing root, with ties settled by root name in alphabetical order. Capture reports the owning root and the target path relative to it, including for Git pins and folder members.
 - `members` *(omitted when empty)*: relative member segments when `--folder-member` is explicitly passed to `rpin capture` to address the target path inside an enclosing registered directory asset. By default (without `--folder-member`), capturing an individual file always registers or reuses a standalone file asset (`entry_kind: "file"`, `members: []`) with its own durable asset ID and recorded SHA-256 fingerprint, even when an enclosing folder asset exists.
@@ -366,6 +366,7 @@ Scans online roots for relocation candidates matching each missing file's record
 - Without `--dry-run`, preflights every selected asset and applies all unique SHA-256 relocations in one transaction (`outcome: "repaired"`, `repaired_relative_path: "<new/relative/path>"`). If any target has multiple identical SHA-256 candidates, if a scan cannot inspect a reachable entry, or if a candidate escapes its root, the command changes no registry locations and exits with the applicable typed error.
 - Repair retains a directory handle from the uniqueness scan through the write transaction. A remapped logical root or a replacement directory at the same path aborts the relocation. Candidate containment, hash, and metadata checks are point-in-time. Another process can replace a candidate after verification and before a later resolver or viewer reads it.
 - If multiple missing assets have the same sole candidate in a batch, preview marks each one `shared_candidate`. Applying the batch exits with `ambiguous_relocation` (23). The operator can run `rpin repair <asset>` to select the intended owner. Both repair and `relink --scan` recheck location ownership within the write transaction. A newly claimed destination aborts the transaction.
+- Explicit `rpin relink <asset> <path>` checks every storage root containing the path. A path registered to another asset returns `ambiguous_relocation` (23) and names the owner. Relinking an asset to the path it already owns keeps its current root.
 
 The default output is JSON. `--text` renders the same outcomes and root-relative candidates as a readable preview or result. An ambiguous apply exits with `ambiguous_relocation` (23), lists the matches, and directs the caller to explicit `relink`. An interrupted candidate scan fails in both preview and apply. Its error identifies the asset, root, and underlying failure and explains why repair cannot establish uniqueness. Failures go to stderr with empty stdout.
 

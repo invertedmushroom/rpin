@@ -677,16 +677,6 @@ impl Registry {
     pub fn has_storage_root(&self, canonical_target: &Path) -> Result<bool, RpinError> {
         Ok(!matching_root_locations_conn(&self.conn, canonical_target)?.is_empty())
     }
-
-    pub(crate) fn map_path_to_root(
-        &self,
-        canonical_target: &Path,
-    ) -> Result<(String, String), RpinError> {
-        deepest_root_location(
-            matching_root_locations_conn(&self.conn, canonical_target)?,
-            canonical_target,
-        )
-    }
 }
 
 pub(crate) fn register_asset_tx(

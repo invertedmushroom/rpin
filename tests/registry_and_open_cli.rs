@@ -313,6 +313,54 @@ fn renamed_file_fails_loudly_until_explicit_relink_or_scan_and_detects_ambiguity
 }
 
 #[test]
+fn explicit_relink_refuses_a_path_registered_to_another_asset() {
+    let env = TestEnv::new();
+    let outer = env.root().join("outer");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    let first = outer.join("first.txt");
+    let second = outer.join("second.txt");
+    let nested = inner.join("nested.txt");
+    for file in [&first, &second, &nested] {
+        fs::write(file, b"same contents").unwrap();
+    }
+    env.run_text(["root", "add", "outer", outer.to_str().unwrap()]);
+    let moving = env.run_text(["add", first.to_str().unwrap()]);
+    env.run_text(["add", second.to_str().unwrap()]);
+    let nested_owner = env.run_text(["add", nested.to_str().unwrap()]);
+    // A deeper root must not hide the registration that already owns the file.
+    env.run_text(["root", "add", "inner", inner.to_str().unwrap()]);
+
+    for target in [&second, &nested] {
+        let error = env.run_err(
+            ["relink", &moving, target.to_str().unwrap()],
+            23,
+            "ambiguous_relocation",
+        );
+        assert!(error.contains("is registered to rpin:"), "{error}");
+    }
+    assert_eq!(
+        env.run_json(["resolve", &moving])["location"]["relative_path"],
+        "first.txt"
+    );
+    let lookup = env.run_json(["of", nested.to_str().unwrap()]);
+    assert_eq!(
+        format!("rpin:{}", lookup["asset_id"].as_str().unwrap()),
+        nested_owner
+    );
+
+    // Relinking an asset to its own path keeps the root that already owns it.
+    assert_eq!(
+        env.run_text(["relink", &nested_owner, nested.to_str().unwrap()]),
+        nested_owner
+    );
+    assert_eq!(
+        env.run_json(["resolve", &nested_owner])["location"]["root"],
+        "outer"
+    );
+}
+
+#[test]
 fn folder_members_support_percent_encoded_utf8_unicode_nfc_and_reveal_fallback() {
     let env = TestEnv::new();
     let jobs_dir = env.root().join("jobs");

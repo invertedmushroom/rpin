@@ -10,7 +10,9 @@ use super::fs_util::{
     canonicalize_clean, compute_file_sha256, extract_mtime_ns, join_relative,
     relative_components_within,
 };
-use super::store::{find_asset_by_location_conn, resolve_root_dir_conn};
+use super::store::{
+    AssetPath, PathLookup, find_asset_by_location_conn, locate_asset_path, resolve_root_dir_conn,
+};
 use super::types::SqlResultExt;
 use super::{AssetRecord, EntryKind, Registry, RpinError};
 
@@ -24,7 +26,8 @@ impl Registry {
     ///
     /// Returns `UnknownAsset`, `MissingFile`, `UnmappedRoot`, or
     /// `InvalidReference` when the relink target is invalid or its content hash
-    /// mismatches.
+    /// mismatches, and `AmbiguousRelocation` (23) when another asset is
+    /// registered at the target under any containing root.
     pub fn relink(&mut self, asset: &str, new_path: &Path) -> Result<AssetRecord, RpinError> {
         let record = self.load_asset(asset)?;
         let metadata = fs::metadata(new_path).map_err(|_| {
@@ -51,7 +54,8 @@ impl Registry {
         let canonical_target = canonicalize_clean(new_path).map_err(|e| {
             RpinError::missing_file(format!("failed to canonicalize relink target: {e}"))
         })?;
-        let (root_name, relative_path) = self.map_path_to_root(&canonical_target)?;
+        // Reject an unusable destination before hashing a potentially large file.
+        relink_destination(&self.conn, &canonical_target, &record.asset_id)?;
 
         let (size_bytes, mtime_ns, sha256) = if new_kind == EntryKind::File {
             let (computed_sha, computed_size) = compute_file_sha256(&canonical_target)?;
@@ -76,21 +80,26 @@ impl Registry {
             .transpose()
             .map_err(|_| RpinError::invalid("file size exceeds SQLite integer range"))?;
 
-        self.conn
-            .execute(
-                "UPDATE assets
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .sql_err("failed to start relink transaction")?;
+        let destination = relink_destination(&tx, &canonical_target, &record.asset_id)?;
+        tx.execute(
+            "UPDATE assets
                  SET root_name = ?1, relative_path = ?2, size_bytes = ?3, mtime_ns = ?4, sha256 = ?5
                  WHERE asset_id = ?6",
-                params![
-                    root_name,
-                    relative_path,
-                    size_db,
-                    mtime_ns,
-                    sha256,
-                    record.asset_id
-                ],
-            )
-            .sql_err("failed to update asset location")?;
+            params![
+                destination.root,
+                destination.relative_path,
+                size_db,
+                mtime_ns,
+                sha256,
+                record.asset_id
+            ],
+        )
+        .sql_err("failed to update asset location")?;
+        tx.commit().sql_err("failed to commit relink")?;
 
         self.load_asset(&record.asset_id)
     }
@@ -211,6 +220,25 @@ impl Registry {
         tx.commit().sql_err("failed to commit relink transaction")?;
         self.load_asset(&record.asset_id)
     }
+}
+
+/// Locate an explicit relink target, keeping an existing registration under its
+/// own root and refusing a path that belongs to another asset.
+fn relink_destination(
+    conn: &Connection,
+    canonical_target: &Path,
+    asset_id: &str,
+) -> Result<AssetPath, RpinError> {
+    let destination = locate_asset_path(conn, canonical_target, PathLookup::Standalone)?;
+    if let Some(owner) = &destination.registration
+        && owner.asset_id != asset_id
+    {
+        return Err(RpinError::ambiguous_relocation(format!(
+            "relink target '{}/{}' is registered to rpin:{}",
+            destination.root, destination.relative_path, owner.asset_id
+        )));
+    }
+    Ok(destination)
 }
 
 #[derive(Default)]

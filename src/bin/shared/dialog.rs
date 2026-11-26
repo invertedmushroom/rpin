@@ -33,7 +33,7 @@ pub(super) fn retry<T>(
         if !confirm(change)? {
             return Ok(None);
         }
-        Registry::open(db_path)?.accept_content_change(change)?;
+        Registry::open_existing(db_path)?.accept_content_change(change)?;
     }
 }
 

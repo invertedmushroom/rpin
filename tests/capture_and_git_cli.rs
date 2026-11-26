@@ -687,6 +687,34 @@ fn vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bou
 }
 
 #[test]
+fn unpinned_text_links_open_the_working_file_at_the_first_selected_line() {
+    let env = TestEnv::new();
+    let file = env.root().join("main.st");
+    fs::write(&file, "PROGRAM Main\nVAR\nEND_VAR\n").unwrap();
+    env.run_text(["root", "add", "plc", env.root().to_str().unwrap()]);
+    env.run_text(["add", file.to_str().unwrap(), "--alias", "ladder"]);
+    let path = env.run_json(["resolve", "rpin:ladder"])["location"]["resolved_path"].clone();
+    let path = path.as_str().unwrap();
+
+    let whole_file = env.run_json(["open", "--dry-run", "rpin:ladder"]);
+    assert_eq!(whole_file["handler"], "vscode");
+    assert_eq!(
+        whole_file["args"],
+        serde_json::json!(["--reuse-window", path])
+    );
+    let lines = env.run_json(["open", "--dry-run", "rpin:ladder#L2-L3"]);
+    assert_eq!(
+        lines["args"],
+        serde_json::json!(["--reuse-window", "--goto", format!("{path}:2:1")])
+    );
+    env.run_err(
+        ["open", "--dry-run", "rpin:ladder#L2-L4"],
+        22,
+        "missing_file",
+    );
+}
+
+#[test]
 fn pinned_folder_member_reads_committed_lines_and_honors_quarantine() {
     let env = TestEnv::new();
     let repo = env.root().join("repo");

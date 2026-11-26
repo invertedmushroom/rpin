@@ -135,12 +135,15 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
             run_capture(&db_path, Path::new(path), rest)?;
         }
         [cmd, sub, alias] if cmd == "alias" && (sub == "retire" || sub == "--retire") => {
-            println!("rpin:{}", Registry::open(&db_path)?.retire_alias(alias)?);
+            println!(
+                "rpin:{}",
+                Registry::open_existing(&db_path)?.retire_alias(alias)?
+            );
         }
         [cmd, asset, alias] if cmd == "alias" => {
             println!(
                 "rpin:{}",
-                Registry::open(&db_path)?.add_alias(asset, alias)?
+                Registry::open_existing(&db_path)?.add_alias(asset, alias)?
             );
         }
         [cmd, asset, target] if cmd == "relink" => run_relink(&db_path, asset, target)?,
@@ -211,7 +214,7 @@ fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
 }
 
 fn run_relink(db_path: &Path, asset: &str, target: &str) -> Result<(), RpinError> {
-    let mut registry = Registry::open(db_path)?;
+    let mut registry = Registry::open_existing(db_path)?;
     let record = if target == "--scan" {
         registry.relink_scan(asset)?
     } else {
@@ -286,7 +289,7 @@ fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     if !update.has_any() {
         return Err(CliFailure::Usage);
     }
-    let outcome = Registry::open(db_path)?.update_metadata(asset, &update)?;
+    let outcome = Registry::open_existing(db_path)?.update_metadata(asset, &update)?;
     if json {
         print_json(&outcome)?;
     } else {
@@ -451,7 +454,7 @@ fn run_policy(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     if !update.has_any() {
         return Err(CliFailure::Usage);
     }
-    let outcome = Registry::open(db_path)?.update_policy(asset, &update)?;
+    let outcome = Registry::open_existing(db_path)?.update_policy(asset, &update)?;
     if json {
         print_json(&outcome)?;
     } else {
