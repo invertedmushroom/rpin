@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::reference::Reference;
 use crate::registry::{
     AssetPath, AssetRecord, ContentChange, EntryKind, License, PathLookup, Policy, Registry,
-    RelocationMatches, RpinError, ScannedRoot, Sensitivity, canonicalize_clean,
+    RelocationMatches, RpinError, ScannedRoot, Sensitivity, SqlResultExt, canonicalize_clean,
     compute_file_sha256, ensure_location_available, extract_mtime_ns, join_relative,
     list_aliases_split_conn, load_asset_conn, load_policy_tx, locate_asset_path, normalize_tags,
     relative_components_within, resolve_root_dir_conn, sha256_reader, validate_notes,
@@ -348,7 +348,7 @@ impl Registry {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| RpinError::invalid(format!("failed to start reverse lookup: {e}")))?;
+            .sql_err("failed to start reverse lookup")?;
         let AssetPath {
             root: root_name,
             relative_path,
@@ -368,8 +368,7 @@ impl Registry {
         let record = load_asset_conn(&tx, &found.asset_id)?;
         let policy = Self::effective_policy_tx(&tx, record.policy, &canonical_target, target_kind)?;
         let (aliases, retired_aliases) = list_aliases_split_conn(&tx, &found.asset_id)?;
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to finish reverse lookup: {e}")))?;
+        tx.commit().sql_err("failed to finish reverse lookup")?;
         let preferred = aliases
             .first()
             .or_else(|| retired_aliases.first())
@@ -462,12 +461,12 @@ impl Registry {
         let mut stmt = self
             .conn
             .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path")
-            .map_err(|e| RpinError::invalid(format!("failed to prepare audit query: {e}")))?;
+            .sql_err("failed to prepare audit query")?;
         let ids: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| RpinError::invalid(format!("failed to query asset IDs: {e}")))?
+            .sql_err("failed to query asset IDs")?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| RpinError::invalid(format!("audit row error: {e}")))?;
+            .sql_err("audit row error")?;
 
         let mut ok_assets = 0usize;
         let mut offline_root_assets = 0usize;
@@ -515,7 +514,7 @@ impl Registry {
         let record = self.load_asset(asset_id)?;
         let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
 
-        let Ok(canonical_root) = self.resolve_root_dir(&record.root_name) else {
+        let Some(canonical_root) = self.available_root_dir(&record.root_name)? else {
             let (status, detail) = self.audit_unavailable_root(&record.root_name)?;
             return Ok(make_audit_entry(
                 record,
@@ -564,7 +563,7 @@ impl Registry {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+            .sql_err(format_args!("failed to query root '{root_name}'"))?;
         let Some(local_path) = local_path else {
             return Ok((
                 AuditStatus::OfflineRoot,
@@ -613,11 +612,11 @@ impl Registry {
                 .prepare(
                     "SELECT asset_id FROM assets WHERE entry_kind = 'file' ORDER BY root_name, relative_path",
                 )
-                .map_err(|e| RpinError::invalid(format!("failed to prepare repair query: {e}")))?;
+                .sql_err("failed to prepare repair query")?;
             stmt.query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| RpinError::invalid(format!("failed to query file assets: {e}")))?
+                .sql_err("failed to query file assets")?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("repair row error: {e}")))?
+                .sql_err("repair row error")?
         };
 
         let mut entries: Vec<RepairEntry> = Vec::with_capacity(ids.len());
@@ -735,7 +734,7 @@ impl Registry {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| RpinError::invalid(format!("failed to start repair transaction: {e}")))?;
+            .sql_err("failed to start repair transaction")?;
         for (name, scanned) in scanned_roots {
             scanned.verify_mapping(&tx, name, "repair")?;
         }
@@ -763,7 +762,7 @@ impl Registry {
                         repair.expected_sha
                     ],
                 )
-                .map_err(|e| RpinError::invalid(format!("failed to update repaired path: {e}")))?;
+                .sql_err("failed to update repaired path")?;
             if changed != 1 {
                 return Err(RpinError::invalid(format!(
                     "asset '{}' changed concurrently during repair",
@@ -771,8 +770,7 @@ impl Registry {
                 )));
             }
         }
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit repair transaction: {e}")))?;
+        tx.commit().sql_err("failed to commit repair transaction")?;
         for repair in verified_repairs {
             entries[repair.entry_index].repaired_relative_path = Some(repair.new_relative_path);
             entries[repair.entry_index].outcome = RepairOutcome::Repaired;
@@ -793,7 +791,7 @@ impl Registry {
         }
         let canonical_reference = preferred_canonical_reference(&self.conn, &record.asset_id)?;
 
-        let Ok(canonical_root) = self.resolve_root_dir(&record.root_name) else {
+        let Some(canonical_root) = self.available_root_dir(&record.root_name)? else {
             return Ok(make_repair_entry(
                 record,
                 canonical_reference,
@@ -930,7 +928,7 @@ impl Registry {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|e| RpinError::invalid(format!("failed to start revalidation: {e}")))?;
+                .sql_err("failed to start revalidation")?;
             if resolve_root_dir_conn(&tx, &record.root_name)? != canonical_root
                 || canonicalize_clean(&asset_path).ok().as_ref() != Some(&canonical_file)
             {
@@ -944,14 +942,13 @@ impl Registry {
                      WHERE asset_id = ?4 AND root_name = ?5 AND relative_path = ?6 AND sha256 IS ?7",
                     params![new_sha256, size_db, mtime_ns, record.asset_id, record.root_name, record.relative_path, record.sha256],
                 )
-                .map_err(|e| RpinError::invalid(format!("failed to revalidate asset: {e}")))?;
+                .sql_err("failed to revalidate asset")?;
             if written == 0 && approval.is_none() {
                 return Err(RpinError::missing_file(
                     "asset changed concurrently during revalidation",
                 ));
             }
-            tx.commit()
-                .map_err(|e| RpinError::invalid(format!("failed to commit revalidation: {e}")))?;
+            tx.commit().sql_err("failed to commit revalidation")?;
         }
 
         Ok(RevalidateOutcome {
@@ -1017,7 +1014,7 @@ impl Registry {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| RpinError::invalid(format!("failed to start policy transaction: {e}")))?;
+            .sql_err("failed to start policy transaction")?;
         let previous_policy = load_policy_tx(&tx, &record.asset_id)?;
         let new_policy = resolve_policy_update(update, previous_policy, &canonical_reference)?;
         let changed = new_policy != previous_policy;
@@ -1031,7 +1028,7 @@ impl Registry {
                     record.asset_id
                 ],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to update asset policy: {e}")))?;
+            .sql_err("failed to update asset policy")?;
             record_policy_event_tx(
                 &tx,
                 &record.asset_id,
@@ -1041,8 +1038,7 @@ impl Registry {
                 reason.as_deref(),
             )?;
         }
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit policy transaction: {e}")))?;
+        tx.commit().sql_err("failed to commit policy transaction")?;
 
         Ok(PolicyOutcome {
             schema_version: 1,
@@ -1077,7 +1073,7 @@ impl Registry {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| RpinError::invalid(format!("failed to start meta transaction: {e}")))?;
+            .sql_err("failed to start meta transaction")?;
         let record = load_asset_conn(&tx, asset)?;
         let canonical_reference = preferred_canonical_reference(&tx, &record.asset_id)?;
         if let Some(title) = &update.title {
@@ -1086,7 +1082,7 @@ impl Registry {
                 "UPDATE assets SET title = ?1 WHERE asset_id = ?2",
                 params![title, record.asset_id],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to update asset title: {e}")))?;
+            .sql_err("failed to update asset title")?;
         }
         if let Some(notes) = &update.notes {
             let notes = notes.as_deref().map(validate_notes).transpose()?;
@@ -1094,7 +1090,7 @@ impl Registry {
                 "UPDATE assets SET notes = ?1 WHERE asset_id = ?2",
                 params![notes, record.asset_id],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to update asset notes: {e}")))?;
+            .sql_err("failed to update asset notes")?;
         }
 
         for tag in normalize_tags(&update.add_tags)? {
@@ -1102,18 +1098,17 @@ impl Registry {
                 "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
                 params![record.asset_id, tag],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to add tag '{tag}': {e}")))?;
+            .sql_err(format_args!("failed to add tag '{tag}'"))?;
         }
         for tag in normalize_tags(&update.remove_tags)? {
             tx.execute(
                 "DELETE FROM asset_tags WHERE asset_id = ?1 AND tag = ?2",
                 params![record.asset_id, tag],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to remove tag '{tag}': {e}")))?;
+            .sql_err(format_args!("failed to remove tag '{tag}'"))?;
         }
         let updated = load_asset_conn(&tx, &record.asset_id)?;
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit asset metadata: {e}")))?;
+        tx.commit().sql_err("failed to commit asset metadata")?;
 
         let changed = updated.title != record.title
             || updated.notes != record.notes
@@ -1304,7 +1299,7 @@ fn record_policy_event_tx(
             crate::registry::current_unix_seconds()
         ],
     )
-    .map_err(|e| RpinError::invalid(format!("failed to record policy audit event: {e}")))?;
+    .sql_err("failed to record policy audit event")?;
     Ok(())
 }
 

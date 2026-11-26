@@ -54,6 +54,7 @@ pub enum ErrorKind {
     AmbiguousAsset,
     HandlerUnavailable,
     PolicyDenied,
+    StorageError,
 }
 
 impl ErrorKind {
@@ -69,6 +70,7 @@ impl ErrorKind {
             Self::AmbiguousAsset => 24,
             Self::HandlerUnavailable => 30,
             Self::PolicyDenied => 31,
+            Self::StorageError => 40,
         }
     }
 
@@ -84,6 +86,7 @@ impl ErrorKind {
             Self::AmbiguousAsset => "ambiguous_asset",
             Self::HandlerUnavailable => "handler_unavailable",
             Self::PolicyDenied => "policy_denied",
+            Self::StorageError => "storage_error",
         }
     }
 }

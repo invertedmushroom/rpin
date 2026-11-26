@@ -72,6 +72,7 @@
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| A valid link returns `storage_error` (40). | Rootpin could not read or write the registry. The detail names the operation and the cause. | If SQLite reports a lock, retry after the writer finishes. If it reports a missing table, check that the selected database is a Rootpin registry. |
 | `root add` reports `policy_denied` (31) and shows two folders. | The name is reserved for another location. This includes a previous folder that is offline. | Choose a new name for a separate folder. To reconnect a moved root, check the two paths and rerun with `--allow-remap`. |
 | `rpin list` reports `missing_file` (22) for a database path. | No registry exists at the selected path. Inspection and preview leave that path untouched. | Check the path in the message. For a new registry, register the first folder with `rpin root add`. |
 | A clean CRLF checkout and its pinned text link have different hashes and sizes. | Git stored LF in the commit. | Verify the line endings during pinned capture and keep the checkout fingerprint for unpinned links. |

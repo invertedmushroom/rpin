@@ -115,7 +115,7 @@ impl Application {
     ) -> Result<(CaptureOutcome, CaptureOutputFlags), RpinError> {
         out_flags.validate()?;
         let db_path = std::path::absolute(&self.db_path)
-            .map_err(|e| RpinError::invalid(format!("failed to locate registry: {e}")))?;
+            .map_err(|e| RpinError::storage(format!("failed to locate registry: {e}")))?;
         let mut registry = Registry::open(&db_path)?;
         let (outcome, event_id) = registry.capture(target_path, options, source, out_flags)?;
 

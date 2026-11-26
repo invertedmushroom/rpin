@@ -417,9 +417,7 @@ fn merge_stricter_policies_tx(
                     OR (a.sensitivity = 'confidential' AND a.sensitivity != ?4)
                     OR (a.sensitivity = 'internal' AND ?4 = 'public'))",
         )
-        .map_err(|e| {
-            RpinError::invalid(format!("failed to prepare {kind_name} policy lookup: {e}"))
-        })?;
+        .sql_err(format_args!("failed to prepare {kind_name} policy lookup"))?;
 
     let rows = stmt
         .query_map(
@@ -441,11 +439,11 @@ fn merge_stricter_policies_tx(
                 ))
             },
         )
-        .map_err(|e| RpinError::invalid(format!("failed to query {kind_name} policies: {e}")))?;
+        .sql_err(format_args!("failed to query {kind_name} policies"))?;
 
     for row in rows {
         let (local_path, stored, row_policy) =
-            row.map_err(|e| RpinError::invalid(format!("failed to read {kind_name} policy: {e}")))?;
+            row.sql_err(format_args!("failed to read {kind_name} policy"))?;
         let candidate = join_relative(Path::new(&local_path), &stored);
         if identity(&candidate).is_ok_and(|id| targets.contains(&id)) {
             policy = policy.merge_restrictive(row_policy);

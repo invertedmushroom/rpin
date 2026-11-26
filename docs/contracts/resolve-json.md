@@ -6,6 +6,8 @@
 
 Registry inspection commands (`list`, `root list`, `history`, `history copy`, `of`, and `audit`) open an existing database read-only. `repair --dry-run` and `revalidate --dry-run` do the same. `resolve`, `open` (including `--dry-run`), and `export` may save the first SHA-256 in an existing database. A missing database returns `missing_file` (22) with the requested path. A first-time `import --dry-run` previews against an empty in-memory registry and reports any unmapped roots.
 
+A failed SQLite operation or unreadable stored record returns `storage_error` (40). Batch resolution includes the kind, code, and detail for the affected reference. Import stops on an unreadable existing asset during both preview and apply.
+
 ## `rpin resolve [--json] <ref>` response (`schema_version: 1`)
 
 When a single reference is resolved (without `--batch`), `rpin resolve <ref>` exits with code `0` and writes a JSON object with `schema_version: 1` to stdout:

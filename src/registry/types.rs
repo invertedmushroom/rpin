@@ -56,6 +56,11 @@ impl RpinError {
     }
 
     #[must_use]
+    pub fn storage(detail: impl Into<String>) -> Self {
+        Self::new(ErrorKind::StorageError, detail)
+    }
+
+    #[must_use]
     pub fn unsupported(detail: impl Into<String>) -> Self {
         Self::new(ErrorKind::UnsupportedFragment, detail)
     }
@@ -276,7 +281,7 @@ impl EntryKind {
         match raw {
             "file" => Ok(Self::File),
             "directory" => Ok(Self::Directory),
-            _ => Err(RpinError::invalid("corrupt entry_kind in registry")),
+            _ => Err(RpinError::storage("corrupt entry_kind in registry")),
         }
     }
 }
@@ -480,11 +485,11 @@ pub struct BatchResolveReport {
 }
 
 pub(crate) trait SqlResultExt<T> {
-    fn sql_err(self, context: &str) -> Result<T, RpinError>;
+    fn sql_err(self, context: impl fmt::Display) -> Result<T, RpinError>;
 }
 
 impl<T> SqlResultExt<T> for rusqlite::Result<T> {
-    fn sql_err(self, context: &str) -> Result<T, RpinError> {
-        self.map_err(|e| RpinError::invalid(format!("{context}: {e}")))
+    fn sql_err(self, context: impl fmt::Display) -> Result<T, RpinError> {
+        self.map_err(|e| RpinError::storage(format!("{context}: {e}")))
     }
 }

@@ -243,7 +243,8 @@ fn failed_capture_history_insert_rolls_back_registration() {
         "--copy",
         "--json",
     ];
-    let error = env.run_err(args, 10, "invalid_reference");
+    let error = env.run_err(args, 40, "storage_error");
+    assert!(error.contains("history unavailable"), "{error}");
     assert!(!error.contains("Capture saved") && !error.contains("history copy"));
     assert_eq!(env.run_json(["list"]), serde_json::json!([]));
     assert!(!env.clipboard_file.exists());
@@ -1325,6 +1326,28 @@ fn inspection_commands_report_a_missing_registry_without_creating_it() {
 }
 
 #[test]
+fn import_reports_an_unreadable_existing_record() {
+    let env = TestEnv::new();
+    let file = env.root().join("note.txt");
+    fs::write(&file, "original").unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    let reference = env.run_text(["add", file.to_str().unwrap()]);
+    let manifest = env.root().join("export.json");
+    env.run_text(["export", "--out", manifest.to_str().unwrap()]);
+    let db = rusqlite::Connection::open(&env.db_path).unwrap();
+    db.execute("UPDATE assets SET size_bytes = -1", []).unwrap();
+
+    for args in [
+        vec!["import", "--dry-run", manifest.to_str().unwrap()],
+        vec!["import", manifest.to_str().unwrap()],
+        vec!["open", "--dry-run", &reference],
+    ] {
+        let error = env.run_err(args, 40, "storage_error");
+        assert!(error.contains("negative size_bytes"), "{error}");
+    }
+}
+
+#[test]
 fn inspection_never_initializes_an_unrelated_sqlite_database() {
     let env = TestEnv::new();
     let database = env.root().join("other.sqlite3");
@@ -1334,11 +1357,31 @@ fn inspection_never_initializes_an_unrelated_sqlite_database() {
         .unwrap();
     let original = fs::read(&database).unwrap();
     let db_arg = ["--db", database.to_str().unwrap()];
-    for args in [&["list"][..], &["resolve", "rpin:manual"], &["export"]] {
-        let output = env.run(db_arg.iter().chain(args));
-        assert!(!output.status.success(), "{args:?}");
+    for args in [
+        &["list"][..],
+        &["history"],
+        &["audit"],
+        &["resolve", "rpin:manual"],
+        &["export"],
+    ] {
+        let error = env.run_err(db_arg.iter().chain(args), 40, "storage_error");
+        assert!(error.contains("no such table"), "{error}");
         assert_eq!(fs::read(&database).unwrap(), original);
     }
+
+    let batch =
+        env.run(
+            db_arg
+                .iter()
+                .chain(&["resolve", "--batch", "rpin:manual", "rpin:x#page=0"]),
+        );
+    assert_eq!(batch.status.code(), Some(40));
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    let errors = &report["results"];
+    assert_eq!(errors[0]["error"]["kind"], "storage_error");
+    assert_eq!(errors[0]["error"]["code"], 40);
+    assert_eq!(errors[1]["error"]["kind"], "invalid_reference");
+    assert_eq!(errors[1]["error"]["code"], 10);
 }
 
 #[cfg(windows)]

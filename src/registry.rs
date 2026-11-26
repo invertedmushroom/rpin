@@ -29,9 +29,10 @@ pub(crate) use fs_util::{
 };
 pub(crate) use scan::{RelocationMatches, ScannedRoot, ensure_location_available};
 pub(crate) use store::{
-    AssetPath, PathLookup, list_aliases_split_conn, load_asset_conn, load_policy_tx,
-    locate_asset_path, register_asset_tx, resolve_root_dir_conn,
+    AssetPath, PathLookup, find_asset_by_id_conn, list_aliases_split_conn, load_asset_conn,
+    load_policy_tx, locate_asset_path, register_asset_tx, resolve_root_dir_conn,
 };
+pub(crate) use types::SqlResultExt;
 pub use types::{
     AddOptions, AssetRecord, AssetSummary, BatchResolveEntry, BatchResolveError,
     BatchResolveReport, BatchResolveSummary, ContentChange, EntryKind, License, ListFilter,

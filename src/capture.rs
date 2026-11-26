@@ -7,7 +7,7 @@ use std::{fs, path::Path, time::SystemTime};
 use crate::pdf::MatchedAnnotation;
 use crate::reference::{Fragment, Reference, parse_alias};
 use crate::registry::{
-    AddOptions, AssetPath, AssetRecord, EntryKind, PathLookup, Registry, RpinError,
+    AddOptions, AssetPath, AssetRecord, EntryKind, PathLookup, Registry, RpinError, SqlResultExt,
     canonicalize_clean, compute_file_sha256, current_unix_seconds, extract_mtime_ns,
     list_aliases_split_conn, load_asset_conn, locate_asset_path, register_asset_tx,
     resolve_git_head, resolve_root_dir_conn, validate_file_fragment, verify_git_revision,
@@ -81,14 +81,14 @@ impl CaptureOutcome {
         output: CaptureOutputFlags,
     ) -> Result<(), RpinError> {
         let members_json = serde_json::to_string(&self.members)
-            .map_err(|e| RpinError::invalid(format!("failed to serialize capture members: {e}")))?;
+            .map_err(|e| RpinError::storage(format!("failed to serialize capture members: {e}")))?;
         let fragment_json = self
             .fragment
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| {
-                RpinError::invalid(format!("failed to serialize capture fragment: {e}"))
+                RpinError::storage(format!("failed to serialize capture fragment: {e}"))
             })?;
         let copied_form = output.effective_copied_form().map(CopiedForm::as_str);
         tx.execute(
@@ -112,7 +112,7 @@ impl CaptureOutcome {
                 i32::from(self.created),
             ],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to record capture history: {e}")))?;
+        .sql_err("failed to record capture history")?;
         Ok(())
     }
 }
@@ -270,7 +270,7 @@ impl CapturedBytes {
                  WHERE asset_id = ?4 AND sha256 IS NULL",
             params![self.sha256, size_db, current_mtime_ns, record.asset_id],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to persist capture hash: {e}")))?;
+        .sql_err("failed to persist capture hash")?;
         Ok(())
     }
 }
@@ -380,8 +380,7 @@ impl Registry {
         };
         outcome.record_history(&tx, source, output)?;
         let event_id = tx.last_insert_rowid();
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit capture: {e}")))?;
+        tx.commit().sql_err("failed to commit capture")?;
         Ok((outcome, event_id))
     }
 }

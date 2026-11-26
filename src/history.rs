@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::reference::Fragment;
-use crate::registry::{Registry, RpinError};
+use crate::registry::{Registry, RpinError, SqlResultExt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryFilter {
@@ -77,12 +77,12 @@ impl RawCaptureHistoryRow {
 
     fn into_stored_capture(self) -> Result<StoredCapture, RpinError> {
         let members = serde_json::from_str(&self.members_json)
-            .map_err(|_| RpinError::invalid("corrupt capture history members"))?;
+            .map_err(|e| RpinError::storage(format!("corrupt capture history members: {e}")))?;
         let fragment = self
             .fragment_json
             .map(|raw| serde_json::from_str(&raw))
             .transpose()
-            .map_err(|_| RpinError::invalid("corrupt capture history fragment"))?;
+            .map_err(|e| RpinError::storage(format!("corrupt capture history fragment: {e}")))?;
         Ok(StoredCapture {
             schema_version: 1,
             event_id: self.event_id,
@@ -107,8 +107,8 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidReference` for an invalid limit or asset identifier and
-    /// on corrupt stored history.
+    /// Returns `InvalidReference` for an invalid limit or asset identifier, and
+    /// `StorageError` for unreadable stored history.
     pub fn list_capture_history(
         &self,
         filter: &HistoryFilter,
@@ -136,13 +136,11 @@ impl Registry {
                     "SELECT {columns} FROM capture_history
                      WHERE asset_id = ?1 ORDER BY event_id DESC LIMIT ?2"
                 ))
-                .map_err(|e| {
-                    RpinError::invalid(format!("failed to prepare asset capture history: {e}"))
-                })?;
+                .sql_err("failed to prepare asset capture history")?;
             stmt.query_map(params![asset_id, limit], RawCaptureHistoryRow::from_row)
-                .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
+                .sql_err("failed to query capture history")?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
+                .sql_err("capture history row error")?
         } else {
             let mut stmt = self
                 .conn
@@ -150,13 +148,11 @@ impl Registry {
                     "SELECT {columns} FROM capture_history
                      ORDER BY event_id DESC LIMIT ?1"
                 ))
-                .map_err(|e| {
-                    RpinError::invalid(format!("failed to prepare capture history: {e}"))
-                })?;
+                .sql_err("failed to prepare capture history")?;
             stmt.query_map(params![limit], RawCaptureHistoryRow::from_row)
-                .map_err(|e| RpinError::invalid(format!("failed to query capture history: {e}")))?
+                .sql_err("failed to query capture history")?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("capture history row error: {e}")))?
+                .sql_err("capture history row error")?
         };
 
         rows.into_iter()
@@ -173,7 +169,7 @@ impl Registry {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to read capture event {event_id}: {e}")))?
+            .sql_err(format_args!("failed to read capture event {event_id}"))?
             .ok_or_else(|| RpinError::invalid(format!("capture history event {event_id} does not exist")))
     }
 }

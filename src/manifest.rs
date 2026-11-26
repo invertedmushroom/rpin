@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::reference::{is_asset_id, parse_alias, parse_asset, validate_member};
 use crate::registry::{
-    AssetRecord, EntryKind, Policy, Registry, RpinError, canonicalize_clean, compute_file_sha256,
-    current_unix_seconds, join_relative, normalize_tags, parse_tag, relative_components_within,
-    validate_notes, validate_title,
+    AssetRecord, EntryKind, Policy, Registry, RpinError, SqlResultExt, canonicalize_clean,
+    compute_file_sha256, current_unix_seconds, find_asset_by_id_conn, join_relative,
+    normalize_tags, parse_tag, relative_components_within, validate_notes, validate_title,
 };
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -186,7 +186,7 @@ pub fn parse_manifest_json(raw: &str) -> Result<PortableManifest, RpinError> {
 /// # Errors
 ///
 /// Returns `PolicyDenied` (31) if `out_path` already exists (including a
-/// symlink or dangling symlink), or `InvalidReference` (10) on I/O failure.
+/// symlink or dangling symlink), or `StorageError` (40) on I/O failure.
 pub fn write_manifest_file(out_path: &Path, json: &str) -> Result<(), RpinError> {
     if fs::symlink_metadata(out_path).is_ok() {
         return Err(RpinError::policy_denied(format!(
@@ -197,8 +197,12 @@ pub fn write_manifest_file(out_path: &Path, json: &str) -> Result<(), RpinError>
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)
-            .map_err(|e| RpinError::invalid(format!("failed to create export directory: {e}")))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            RpinError::storage(format!(
+                "failed to create export directory '{}': {e}",
+                parent.display()
+            ))
+        })?;
     }
 
     let mut file = OpenOptions::new()
@@ -212,7 +216,7 @@ pub fn write_manifest_file(out_path: &Path, json: &str) -> Result<(), RpinError>
                     out_path.display()
                 ))
             } else {
-                RpinError::invalid(format!(
+                RpinError::storage(format!(
                     "failed to create manifest file '{}': {e}",
                     out_path.display()
                 ))
@@ -224,7 +228,7 @@ pub fn write_manifest_file(out_path: &Path, json: &str) -> Result<(), RpinError>
         .and_then(|()| file.sync_all())
     {
         let _ = fs::remove_file(out_path);
-        return Err(RpinError::invalid(format!(
+        return Err(RpinError::storage(format!(
             "failed to write manifest file '{}': {write_err}",
             out_path.display()
         )));
@@ -305,12 +309,12 @@ impl Registry {
                 .prepare(
                     "SELECT asset_id FROM assets WHERE root_name = ?1 ORDER BY root_name, relative_path, asset_id",
                 )
-                .map_err(|e| RpinError::invalid(format!("failed to prepare export query: {e}")))?;
+                .sql_err("failed to prepare export query")?;
             let rows = stmt
                 .query_map(params![valid_root], |row| row.get::<_, String>(0))
-                .map_err(|e| RpinError::invalid(format!("failed to query exported assets: {e}")))?;
+                .sql_err("failed to query exported assets")?;
             rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("export row error: {e}")))?
+                .sql_err("export row error")?
         } else {
             for r in self.list_roots()? {
                 root_set.insert(r.root);
@@ -318,12 +322,12 @@ impl Registry {
             let mut stmt = self
                 .conn
                 .prepare("SELECT asset_id FROM assets ORDER BY root_name, relative_path, asset_id")
-                .map_err(|e| RpinError::invalid(format!("failed to prepare export query: {e}")))?;
+                .sql_err("failed to prepare export query")?;
             let rows = stmt
                 .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| RpinError::invalid(format!("failed to query exported assets: {e}")))?;
+                .sql_err("failed to query exported assets")?;
             rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| RpinError::invalid(format!("export row error: {e}")))?
+                .sql_err("export row error")?
         };
         Ok((root_set, ids))
     }
@@ -447,7 +451,7 @@ impl Registry {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+            .sql_err(format_args!("failed to query root '{root_name}'"))?;
         Ok(found.is_some())
     }
 
@@ -457,7 +461,7 @@ impl Registry {
         eff_root: &str,
     ) -> Result<(ImportEntryReport, Vec<ImportConflict>), RpinError> {
         let mut entry_conflicts = Vec::new();
-        let existing_by_id = self.load_asset(&entry.asset_id).ok();
+        let existing_by_id = find_asset_by_id_conn(&self.conn, &entry.asset_id)?;
 
         if let Some(ref existing) = existing_by_id {
             if existing.entry_kind != entry.entry_kind
@@ -567,7 +571,7 @@ impl Registry {
                 |row| row.get::<_, String>(0),
             )
             .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query alias '{alias}': {e}")))
+            .sql_err(format_args!("failed to query alias '{alias}'"))
     }
 
     fn would_merge_change_existing(
@@ -628,7 +632,7 @@ impl Registry {
         if !self.is_root_registered(eff_root)? {
             return Ok(ImportTargetStatus::UnmappedRoot);
         }
-        let Ok(canonical_root) = self.resolve_root_dir(eff_root) else {
+        let Some(canonical_root) = self.available_root_dir(eff_root)? else {
             return Ok(ImportTargetStatus::OfflineRoot);
         };
         let target_path = join_relative(&canonical_root, &entry.relative_path);
@@ -697,33 +701,22 @@ impl Registry {
         manifest: &PortableManifest,
         root_mappings: &BTreeMap<String, String>,
     ) -> Result<(), RpinError> {
-        let existing_records: BTreeMap<String, AssetRecord> = manifest
-            .assets
-            .iter()
-            .filter_map(|e| {
-                self.load_asset(&e.asset_id)
-                    .ok()
-                    .map(|rec| (e.asset_id.clone(), rec))
-            })
-            .collect();
-
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| RpinError::invalid(format!("failed to start import transaction: {e}")))?;
+            .sql_err("failed to start import transaction")?;
 
         for entry in &manifest.assets {
             let eff_root = effective_root_name(&entry.root, root_mappings);
-            if let Some(existing) = existing_records.get(&entry.asset_id) {
-                merge_existing_asset_tx(&tx, existing, entry, &eff_root)?;
+            if let Some(existing) = find_asset_by_id_conn(&tx, &entry.asset_id)? {
+                merge_existing_asset_tx(&tx, &existing, entry, &eff_root)?;
             } else {
                 insert_imported_asset_tx(&tx, entry, &eff_root)?;
             }
             upsert_imported_aliases_tx(&tx, entry)?;
         }
 
-        tx.commit()
-            .map_err(|e| RpinError::invalid(format!("failed to commit import transaction: {e}")))
+        tx.commit().sql_err("failed to commit import transaction")
     }
 }
 
@@ -784,7 +777,7 @@ fn insert_imported_asset_tx(
             captured_at,
         ],
     )
-    .map_err(|e| RpinError::invalid(format!("failed to insert imported asset: {e}")))?;
+    .sql_err("failed to insert imported asset")?;
     upsert_imported_tags_tx(tx, &entry.asset_id, &entry.tags)?;
     Ok(())
 }
@@ -795,18 +788,11 @@ fn merge_existing_asset_tx(
     entry: &PortableAssetEntry,
     eff_root: &str,
 ) -> Result<(), RpinError> {
-    let (kind_raw, root, relative_path, current_sha): (String, String, String, Option<String>) = tx
-        .query_row(
-            "SELECT entry_kind, root_name, relative_path, sha256
-             FROM assets WHERE asset_id = ?1",
-            params![existing.asset_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .map_err(|e| RpinError::invalid(format!("failed to recheck imported asset: {e}")))?;
-    if kind_raw != entry.entry_kind.as_str()
-        || root != eff_root
-        || relative_path != entry.relative_path
-        || current_sha
+    if existing.entry_kind != entry.entry_kind
+        || existing.root_name != eff_root
+        || existing.relative_path != entry.relative_path
+        || existing
+            .sha256
             .as_ref()
             .zip(entry.sha256.as_ref())
             .is_some_and(|(current, incoming)| current != incoming)
@@ -861,7 +847,7 @@ fn merge_existing_asset_tx(
             existing.asset_id,
         ],
     )
-    .map_err(|e| RpinError::invalid(format!("failed to merge existing asset: {e}")))?;
+    .sql_err("failed to merge existing asset")?;
     upsert_imported_tags_tx(tx, &existing.asset_id, &entry.tags)?;
     Ok(())
 }
@@ -876,7 +862,7 @@ fn upsert_imported_tags_tx(
             "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
             params![asset_id, tag],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to import tag '{tag}': {e}")))?;
+        .sql_err(format_args!("failed to import tag '{tag}'"))?;
     }
     Ok(())
 }
@@ -892,14 +878,14 @@ fn upsert_imported_aliases_tx(
              ON CONFLICT(alias) DO NOTHING",
             params![alias, entry.asset_id],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to import alias '{alias}': {e}")))?;
+        .sql_err(format_args!("failed to import alias '{alias}'"))?;
         let owner: String = tx
             .query_row(
                 "SELECT asset_id FROM aliases WHERE alias = ?1",
                 params![alias],
                 |row| row.get(0),
             )
-            .map_err(|e| RpinError::invalid(format!("failed to verify alias '{alias}': {e}")))?;
+            .sql_err(format_args!("failed to verify alias '{alias}'"))?;
         if owner != entry.asset_id {
             return Err(RpinError::invalid(format!(
                 "alias '{alias}' is already bound to another asset_id"
@@ -913,20 +899,16 @@ fn upsert_imported_aliases_tx(
              ON CONFLICT(alias) DO UPDATE SET retired = 1 WHERE asset_id = excluded.asset_id",
             params![retired_alias, entry.asset_id],
         )
-        .map_err(|e| {
-            RpinError::invalid(format!(
-                "failed to import retired alias '{retired_alias}': {e}"
-            ))
-        })?;
+        .sql_err(format_args!(
+            "failed to import retired alias '{retired_alias}'"
+        ))?;
         let owner: String = tx
             .query_row(
                 "SELECT asset_id FROM aliases WHERE alias = ?1",
                 params![retired_alias],
                 |row| row.get(0),
             )
-            .map_err(|e| {
-                RpinError::invalid(format!("failed to verify alias '{retired_alias}': {e}"))
-            })?;
+            .sql_err(format_args!("failed to verify alias '{retired_alias}'"))?;
         if owner != entry.asset_id {
             return Err(RpinError::invalid(format!(
                 "alias '{retired_alias}' is already bound to another asset_id"

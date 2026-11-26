@@ -207,7 +207,7 @@ Register your first storage folder with `rpin root add <name> <folder>` to creat
 | `10` | `invalid_reference` | `24` | `ambiguous_asset` |
 | `11` | `unsupported_fragment` | `30` | `handler_unavailable` |
 | `20` | `unknown_asset` | `31` | `policy_denied` |
-| `21` | `unmapped_root` | | |
+| `21` | `unmapped_root` | `40` | `storage_error` |
 
 ---
 

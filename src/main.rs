@@ -504,7 +504,12 @@ fn run_import(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         return Err(CliFailure::Usage);
     };
     let raw = fs::read_to_string(file_path).map_err(|e| {
-        RpinError::missing_file(format!("failed to read manifest file '{file_path}': {e}"))
+        let detail = format!("failed to read manifest file '{file_path}': {e}");
+        match e.kind() {
+            std::io::ErrorKind::NotFound => RpinError::missing_file(detail),
+            std::io::ErrorKind::InvalidData => RpinError::invalid(detail),
+            _ => RpinError::storage(detail),
+        }
     })?;
     let manifest = parse_manifest_json(&raw)?;
     let mut registry = if options.dry_run {

@@ -64,13 +64,13 @@ impl RawAssetRow {
             .size_bytes
             .map(u64::try_from)
             .transpose()
-            .map_err(|_| RpinError::invalid("negative size_bytes in registry"))?;
+            .map_err(|_| RpinError::storage("negative size_bytes in registry"))?;
         let captured_at = self
             .captured_at
             .filter(|v| *v > 0)
             .map(u64::try_from)
             .transpose()
-            .map_err(|_| RpinError::invalid("negative captured_at in registry"))?;
+            .map_err(|_| RpinError::storage("negative captured_at in registry"))?;
         Ok(AssetRecord {
             asset_id: self.asset_id,
             entry_kind: self.entry_kind,
@@ -107,7 +107,7 @@ impl Registry {
     /// # Errors
     ///
     /// Returns `MissingFile` when the registry does not exist, or
-    /// `InvalidReference` when SQLite cannot open it read-only.
+    /// `StorageError` when SQLite cannot open it read-only.
     pub fn open_readonly(db_path: &Path) -> Result<Self, RpinError> {
         let registry = Self::open_existing_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         registry
@@ -136,7 +136,7 @@ impl Registry {
                     db_path.display()
                 ))
             } else {
-                RpinError::invalid(format!(
+                RpinError::storage(format!(
                     "failed to open registry database '{}': {e}",
                     db_path.display()
                 ))
@@ -158,10 +158,16 @@ impl Registry {
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|e| {
-                RpinError::invalid(format!("failed to create registry directory: {e}"))
+                RpinError::storage(format!(
+                    "failed to create registry directory '{}': {e}",
+                    parent.display()
+                ))
             })?;
         }
-        let conn = Connection::open(db_path).sql_err("failed to open registry database")?;
+        let conn = Connection::open(db_path).sql_err(format_args!(
+            "failed to open registry database '{}'",
+            db_path.display()
+        ))?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;
@@ -275,7 +281,7 @@ impl Registry {
                 .join("rpin")
                 .join("registry.sqlite3"));
         }
-        Err(RpinError::invalid(
+        Err(RpinError::storage(
             "unable to determine default registry path; set RPIN_DB",
         ))
     }
@@ -321,7 +327,7 @@ impl Registry {
                 "INSERT OR IGNORE INTO root_tags (root_name, tag) VALUES (?1, ?2)",
                 params![root_name, tag],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to save root tag '{tag}': {e}")))?;
+            .sql_err(format_args!("failed to save root tag '{tag}'"))?;
         }
         tx.commit().sql_err("failed to commit storage root")?;
         Ok(canonical)
@@ -370,7 +376,7 @@ impl Registry {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?;
+            .sql_err(format_args!("failed to query root '{root_name}'"))?;
         let mapped_path = match existing {
             Some(existing_path) if !same_filesystem_entry(Path::new(&existing_path), canonical) => {
                 return Err(RpinError::policy_denied(format!(
@@ -393,7 +399,7 @@ impl Registry {
                 "INSERT OR IGNORE INTO root_tags (root_name, tag) VALUES (?1, ?2)",
                 params![root_name, tag],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to save root tag '{tag}': {e}")))?;
+            .sql_err(format_args!("failed to save root tag '{tag}'"))?;
         }
         tx.commit().sql_err("failed to commit tracked root")?;
         Ok(mapped_path)
@@ -444,8 +450,8 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidReference` if a filter root or tag is syntactically
-    /// invalid, or if the database query fails.
+    /// Returns `InvalidReference` for an invalid filter root or tag, or
+    /// `StorageError` if the database query fails.
     pub fn list_assets_filtered(
         &self,
         filter: &ListFilter,
@@ -655,6 +661,14 @@ impl Registry {
         resolve_root_dir_conn(&self.conn, root_name)
     }
 
+    pub(crate) fn available_root_dir(&self, root_name: &str) -> Result<Option<PathBuf>, RpinError> {
+        match self.resolve_root_dir(root_name) {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.kind == crate::reference::ErrorKind::UnmappedRoot => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Check whether a registered storage root contains this canonical path.
     ///
     /// # Errors
@@ -784,22 +798,29 @@ pub(crate) fn load_asset_conn(
             RpinError::unknown_asset(format!("unknown asset alias '{asset_or_alias}'"))
         })?
     };
-    let tags = list_asset_tags_conn(conn, &asset_id)?;
+    find_asset_by_id_conn(conn, &asset_id)?
+        .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))
+}
 
-    conn.query_row(
-        "SELECT asset_id, entry_kind, root_name, relative_path,
+pub(crate) fn find_asset_by_id_conn(
+    conn: &Connection,
+    asset_id: &str,
+) -> Result<Option<AssetRecord>, RpinError> {
+    let row = conn
+        .query_row(
+            "SELECT asset_id, entry_kind, root_name, relative_path,
                 size_bytes, mtime_ns, sha256,
                 sensitivity, license, quarantine,
                 title, notes, captured_at
          FROM assets
          WHERE asset_id = ?1",
-        params![asset_id],
-        RawAssetRow::from_row,
-    )
-    .optional()
-    .sql_err("failed to query asset")?
-    .ok_or_else(|| RpinError::unknown_asset(format!("unknown asset ID '{asset_id}'")))?
-    .into_record(tags)
+            params![asset_id],
+            RawAssetRow::from_row,
+        )
+        .optional()
+        .sql_err("failed to query asset")?;
+    row.map(|row| row.into_record(list_asset_tags_conn(conn, asset_id)?))
+        .transpose()
 }
 
 fn canonical_root_directory(path: &Path) -> Result<PathBuf, RpinError> {
@@ -928,7 +949,7 @@ pub(crate) fn resolve_root_dir_conn(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|e| RpinError::invalid(format!("failed to query root '{root_name}': {e}")))?
+        .sql_err(format_args!("failed to query root '{root_name}'"))?
         .ok_or_else(|| {
             RpinError::unmapped_root(format!("storage root '{root_name}' is not mapped"))
         })?;
@@ -1173,7 +1194,7 @@ fn apply_existing_asset_updates_tx(
             "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
             params![existing.asset_id, tag],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+        .sql_err(format_args!("failed to insert asset tag '{tag}'"))?;
     }
     Ok(())
 }
@@ -1234,7 +1255,7 @@ fn insert_new_asset_tx(tx: &Transaction<'_>, new: &NewAsset<'_>) -> Result<Strin
             "INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?1, ?2)",
             params![new_id, tag],
         )
-        .map_err(|e| RpinError::invalid(format!("failed to insert asset tag '{tag}': {e}")))?;
+        .sql_err(format_args!("failed to insert asset tag '{tag}'"))?;
     }
     Ok(new_id)
 }
@@ -1247,7 +1268,7 @@ fn bind_alias_tx(tx: &Transaction<'_>, asset_id: &str, alias: &str) -> Result<()
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(|e| RpinError::invalid(format!("failed to query alias '{alias}': {e}")))?;
+        .sql_err(format_args!("failed to query alias '{alias}'"))?;
 
     match existing {
         Some((owner_id, 0)) if owner_id == asset_id => Ok(()),
@@ -1259,7 +1280,7 @@ fn bind_alias_tx(tx: &Transaction<'_>, asset_id: &str, alias: &str) -> Result<()
                 "INSERT INTO aliases (alias, asset_id, retired) VALUES (?1, ?2, 0)",
                 params![alias, asset_id],
             )
-            .map_err(|e| RpinError::invalid(format!("failed to insert alias '{alias}': {e}")))?;
+            .sql_err(format_args!("failed to insert alias '{alias}'"))?;
             Ok(())
         }
     }

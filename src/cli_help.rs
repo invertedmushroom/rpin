@@ -62,6 +62,7 @@ Exit Codes:
   22  missing_file          23  ambiguous_relocation
   24  ambiguous_asset
   30  handler_unavailable   31  policy_denied
+  40  storage_error
 
 Run 'rpin <command> --help' or 'rpin help <command>' for detailed command options.";
 
