@@ -9,8 +9,8 @@ use rusqlite::{
 };
 
 use super::fs_util::{
-    canonicalize_clean, current_unix_seconds, extract_mtime_ns, relative_components_within,
-    same_filesystem_entry,
+    canonicalize_clean, current_unix_seconds, external_path, extract_mtime_ns,
+    relative_components_within, same_filesystem_entry,
 };
 use super::types::SqlResultExt;
 use super::{
@@ -379,8 +379,10 @@ impl Registry {
             .sql_err(format_args!("failed to query root '{root_name}'"))?;
         let mapped_path = match existing {
             Some(existing_path) if !same_filesystem_entry(Path::new(&existing_path), canonical) => {
+                let existing_path = external_path(existing_path);
+                let selected = external_path(canonical_str);
                 return Err(RpinError::policy_denied(format!(
-                    "root '{root_name}' is mapped to '{existing_path}'. You selected '{canonical_str}'. \
+                    "root '{root_name}' is mapped to '{existing_path}'. You selected '{selected}'. \
                      Choose another name or use 'rpin root add {root_name} <path> --allow-remap' to redirect existing references."
                 )));
             }
@@ -428,7 +430,7 @@ impl Registry {
             let tags = self.list_root_tags(&root)?;
             roots.push(RootSummary {
                 root,
-                local_path,
+                local_path: external_path(local_path),
                 exists,
                 tags,
             });

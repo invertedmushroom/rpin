@@ -443,6 +443,7 @@ Curates optional typed descriptive metadata (`title`, `notes`, and normalized lo
 - `tags` are normalized to lowercase ASCII (`a-z`, `0-9`, `-`, `_`, `.`, `/`) and accept comma- or semicolon-separated lists (`--tag "okuma,spindle"` or `--tag "cnc;manual"`).
 - `meta` edits only the requested fields. Concurrent edits to different fields are preserved. The returned metadata and `changed` flag describe that command's transaction.
 - `rpin root add <name> <path>` registers a folder and merges any `--tag` values into its defaults for future assets. Reusing a name requires the same physical directory. A different folder or an unavailable previous location returns `policy_denied` (31) and preserves the mapping and tags. Pass `--allow-remap` to redirect existing references to a new directory and retain the root's default tags.
+- On Windows, `root add`, its remap diagnostic, and `root list` display an ordinary `\\server\share` path when that spelling is equivalent. The registry keeps the canonical path. Long paths and names that require verbatim spelling retain the `\\?\UNC\` prefix in output.
 - When registering a `.md` / `.markdown` file, `rpin` performs a read-only check of the top YAML frontmatter block (`---\ntitle: ...\ntags: [...]\n---`) to populate initial `title` and `tags`.
 - `rpin list [--root <name>] [--tag <tag>]... [--query <text>]` filters the asset list by root, required tags, and case-insensitive substring across `asset_id`, `aliases`, `relative_path`, `title`, `notes`, and `tags`.
 

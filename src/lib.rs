@@ -187,7 +187,7 @@ fn next_flag_value<'a>(
     flags
         .get(index + 1)
         .map(String::as_str)
-        .ok_or_else(|| RpinError::invalid(format!("missing value after {flag_name}")))
+        .ok_or_else(|| RpinError::usage(format!("missing value after {flag_name}")))
 }
 
 fn parse_common_add_flag(
@@ -241,14 +241,14 @@ fn parse_common_add_flag(
 ///
 /// # Errors
 ///
-/// Returns `InvalidReference` on unknown or malformed options.
+/// Returns `Usage` for unknown options or missing arguments and a domain error for invalid values.
 pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, RpinError> {
     let mut options = AddOptions::default();
     let mut index = 0;
     while index < flags.len() {
         if !parse_common_add_flag(&mut options, flags, &mut index)? {
             let other = &flags[index];
-            return Err(RpinError::invalid(format!(
+            return Err(RpinError::usage(format!(
                 "unrecognized option for rpin add: '{other}'"
             )));
         }
@@ -260,8 +260,8 @@ pub fn parse_add_options(flags: &[String]) -> Result<AddOptions, RpinError> {
 ///
 /// # Errors
 ///
-/// Returns `InvalidReference` or `UnsupportedFragment` on unknown, conflicting,
-/// or malformed options.
+/// Returns `Usage` for unknown options or missing arguments. Conflicts and
+/// malformed selectors return their domain errors.
 pub fn parse_capture_options(
     flags: &[String],
 ) -> Result<(CaptureOptions, CaptureOutputFlags), RpinError> {
@@ -345,7 +345,7 @@ pub fn parse_capture_options(
                 index += 2;
             }
             other => {
-                return Err(RpinError::invalid(format!(
+                return Err(RpinError::usage(format!(
                     "unrecognized option for rpin capture: '{other}'"
                 )));
             }
@@ -381,11 +381,11 @@ fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(
 ///
 /// # Errors
 ///
-/// Returns `InvalidReference` if `--db` is present without a path value.
+/// Returns `Usage` if `--db` is present without a path value.
 pub fn extract_db_flag(args: &[String]) -> Result<(PathBuf, &[String]), RpinError> {
     if args.first().is_some_and(|arg| arg == "--db") {
         let Some(path_str) = args.get(1) else {
-            return Err(RpinError::invalid("missing path after --db"));
+            return Err(RpinError::usage("missing path after --db"));
         };
         Ok((PathBuf::from(path_str), &args[2..]))
     } else {

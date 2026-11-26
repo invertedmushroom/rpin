@@ -505,7 +505,24 @@ fn network_share_paths_reach_resolve_lookup_and_explorer_in_unc_form() {
         ])["location"]["resolved_path"],
         file.to_str().unwrap()
     );
-    env.run_text(["root", "add", "share", share.to_str().unwrap()]);
+    let registered = env.run_text(["root", "add", "share", share.to_str().unwrap()]);
+    assert_eq!(registered, format!("share -> {}", share.display()));
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots[0]["root"], "share");
+    assert_eq!(roots[0]["local_path"], share.to_str().unwrap());
+    let collision = env.run_err(
+        ["root", "add", "share", folder.to_str().unwrap()],
+        31,
+        "policy_denied",
+    );
+    assert!(
+        collision.contains(&format!("'{}'", share.display())),
+        "{collision}"
+    );
+    assert!(
+        collision.contains(&format!("'{}'", folder.display())),
+        "{collision}"
+    );
     env.run_text(["add", folder.to_str().unwrap(), "--alias", "docs"]);
     let member = env.run_json([
         "capture",

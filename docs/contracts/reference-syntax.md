@@ -74,6 +74,7 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 
 | Kind | Exit code | Stage | Meaning |
 | --- | --- | --- | --- |
+| `usage_error` | 2 | CLI option parsing | Unknown option or missing option argument. The diagnostic identifies the argument. A command with the wrong number of operands can also print usage and exit 2. |
 | `invalid_reference` | 10 | parse / cli | Malformed scheme, identity, path, revision, selector, or command constraint |
 | `unsupported_fragment` | 11 | parse / open | Unknown, reserved (`page=label:...`), or media-mismatched fragment selector |
 | `unknown_asset` | 20 | resolve | Asset alias, ID, or reverse-lookup path does not exist in the registry |

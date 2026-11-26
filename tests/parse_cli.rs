@@ -34,6 +34,40 @@ fn parse_failures_use_the_contracted_exit_codes() {
 }
 
 #[test]
+fn unknown_options_and_missing_values_identify_the_argument_and_exit_two() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("unused.sqlite3");
+    for args in [
+        &["list", "--bogus"][..],
+        &["add", ".", "--bogus"],
+        &["capture", ".", "--bogus"],
+        &["root", "add", "docs", ".", "--bogus"],
+        &["open", "rpin:x", "--bogus"],
+        &["resolve", "--bogus"],
+        &["audit", "--bogus"],
+        &["--db"],
+        &["history", "--limit"],
+        &["list", "--query"],
+        &["add", ".", "--alias"],
+        &["capture", ".", "--page"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .args(args)
+            .env("RPIN_DB", &db)
+            .output()
+            .unwrap();
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {message}");
+        assert!(
+            message.contains(*args.last().unwrap()),
+            "{args:?}: {message}"
+        );
+        assert_eq!(output.stdout, b"", "{args:?}");
+    }
+    assert!(!db.exists());
+}
+
+#[test]
 fn help_flags_and_subcommand_help_exit_zero_on_stdout() {
     for args in [
         vec!["--help"],

@@ -45,6 +45,7 @@ pub enum Fragment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
+    Usage,
     InvalidReference,
     UnsupportedFragment,
     UnknownAsset,
@@ -61,6 +62,7 @@ impl ErrorKind {
     #[must_use]
     pub const fn code(self) -> u8 {
         match self {
+            Self::Usage => 2,
             Self::InvalidReference => 10,
             Self::UnsupportedFragment => 11,
             Self::UnknownAsset => 20,
@@ -77,6 +79,7 @@ impl ErrorKind {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Usage => "usage_error",
             Self::InvalidReference => "invalid_reference",
             Self::UnsupportedFragment => "unsupported_fragment",
             Self::UnknownAsset => "unknown_asset",

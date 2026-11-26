@@ -33,6 +33,9 @@ fn main() -> ExitCode {
         }
         Err(CliFailure::Domain(error)) => {
             eprintln!("{error}");
+            if error.kind == reference::ErrorKind::Usage {
+                eprintln!("{}", cli_help::SHORT_USAGE);
+            }
             ExitCode::from(error.kind.code())
         }
         Err(CliFailure::BatchExit(code)) => ExitCode::from(code),
@@ -83,6 +86,12 @@ enum CliFailure {
     Usage,
     Domain(RpinError),
     BatchExit(u8),
+}
+
+impl CliFailure {
+    fn unexpected(arg: &str) -> Self {
+        RpinError::usage(format!("unexpected argument '{arg}'")).into()
+    }
 }
 
 impl From<RpinError> for CliFailure {
@@ -148,17 +157,12 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         }
         [cmd, asset, target] if cmd == "relink" => run_relink(&db_path, asset, target)?,
         [cmd, rest @ ..] if cmd == "resolve" => run_resolve(&db_path, rest)?,
-        [cmd, raw] if cmd == "open" => {
-            open_with_db(&db_path, raw, false)?;
-        }
-        [cmd, a, b] if cmd == "open" && (a == "--dry-run" || b == "--dry-run") => {
-            let raw = if a == "--dry-run" { b } else { a };
-            print_json(&open_with_db(&db_path, raw, true)?)?;
-        }
+        [cmd, rest @ ..] if cmd == "open" => run_open(&db_path, rest)?,
         [cmd] if cmd == "install-protocol" => println!("{}", protocol::install_protocol()?),
         [cmd] if cmd == "uninstall-protocol" => protocol::uninstall_protocol()?,
         [cmd] if cmd == "install-context-menu" => print_json(&protocol::install_context_menu()?)?,
         [cmd] if cmd == "uninstall-context-menu" => protocol::uninstall_context_menu()?,
+        [.., extra] if extra.starts_with('-') => return Err(CliFailure::unexpected(extra)),
         _ => return Err(CliFailure::Usage),
     }
     Ok(())
@@ -180,8 +184,9 @@ impl<'a> ArgCursor<'a> {
         Some(arg.as_str())
     }
 
-    fn value(&mut self) -> Result<&'a str, CliFailure> {
-        self.next().ok_or(CliFailure::Usage)
+    fn value(&mut self, flag: &str) -> Result<&'a str, CliFailure> {
+        self.next()
+            .ok_or_else(|| RpinError::usage(format!("missing value after {flag}")).into())
     }
 }
 
@@ -203,10 +208,10 @@ fn run_history(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--limit" => filter.limit = args.value()?.parse().map_err(|_| CliFailure::Usage)?,
-            "--asset" => filter.asset = Some(args.value()?.to_owned()),
+            "--limit" => filter.limit = args.value(arg)?.parse().map_err(|_| CliFailure::Usage)?,
+            "--asset" => filter.asset = Some(args.value(arg)?.to_owned()),
             "--json" => {}
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     print_json(&Application::new(db_path).history(&filter)?)?;
@@ -235,9 +240,9 @@ fn run_root_add(
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--tag" | "--tags" => tags.extend(parse_tag_list(args.value()?)?),
+            "--tag" | "--tags" => tags.extend(parse_tag_list(args.value(arg)?)?),
             "--allow-remap" => allow_remap = true,
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let mut registry = Registry::open(db_path)?;
@@ -246,7 +251,8 @@ fn run_root_add(
     } else {
         registry.add_root_with_tags(name, path, &tags)?
     };
-    println!("{name} -> {}", canonical.display());
+    let display = rpin::registry::external_path(canonical.to_string_lossy().into_owned());
+    println!("{name} -> {display}");
     Ok(())
 }
 
@@ -255,10 +261,10 @@ fn run_list(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--root" => filter.root = Some(args.value()?.to_owned()),
-            "--tag" | "--tags" => filter.tags.extend(parse_tag_list(args.value()?)?),
-            "--query" | "-q" => filter.query = Some(args.value()?.to_owned()),
-            _ => return Err(CliFailure::Usage),
+            "--root" => filter.root = Some(args.value(arg)?.to_owned()),
+            "--tag" | "--tags" => filter.tags.extend(parse_tag_list(args.value(arg)?)?),
+            "--query" | "-q" => filter.query = Some(args.value(arg)?.to_owned()),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     print_json(&Registry::open_readonly(db_path)?.list_assets_filtered(&filter)?)?;
@@ -272,15 +278,15 @@ fn run_meta(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--title" => update.title = Some(Some(validate_title(args.value()?)?)),
+            "--title" => update.title = Some(Some(validate_title(args.value(arg)?)?)),
             "--clear-title" => update.title = Some(None),
-            "--notes" => update.notes = Some(Some(validate_notes(args.value()?)?)),
+            "--notes" => update.notes = Some(Some(validate_notes(args.value(arg)?)?)),
             "--clear-notes" => update.notes = Some(None),
-            "--tag" | "--tags" => update.add_tags.extend(parse_tag_list(args.value()?)?),
-            "--untag" => update.remove_tags.extend(parse_tag_list(args.value()?)?),
+            "--tag" | "--tags" => update.add_tags.extend(parse_tag_list(args.value(arg)?)?),
+            "--untag" => update.remove_tags.extend(parse_tag_list(args.value(arg)?)?),
             "--json" => json = true,
             other if !other.starts_with('-') && target.is_none() => target = Some(other),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let Some(asset) = target else {
@@ -332,7 +338,7 @@ fn run_resolve(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
             "--json" => {}
             "--batch" => batch = true,
             other if !other.starts_with('-') => refs.push(other.to_owned()),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     if refs.is_empty() {
@@ -354,11 +360,30 @@ fn run_resolve(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     Ok(())
 }
 
+fn run_open(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
+    let mut dry_run = false;
+    let mut reference = None;
+    for arg in rest {
+        match arg.as_str() {
+            "--dry-run" if !dry_run => dry_run = true,
+            raw if !raw.starts_with('-') && reference.is_none() => reference = Some(raw),
+            _ => return Err(CliFailure::unexpected(arg)),
+        }
+    }
+    let reference = reference.ok_or(CliFailure::Usage)?;
+    let plan = open_with_db(db_path, reference, dry_run)?;
+    if dry_run {
+        print_json(&plan)?;
+    }
+    Ok(())
+}
+
 fn run_audit(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let json = match rest {
         [] => false,
         [flag] if flag == "--json" => true,
-        _ => return Err(CliFailure::Usage),
+        [flag, extra, ..] if flag == "--json" => return Err(CliFailure::unexpected(extra)),
+        [arg, ..] => return Err(CliFailure::unexpected(arg)),
     };
     let report = Registry::open_readonly(db_path)?.audit()?;
     if json {
@@ -386,7 +411,7 @@ fn run_repair(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
             "--dry-run" if !dry_run => dry_run = true,
             "--text" if !text => text = true,
             asset if !asset.starts_with('-') && target.is_none() => target = Some(asset),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let report = maintenance_registry(db_path, dry_run)?.repair(target, dry_run)?;
@@ -415,7 +440,7 @@ fn run_revalidate(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
             "--dry-run" => dry_run = true,
             "--json" => json = true,
             other if !other.starts_with('-') && target.is_none() => target = Some(other),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let Some(asset) = target else {
@@ -437,15 +462,15 @@ fn run_policy(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--sensitivity" => update.sensitivity = Some(Sensitivity::parse_str(args.value()?)?),
-            "--license" => update.license = Some(License::parse_str(args.value()?)?),
+            "--sensitivity" => update.sensitivity = Some(Sensitivity::parse_str(args.value(arg)?)?),
+            "--license" => update.license = Some(License::parse_str(args.value(arg)?)?),
             "--quarantine" => update.quarantine = true,
             "--unquarantine" => update.unquarantine = true,
             "--admin" => update.admin = true,
-            "--reason" => update.reason = Some(validate_title(args.value()?)?),
+            "--reason" => update.reason = Some(validate_title(args.value(arg)?)?),
             "--json" => json = true,
             other if !other.starts_with('-') && target.is_none() => target = Some(other),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let Some(asset) = target else {
@@ -469,10 +494,10 @@ fn run_export(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
     let mut args = ArgCursor::new(rest);
     while let Some(arg) = args.next() {
         match arg {
-            "--root" => filter_root = Some(args.value()?),
-            "--out" => out_file = Some(args.value()?),
+            "--root" => filter_root = Some(args.value(arg)?),
+            "--out" => out_file = Some(args.value(arg)?),
             other if !other.starts_with('-') && out_file.is_none() => out_file = Some(other),
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
 
@@ -494,13 +519,13 @@ fn run_import(db_path: &Path, rest: &[String]) -> Result<(), CliFailure> {
         match arg {
             "--dry-run" => options.dry_run = true,
             "--map-root" => {
-                let (from, to) = parse_root_mapping(args.value()?)?;
+                let (from, to) = parse_root_mapping(args.value(arg)?)?;
                 options.root_mappings.insert(from, to);
             }
             other if !other.starts_with('-') && manifest_file.is_none() => {
                 manifest_file = Some(other);
             }
-            _ => return Err(CliFailure::Usage),
+            _ => return Err(CliFailure::unexpected(arg)),
         }
     }
     let Some(file_path) = manifest_file else {

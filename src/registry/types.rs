@@ -42,6 +42,11 @@ pub struct RpinError {
 
 impl RpinError {
     #[must_use]
+    pub fn usage(detail: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Usage, detail)
+    }
+
+    #[must_use]
     pub fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
         Self {
             kind,
