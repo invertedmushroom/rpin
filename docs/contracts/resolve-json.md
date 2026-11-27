@@ -151,7 +151,7 @@ When two or more references are passed to `rpin resolve` (or when `--batch` is e
 
 Prints the validated `LaunchPlan` JSON without spawning a process:
 
-- **SumatraPDF viewer launch (`action: "viewer"`, `handler: "sumatrapdf"`):**
+- **PDF viewer launch (`action: "viewer"`, `handler: "sumatrapdf"`, `"zathura"`, `"okular"` or `"evince"`):**
   ```json
   {
     "action": "viewer",
@@ -160,6 +160,16 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
     "args": ["-page", "142", "F:\\manuals\\okuma\\osp-p300.pdf"]
   }
   ```
+  A PDF opens in the first viewer found, in this order: a viewer configured through `RPIN_SUMATRAPDF`, `RPIN_ZATHURA`, `RPIN_OKULAR` or `RPIN_EVINCE`, an installed SumatraPDF, and on Linux `zathura`, `okular` or `evince` from `PATH`. A configured path that does not exist returns `handler_unavailable` (30). The `handler` and the page argument follow the viewer:
+
+  | `handler` | `args` for `#page=142` |
+  | --- | --- |
+  | `sumatrapdf` | `["-page", "142", "<path>"]` |
+  | `zathura` | `["--page=142", "<path>"]` |
+  | `okular` | `["--page", "142", "<path>"]` |
+  | `evince` | `["--page-index=142", "<path>"]` |
+
+  Each viewer receives the 1-based physical page that resolution validated. Without a fragment, `args` is the path alone. When no viewer is found, a PDF link without a fragment reveals the file in the file manager, and a `#page=` link returns `handler_unavailable` (30) naming the viewers for the platform. `#annot=` links require the Rootpin-enabled SumatraPDF build.
 - **VS Code viewer launch (`action: "viewer"`, `handler: "vscode"`):**
   ```json
   {

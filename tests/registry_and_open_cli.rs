@@ -750,6 +750,154 @@ fn error_exit_codes_cover_unknown_asset_missing_handler_and_invalid_fragments() 
     );
 }
 
+const PDF_VIEWER_VARIABLES: [&str; 4] = [
+    "RPIN_SUMATRAPDF",
+    "RPIN_ZATHURA",
+    "RPIN_OKULAR",
+    "RPIN_EVINCE",
+];
+
+fn pdf_env_with_manual(pages: u32) -> (TestEnv, String) {
+    let env = TestEnv::new();
+    let pdf = env.root().join("manual.pdf");
+    fs::write(&pdf, blank_pdf(pages)).unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    env.run_text(["add", pdf.to_str().unwrap(), "--alias", "manual"]);
+    let path = env.run_json(["resolve", "rpin:manual"])["location"]["resolved_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (env, path)
+}
+
+#[test]
+fn pdf_links_open_at_the_page_in_each_configured_viewer() {
+    let (env, path) = pdf_env_with_manual(3);
+    for (variable, handler, page_args) in [
+        ("RPIN_ZATHURA", "zathura", vec!["--page=2"]),
+        ("RPIN_OKULAR", "okular", vec!["--page", "2"]),
+        ("RPIN_EVINCE", "evince", vec!["--page-index=2"]),
+    ] {
+        let viewer = env.root().join("bin").join(handler);
+        fs::write(&viewer, b"stub viewer").unwrap();
+        let plan = |reference: &str| -> Value {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rpin"));
+            command
+                .args(["open", "--dry-run", reference])
+                .env("RPIN_DB", &env.db_path);
+            for other in PDF_VIEWER_VARIABLES {
+                command.env_remove(other);
+            }
+            let output = command.env(variable, &viewer).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{variable}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+
+        let paged = plan("rpin:manual#page=2");
+        assert_eq!(paged["action"], "viewer", "{variable}");
+        assert_eq!(paged["handler"], handler);
+        let mut expected = page_args.clone();
+        expected.push(&path);
+        assert_eq!(paged["args"], serde_json::json!(expected), "{variable}");
+        assert_eq!(plan("rpin:manual")["args"], serde_json::json!([path]));
+    }
+}
+
+#[test]
+fn a_pdf_link_without_any_viewer_reveals_the_file_or_names_the_missing_viewer() {
+    let (env, path) = pdf_env_with_manual(3);
+    let empty = env.root().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let open = |reference: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpin"));
+        command
+            .args(["open", "--dry-run", reference])
+            .env("RPIN_DB", &env.db_path)
+            .env("RPIN_FILE_MANAGER", &env.sumatra_exe)
+            .env("PATH", &empty)
+            .env_remove("RPIN_SUMATRAPDF_ANNOTATIONS");
+        for variable in PDF_VIEWER_VARIABLES {
+            command.env_remove(variable);
+        }
+        // Hide viewers installed on the machine running the test.
+        for install_root in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+            command.env(install_root, &empty);
+        }
+        command.output().unwrap()
+    };
+
+    let whole = open("rpin:manual");
+    assert!(
+        whole.status.success(),
+        "{}",
+        String::from_utf8_lossy(&whole.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&whole.stdout).unwrap();
+    assert_eq!(plan["action"], "reveal_in_file_manager");
+    assert_eq!(plan["target_path"], path);
+
+    let paged = open("rpin:manual#page=2");
+    let message = String::from_utf8_lossy(&paged.stderr);
+    assert_eq!(paged.status.code(), Some(30), "{message}");
+    assert!(message.starts_with("handler_unavailable: "), "{message}");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert!(
+        message.contains("zathura") && message.contains("RPIN_OKULAR"),
+        "{message}"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_finds_an_installed_pdf_viewer_on_the_path() {
+    let (env, path) = pdf_env_with_manual(3);
+    let tools = env.root().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let plan = || -> Value {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpin"));
+        command
+            .args(["open", "--dry-run", "rpin:manual#page=2"])
+            .env("RPIN_DB", &env.db_path)
+            .env("PATH", &tools)
+            .env_remove("RPIN_SUMATRAPDF_ANNOTATIONS")
+            .env_remove("LOCALAPPDATA");
+        for variable in PDF_VIEWER_VARIABLES {
+            command.env_remove(variable);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    // Each viewer added here outranks the ones already present.
+    for (viewer, page_args) in [
+        ("evince", vec!["--page-index=2"]),
+        ("okular", vec!["--page", "2"]),
+        ("zathura", vec!["--page=2"]),
+    ] {
+        fs::write(tools.join(viewer), b"stub viewer").unwrap();
+        let plan = plan();
+        assert_eq!(plan["handler"], viewer);
+        assert_eq!(
+            plan["program"],
+            fs::canonicalize(tools.join(viewer))
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+        let mut expected = page_args.clone();
+        expected.push(&path);
+        assert_eq!(plan["args"], serde_json::json!(expected), "{viewer}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {

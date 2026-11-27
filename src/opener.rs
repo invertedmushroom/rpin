@@ -98,26 +98,25 @@ fn plan_pdf_launch(
             ],
         });
     }
-    let sumatra = locate_sumatrapdf()?;
-    let args = match fragment {
-        None => vec![resolved_path.to_owned()],
-        Some(Fragment::PdfPage { page }) => {
-            vec![
-                "-page".to_owned(),
-                page.to_string(),
-                resolved_path.to_owned(),
-            ]
-        }
+    let page = match fragment {
+        None => None,
+        Some(Fragment::PdfPage { page }) => Some(*page),
         Some(_) => {
             return Err(RpinError::unsupported(
                 "PDF handler supports #page=N and #annot=<id> fragments",
             ));
         }
     };
+    let Some((viewer, program)) = locate_pdf_viewer()? else {
+        return match page {
+            None => plan_file_manager_reveal(resolved_path),
+            Some(_) => Err(RpinError::handler_unavailable(NO_PDF_VIEWER)),
+        };
+    };
     Ok(LaunchPlan::Viewer {
-        handler: "sumatrapdf",
-        program: sumatra,
-        args,
+        handler: viewer.handler,
+        program,
+        args: viewer.args(page, resolved_path),
     })
 }
 
@@ -516,6 +515,83 @@ fn push_path_candidates(candidates: &mut Vec<PathBuf>, exe_name: &str, include_p
             }
         }
     }
+}
+
+/// A PDF viewer and the argument it takes for a 1-based physical page.
+struct PdfViewer {
+    handler: &'static str,
+    variable: &'static str,
+    /// A flag ending in `=` carries the page in the same argument.
+    page_flag: &'static str,
+}
+
+static PDF_VIEWERS: [PdfViewer; 4] = [
+    PdfViewer {
+        handler: "sumatrapdf",
+        variable: "RPIN_SUMATRAPDF",
+        page_flag: "-page",
+    },
+    PdfViewer {
+        handler: "zathura",
+        variable: "RPIN_ZATHURA",
+        page_flag: "--page=",
+    },
+    PdfViewer {
+        handler: "okular",
+        variable: "RPIN_OKULAR",
+        page_flag: "--page",
+    },
+    PdfViewer {
+        handler: "evince",
+        variable: "RPIN_EVINCE",
+        page_flag: "--page-index=",
+    },
+];
+
+impl PdfViewer {
+    fn args(&self, page: Option<u32>, path: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(page) = page {
+            if self.page_flag.ends_with('=') {
+                args.push(format!("{}{page}", self.page_flag));
+            } else {
+                args.extend([self.page_flag.to_owned(), page.to_string()]);
+            }
+        }
+        args.push(path.to_owned());
+        args
+    }
+}
+
+#[cfg(windows)]
+const NO_PDF_VIEWER: &str =
+    "SumatraPDF executable was not found; install SumatraPDF or set RPIN_SUMATRAPDF";
+#[cfg(all(unix, not(target_os = "macos")))]
+const NO_PDF_VIEWER: &str = "no PDF viewer was found; install zathura, okular or evince, or set RPIN_ZATHURA, RPIN_OKULAR or RPIN_EVINCE";
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+const NO_PDF_VIEWER: &str =
+    "no PDF viewer is configured; set RPIN_ZATHURA, RPIN_OKULAR, RPIN_EVINCE or RPIN_SUMATRAPDF";
+
+fn locate_pdf_viewer() -> Result<Option<(&'static PdfViewer, PathBuf)>, RpinError> {
+    // A configured viewer wins, and a configured path that is missing is an error.
+    for viewer in &PDF_VIEWERS {
+        if let Some(program) = check_env_executable(viewer.variable)? {
+            return Ok(Some((viewer, program)));
+        }
+    }
+    if let Ok(program) = locate_sumatrapdf() {
+        return Ok(Some((&PDF_VIEWERS[0], program)));
+    }
+    // The freedesktop viewers are installed under their handler names.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    for viewer in &PDF_VIEWERS[1..] {
+        let mut candidates = Vec::new();
+        push_path_candidates(&mut candidates, viewer.handler, false);
+        if let Ok(program) = first_existing_executable(candidates, NO_PDF_VIEWER) {
+            return Ok(Some((viewer, program)));
+        }
+    }
+    Ok(None)
 }
 
 /// Locate the `SumatraPDF` executable.

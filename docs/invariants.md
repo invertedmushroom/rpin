@@ -48,7 +48,7 @@
   - **Enforcement Location:** `Registry::verify_file_reference()` and `Registry::inspect_capture_target()` check effective quarantine before Git. Pinned resolution checks policy again before returning, and pinned capture rechecks in its registration transaction.
   - **Canonical Source:** `tests/capture_and_git_cli.rs::quarantined_pins_are_denied_before_git_starts` and `tests/capture_and_git_cli.rs::vscode_handler_and_git_revision_pinning_enforce_commit_integrity_and_line_bounds`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/lib.rs`
-  - **Invariant (`!INVARIANT`):** A quarantined asset never reaches an opening handler (`SumatraPDF`, `VS Code`, `mpv`, or the configured image viewer); it is only revealed in the file manager.
+  - **Invariant (`!INVARIANT`):** A quarantined asset never reaches an opening handler (a PDF viewer, `VS Code`, `mpv`, or the configured image viewer); it is only revealed in the file manager.
   - **Enforcement Location:** `opener::plan_launch()` quarantine guard before any handler branch.
   - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); `tests/registry_and_open_cli.rs::quarantined_pdf_only_reveals_in_file_manager_and_never_launches_viewer`.
 - **Scope (`@MODULE`):** `src/opener.rs`, `src/registry/**`, `src/lib.rs`
@@ -83,6 +83,7 @@
 | A Git pin on a quarantined file returns `policy_denied` (31). | Git verification would read the repository before the file could be revealed. | Use an unpinned link to reveal its location. |
 | A file's `of` policy is stricter than its `list` entry. | The path inherits restrictions from an enclosing directory or another registration of the same physical file. | Use `of` or `resolve` to inspect the effective policy. |
 | A clicked link does nothing on Linux. | The handler has no console, and the Windows warning dialog does not exist there. | Write the error to stderr and raise a `notify-send` notification. Without a notification service the error remains in `rpin-open.log` beside the registry. |
+| A PDF link on Linux asks for SumatraPDF. | Only the Windows viewer was known. | Open PDFs in `zathura`, `okular` or `evince` with each viewer's own page argument. Reveal a PDF that has no fragment when no viewer is installed. |
 | `rpin` aborts on a file whose name is not valid Unicode. | Reading the arguments as Unicode strings panics on invalid UTF-8 bytes or an unpaired UTF-16 surrogate. | Read the raw arguments and return `invalid_reference` (10). The registry stores names as UTF-8 text, so rename the file to register it. |
 | Explorer's Track Current Folder fails at a drive root. | A trailing backslash escapes the closing quote in the registered command line. | End quoted directory placeholders with a `\.` component. Menu reinstall accepts the exact earlier argument template for the same owned verb. |
 | A network-share link resolves with a verbatim UNC path that Explorer cannot select. | The shell receives the filesystem namespace spelling. | Use the ordinary UNC spelling for the resolved path and launch plan when Windows can represent it faithfully. |

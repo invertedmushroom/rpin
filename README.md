@@ -14,7 +14,7 @@ rpin:training-video#t=125,175            a 50-second interval in a video
 rpin:panel-wiring#xywh=120,80,340,210    a cropped pixel region in an image
 ```
 
-Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a README, or an engineering log. When clicked or resolved, `rpin` verifies the target on disk, enforces sensitivity and quarantine policy, and opens the exact fragment in an approved viewer (`SumatraPDF`, `VS Code`, `mpv`, a configured image viewer, or the file manager).
+Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a README, or an engineering log. When clicked or resolved, `rpin` verifies the target on disk, enforces sensitivity and quarantine policy, and opens the exact fragment in an approved viewer (`SumatraPDF` or a Linux PDF viewer, `VS Code`, `mpv`, a configured image viewer, or the file manager).
 
 ---
 
@@ -84,7 +84,7 @@ rpin install-context-menu
 
 Now clicking `[manual](rpin:okuma-svc#page=142)` in Windows apps opens directly at page 142 without flashing a console window, and right-clicking files or folders in Windows Explorer exposes **Copy Rootpin Reference** and **Track Folder** actions.
 
-On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. Explorer actions and PDF viewing are Windows-only for now.
+On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. PDF pages open in `zathura`, `okular` or `evince`, whichever is found first on `PATH`. Explorer actions and saved PDF annotation links are Windows-only for now.
 
 ---
 
@@ -97,7 +97,7 @@ Both opaque (`rpin:<asset>...`) and authority (`rpin://<asset>...`) forms are ac
 | **Asset ID or alias** | `<id \| alias>` | `rpin:01ARZ3NDEKTSV4RRFFQ69G5FAV` or `rpin:okuma-svc` | Immutable ID or alias (retired aliases stay resolvable) |
 | **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Opens committed text in a read-only VS Code Git tab. The Rootpin extension selects the cited lines. |
 | **Folder member** | `/<member/path>` | `rpin:job-2026-10/038.jpg` | Contained member inside a tracked folder asset |
-| **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142` (validates page count) |
+| **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142`, or `zathura`, `okular` or `evince` at that page on Linux (validates page count) |
 | **Saved PDF annotation** | `#annot=v1.<page>.<fingerprint>` | Copy from the Annotations window | Selects the matching mark in [SumatraPDF for Rootpin](editors/sumatrapdf/README.md) |
 | **Line / range** | `#L<start>[-L<end>]` | `rpin:ladder#L220-L246` | Opens `VS Code --goto <path>:<start>:1` (validates bounds) |
 | **Media time** | `#t=[npt:]<s>[,<e>]` | `rpin:training#t=02:05,02:55` | Opens `mpv` at start/end interval (W3C Media Fragments) |
@@ -194,6 +194,7 @@ Register your first storage folder with `rpin root add <name> <folder>` to creat
 | :--- | :--- |
 | `RPIN_DB` | Override default SQLite registry path |
 | `RPIN_SUMATRAPDF` | Explicit path to `SumatraPDF.exe` |
+| `RPIN_ZATHURA`, `RPIN_OKULAR`, `RPIN_EVINCE` | Explicit path to that PDF viewer. A configured viewer is used ahead of any found automatically |
 | `RPIN_VSCODE` | Explicit path to VS Code (`Code.exe` / `code`) |
 | `RPIN_MPV` | Explicit path to `mpv` for `#t=` video/audio fragments |
 | `RPIN_IMAGE_VIEWER` | Explicit viewer executable for `#xywh=` image regions |
