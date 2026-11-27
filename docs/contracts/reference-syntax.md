@@ -38,7 +38,7 @@ rpin://<asset>[@<revision>]/<member>[/<member>...][#<fragment>]
 | `t=s` / `t=npt:s` | W3C Media Fragments URI 1.0 | Start timestamp in Normal Play Time | Non-negative seconds (`125.5`), `mm:ss[.mmm]`, or `hh:mm:ss[.mmm]` (`mm, ss < 60`), at most 3 fractional digits; canonicalized to seconds (`#t=134`) |
 | `t=s,e` / `t=npt:s,e` | W3C Media Fragments URI 1.0 | Bounded time range | End greater than start; both `s` and `e` accept seconds, `mm:ss`, or `hh:mm:ss` |
 | `xywh=x,y,w,h` / `xywh=pixel:x,y,w,h` | W3C Media Fragments URI 1.0 | Image region in oriented pixels | Non-negative `x` and `y`, positive `w` and `h`, all `u32`; canonicalized to `#xywh=x,y,w,h` |
-| `annot=v1.<page>.<digest>` | Rootpin | Saved PDF markup annotation | Physical page and SHA-256 annotation fingerprint. Capture and resolution require one matching mark on that page. Missing or ambiguous matches return `missing_file` (22). |
+| `annot=v1.<page>.<digest>` | Rootpin | Saved PDF markup annotation | Physical page and SHA-256 annotation fingerprint. Capture and resolution require one matching mark on that page. Missing or ambiguous matches return `missing_file` (22). Opening selects the mark in SumatraPDF for Rootpin and otherwise shows its page in the available PDF viewer. |
 
 For a v1 annotation, the digest covers its PDF subtype and its nonempty embedded name (/NM). An unnamed mark uses the subtype, raw PDF rectangle and creation date when present. Page moves and changes to these identifying fields can invalidate a link. The whole-file fingerprint is verified separately.
 

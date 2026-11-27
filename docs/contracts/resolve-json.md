@@ -169,7 +169,7 @@ Prints the validated `LaunchPlan` JSON without spawning a process:
   | `okular` | `["--page", "142", "<path>"]` |
   | `evince` | `["--page-index=142", "<path>"]` |
 
-  Each viewer receives the 1-based physical page that resolution validated. Without a fragment, `args` is the path alone. When no viewer is found, a PDF link without a fragment reveals the file in the file manager, and a `#page=` link returns `handler_unavailable` (30) naming the viewers for the platform. `#annot=` links require the Rootpin-enabled SumatraPDF build.
+  Each viewer receives the 1-based physical page that resolution validated. Without a fragment, `args` is the path alone. When no viewer is found, a PDF link without a fragment reveals the file in the file manager, and a `#page=` link returns `handler_unavailable` (30) naming the viewers for the platform. An `#annot=` link selects its mark in the Rootpin-enabled SumatraPDF build (`-rpin-annotation`). When that build is absent, the link opens the page that holds the mark in the PDF viewer chosen above, with the same `args` as a `#page=` link. Resolution has already matched exactly one mark on that page, so the page shown is the verified one. A configured `RPIN_SUMATRAPDF_ANNOTATIONS` path that does not exist returns `handler_unavailable` (30).
 - **VS Code viewer launch (`action: "viewer"`, `handler: "vscode"`):**
   ```json
   {

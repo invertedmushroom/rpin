@@ -236,10 +236,10 @@ Options:
 Notes:
   PDF pages open in SumatraPDF, or in zathura, okular or evince on Linux
   (#page=N). Saved marks open in the Annotations window of SumatraPDF for
-  Rootpin (#annot=<id>). Text/code opens in VS Code (#Lx-Ly), video/audio in
-  mpv (#t=), and images with RPIN_IMAGE_VIEWER (#xywh=). Quarantined or
-  unhandled targets, and PDFs without a viewer or fragment, are revealed in
-  the file manager.";
+  Rootpin (#annot=<id>), or at their page in another PDF viewer. Text/code
+  opens in VS Code (#Lx-Ly), video/audio in mpv (#t=), and images with
+  RPIN_IMAGE_VIEWER (#xywh=). Quarantined or unhandled targets, and PDFs
+  without a viewer or fragment, are revealed in the file manager.";
 
 const HELP_HISTORY: &str = "\
 Inspect durable capture history or recopy a saved capture without clipboard polling.

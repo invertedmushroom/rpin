@@ -1641,6 +1641,76 @@ fn annotation_fixture_round_trips_through_sumatra() {
 }
 
 #[test]
+fn an_annotation_link_opens_its_page_when_no_viewer_can_select_the_mark() {
+    let env = TestEnv::new();
+    let (_, base) = register_annotation_fixture(&env);
+    let marks: [Value; 2] =
+        serde_json::from_str(include_str!("fixtures/annotation-v1.json")).unwrap();
+    let locator = marks[0]["locator"].as_str().unwrap();
+    let link = format!("{base}#annot={locator}");
+    let resolved = env.run_json(["resolve", &link]);
+    let path = resolved["location"]["resolved_path"].as_str().unwrap();
+    let page = resolved["fragment"]["page"].as_u64().unwrap();
+
+    let empty = env.root().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let page_viewer = env.root().join("bin").join("zathura");
+    fs::write(&page_viewer, b"stub viewer").unwrap();
+    let open = |configure: &dyn Fn(&mut Command)| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpin"));
+        command
+            .args(["open", "--dry-run", &link])
+            .env("RPIN_DB", &env.db_path)
+            .env("PATH", &empty)
+            .env_remove("RPIN_SUMATRAPDF_ANNOTATIONS");
+        for variable in PDF_VIEWER_VARIABLES {
+            command.env_remove(variable);
+        }
+        // Hide viewers installed on the machine running the test.
+        for install_root in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+            command.env(install_root, &empty);
+        }
+        configure(&mut command);
+        command.output().unwrap()
+    };
+    let plan = |output: Output| -> Value {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let selecting = plan(open(&|command| {
+        command.env("RPIN_SUMATRAPDF_ANNOTATIONS", &env.sumatra_exe);
+    }));
+    assert_eq!(selecting["handler"], "sumatrapdf");
+    assert_eq!(
+        selecting["args"],
+        serde_json::json!(["-rpin-annotation", locator, path])
+    );
+
+    let paged = plan(open(&|command| {
+        command.env("RPIN_ZATHURA", &page_viewer);
+    }));
+    assert_eq!(paged["handler"], "zathura");
+    assert_eq!(
+        paged["args"],
+        serde_json::json!([format!("--page={page}"), path])
+    );
+
+    // A configured annotation viewer that is missing is reported, as for every other viewer.
+    let misconfigured = open(&|command| {
+        command
+            .env("RPIN_SUMATRAPDF_ANNOTATIONS", empty.join("gone.exe"))
+            .env("RPIN_ZATHURA", &page_viewer);
+    });
+    assert_eq!(misconfigured.status.code(), Some(30));
+    assert_eq!(open(&|_| {}).status.code(), Some(30));
+}
+
+#[test]
 fn annotation_links_require_one_saved_match_on_the_specified_page() {
     use lopdf::{Document, Object, dictionary};
     use sha2::{Digest, Sha256};

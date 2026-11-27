@@ -84,7 +84,7 @@ rpin install-context-menu
 
 Now clicking `[manual](rpin:okuma-svc#page=142)` in Windows apps opens directly at page 142 without flashing a console window, and right-clicking files or folders in Windows Explorer exposes **Copy Rootpin Reference** and **Track Folder** actions.
 
-On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. PDF pages open in `zathura`, `okular` or `evince`, whichever is found first on `PATH`. Explorer actions and saved PDF annotation links are Windows-only for now.
+On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. PDF pages open in `zathura`, `okular` or `evince`, whichever is found first on `PATH`. A saved annotation link opens the page that holds its mark. Explorer actions and selecting the mark itself are Windows-only for now.
 
 ---
 
@@ -98,7 +98,7 @@ Both opaque (`rpin:<asset>...`) and authority (`rpin://<asset>...`) forms are ac
 | **Git revision** | `@<commit>` | `rpin:plc-ladder@3f2a1c7#L10-L40` | Opens committed text in a read-only VS Code Git tab. The Rootpin extension selects the cited lines. |
 | **Folder member** | `/<member/path>` | `rpin:job-2026-10/038.jpg` | Contained member inside a tracked folder asset |
 | **PDF page** | `#page=<N>` | `rpin:okuma-svc#page=142` | Opens `SumatraPDF -page 142`, or `zathura`, `okular` or `evince` at that page on Linux (validates page count) |
-| **Saved PDF annotation** | `#annot=v1.<page>.<fingerprint>` | Copy from the Annotations window | Selects the matching mark in [SumatraPDF for Rootpin](editors/sumatrapdf/README.md) |
+| **Saved PDF annotation** | `#annot=v1.<page>.<fingerprint>` | Copy from the Annotations window | Selects the matching mark in [SumatraPDF for Rootpin](editors/sumatrapdf/README.md). Without that viewer, opens the page that holds the mark |
 | **Line / range** | `#L<start>[-L<end>]` | `rpin:ladder#L220-L246` | Opens `VS Code --goto <path>:<start>:1` (validates bounds) |
 | **Media time** | `#t=[npt:]<s>[,<e>]` | `rpin:training#t=02:05,02:55` | Opens `mpv` at start/end interval (W3C Media Fragments) |
 | **Image region** | `#xywh=[pixel:]x,y,w,h` | `rpin:wiring#xywh=120,80,340,210` | EXIF-aware bounds check; opens via `RPIN_IMAGE_VIEWER` |

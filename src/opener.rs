@@ -86,21 +86,25 @@ fn plan_pdf_launch(
     resolved_path: &str,
     fragment: Option<&Fragment>,
 ) -> Result<LaunchPlan, RpinError> {
-    if let Some(Fragment::PdfAnnotation { page, fingerprint }) = fragment {
-        let viewer = annotation_viewer()?;
-        return Ok(LaunchPlan::Viewer {
-            handler: "sumatrapdf",
-            program: viewer,
-            args: vec![
-                "-rpin-annotation".into(),
-                format!("v1.{page}.{fingerprint}"),
-                resolved_path.into(),
-            ],
-        });
-    }
     let page = match fragment {
         None => None,
         Some(Fragment::PdfPage { page }) => Some(*page),
+        Some(Fragment::PdfAnnotation { page, fingerprint }) => {
+            if let Some(viewer) = annotation_viewer()? {
+                return Ok(LaunchPlan::Viewer {
+                    handler: "sumatrapdf",
+                    program: viewer,
+                    args: vec![
+                        "-rpin-annotation".into(),
+                        format!("v1.{page}.{fingerprint}"),
+                        resolved_path.into(),
+                    ],
+                });
+            }
+            // Resolution matched the mark on this page, so a viewer that
+            // cannot select it still shows it.
+            Some(*page)
+        }
         Some(_) => {
             return Err(RpinError::unsupported(
                 "PDF handler supports #page=N and #annot=<id> fragments",
@@ -605,7 +609,7 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
     if let Some(path) = check_env_executable("RPIN_SUMATRAPDF")? {
         return Ok(path);
     }
-    if let Ok(viewer) = annotation_viewer() {
+    if let Ok(Some(viewer)) = annotation_viewer() {
         return Ok(viewer);
     }
     let mut candidates = env_dir_candidates(
@@ -627,17 +631,18 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
     )
 }
 
-fn annotation_viewer() -> Result<PathBuf, RpinError> {
+/// The Rootpin-enabled `SumatraPDF` build, the only viewer that selects a saved mark.
+fn annotation_viewer() -> Result<Option<PathBuf>, RpinError> {
     if let Some(path) = check_env_executable("RPIN_SUMATRAPDF_ANNOTATIONS")? {
-        return Ok(path);
+        return Ok(Some(path));
     }
-    first_existing_executable(
-        env_dir_candidates(
-            &["LOCALAPPDATA"],
-            &[&["rpin", "SumatraPDF", "SumatraPDF.exe"]],
-        ),
-        "install the Rootpin-enabled SumatraPDF build to select PDF annotations",
+    Ok(env_dir_candidates(
+        &["LOCALAPPDATA"],
+        &[&["rpin", "SumatraPDF", "SumatraPDF.exe"]],
     )
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+    .map(|candidate| canonicalize_clean(&candidate).unwrap_or(candidate)))
 }
 
 /// Locate the `VS Code` (`Code.exe` / `code`) executable.
