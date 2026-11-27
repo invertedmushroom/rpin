@@ -20,7 +20,13 @@ use rpin::{
 };
 
 fn main() -> ExitCode {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args = match rpin::unicode_args() {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(error.kind.code());
+        }
+    };
     if let Some(code) = handle_early_meta_flags(&raw_args) {
         return code;
     }

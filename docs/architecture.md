@@ -35,7 +35,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
 
-@FLOW [GuiFailure]: rpin-open error => append %LOCALAPPDATA%\rpin\rpin-open.log & native warning dialog
+@FLOW [GuiFailure]: rpin-open error => stderr & append rpin-open.log beside the registry (%LOCALAPPDATA%\rpin by default) & Windows warning dialog | Linux notify-send notification | RPIN_NO_GUI_DIALOG => stderr and log only
 
 @FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> TrackRootRequest form -> Application::track_root_request -> Registry::track_root_with_tags -> same physical directory? merge tags | occupied name? policy_denied | new name? register
 ```
@@ -58,9 +58,9 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping, descriptive metadata sync, and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`, `asset_tags`) |
 | `src/opener.rs` | Quarantine gate, IANA `mime` detection, fail-closed EXIF-aware `#xywh=` image dimension inspection, `SumatraPDF` / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs`, `src/protocol/registration.rs` | Per-user `HKCU\Software\Classes\rpin` protocol and Explorer capture/root-tracking context-menu installation, ownership verification, and removal | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`) |
-| `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) | None |
+| `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) and `unicode_args`, which both binaries use to refuse a non-Unicode argument with `invalid_reference` | None |
 | `src/main.rs`, `src/cli_help.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `history`, `history copy`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) and its `help` text | Delegates to `registry` / `audit` / `manifest` / `protocol` |
-| `src/bin/rpin-open.rs`, `src/bin/shared/dialog.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries | Appends GUI errors to `%LOCALAPPDATA%\rpin\rpin-open.log` |
+| `src/bin/rpin-open.rs`, `src/bin/shared/dialog.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries | Writes errors to stderr and appends them to `rpin-open.log` beside the registry |
 | `editors/vscode-rpin/` | VS Code selection capture and range selection in pinned Git tabs | Invokes `rpin capture --lines ... --json` and reads the range from the opened Git URI |
 | `editors/mpv/` | `mpv` timestamp capture script | Invokes `rpin capture --time ...` |
 | `editors/sumatrapdf/`, `src/pdf.rs` | Native SumatraPDF annotation selection, page shortcuts, saved markup matching and physical page validation | Viewer owns selection and edits. Rootpin reads PDF dictionaries and verifies the link |
@@ -77,3 +77,5 @@ rtk cargo fmt --check
 rtk cargo clippy --all-targets -- -D warnings
 rtk cargo test
 ```
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same three checks on Linux for pushes to `main` and for pull requests. Windows-only tests (`#[cfg(windows)]`) run only locally.

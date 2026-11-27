@@ -377,6 +377,26 @@ fn set_capture_fragment(slot: &mut Option<Fragment>, selector: &str) -> Result<(
     Ok(())
 }
 
+/// Collect the process arguments after the program name.
+///
+/// # Errors
+///
+/// Returns `InvalidReference` when an argument is not valid Unicode. The
+/// registry stores names as portable UTF-8 text and cannot address such a file.
+pub fn unicode_args() -> Result<Vec<String>, RpinError> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|raw| {
+                RpinError::invalid(format!(
+                    "argument '{}' is not valid Unicode; Rootpin stores file names as UTF-8 text",
+                    raw.to_string_lossy()
+                ))
+            })
+        })
+        .collect()
+}
+
 /// Extract an optional leading `--db <path>` flag from CLI arguments.
 ///
 /// # Errors

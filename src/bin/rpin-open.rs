@@ -2,9 +2,10 @@
 //! `SumatraPDF` context-menu `capture` actions.
 //!
 //! Built with `windows_subsystem = "windows"` so no console window flashes on
-//! click. When an error occurs, appends a diagnostic entry to
-//! `%LOCALAPPDATA%\rpin\rpin-open.log` and displays a native Windows warning
-//! dialog (unless `RPIN_NO_GUI_DIALOG` is set in automated tests).
+//! click. When an error occurs, writes it to stderr, appends a diagnostic entry
+//! to `rpin-open.log` beside the registry, and shows a native Windows warning
+//! dialog or a Linux desktop notification (unless `RPIN_NO_GUI_DIALOG` is set
+//! in automated tests).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,15 +16,25 @@ use dialog::{read_dialog, windows_powershell};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::ExitCode;
 
 use rpin::application::{Application, CaptureSource, TrackRootRequest};
 use rpin::reference::ErrorKind;
 use rpin::registry::{Registry, RpinError, canonicalize_clean, parse_tag_list};
-use rpin::{capture_with_db_source, extract_db_flag, hide_console_window, open_with_db};
+use rpin::{capture_with_db_source, extract_db_flag, open_with_db};
 
 fn main() -> ExitCode {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args = match rpin::unicode_args() {
+        Ok(args) => args,
+        Err(error) => {
+            let shown: Vec<String> = std::env::args_os()
+                .skip(1)
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            report_gui_error(&shown, &error);
+            return ExitCode::from(error.kind.code());
+        }
+    };
     if raw_args.is_empty() {
         return ExitCode::from(2);
     }
@@ -177,6 +188,8 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
 }
 
 fn report_gui_error(raw_args: &[String], error: &RpinError) {
+    // A detached GUI process has no stderr. Adapters and terminals that provide one get the error.
+    let _ = writeln!(std::io::stderr(), "{error}");
     if let Ok(db_path) = Registry::default_db_path()
         && let Some(dir) = db_path.parent()
     {
@@ -190,32 +203,64 @@ fn report_gui_error(raw_args: &[String], error: &RpinError) {
         }
     }
 
-    if cfg!(windows) && std::env::var_os("RPIN_NO_GUI_DIALOG").is_none() {
-        let message = if error.kind == ErrorKind::UnmappedRoot {
-            format!(
-                "{error}\n\nTip: Register a storage root folder first in a terminal:\n  rpin root add <name> \"<folder>\""
-            )
-        } else {
-            error.to_string()
-        };
-
-        let mut cmd = windows_powershell();
-        let _ = hide_console_window(
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Sta",
-                "-Command",
-                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:RPIN_GUI_ERROR_MSG, 'Rootpin (rpin)', 'OK', 'Warning') | Out-Null",
-            ])
-            .env("RPIN_GUI_ERROR_MSG", &message)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-        )
-        .status();
+    if std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
+        return;
     }
+    let message = if error.kind == ErrorKind::UnmappedRoot {
+        format!(
+            "{error}\n\nTip: Register a storage root folder first in a terminal:\n  rpin root add <name> \"<folder>\""
+        )
+    } else {
+        error.to_string()
+    };
+    show_error(&message);
 }
+
+#[cfg(windows)]
+fn show_error(message: &str) {
+    use std::process::Stdio;
+
+    let mut cmd = windows_powershell();
+    let _ = rpin::hide_console_window(
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Sta",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:RPIN_GUI_ERROR_MSG, 'Rootpin (rpin)', 'OK', 'Warning') | Out-Null",
+        ])
+        .env("RPIN_GUI_ERROR_MSG", message)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null()),
+    )
+    .status();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn show_error(message: &str) {
+    use std::process::{Command, Stdio};
+
+    // Notification servers render body markup, so a path must not read as a tag.
+    let body = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let _ = Command::new("notify-send")
+        .args([
+            "--app-name=Rootpin",
+            "--icon=dialog-warning",
+            "Rootpin (rpin)",
+            &body,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+fn show_error(_: &str) {}
 
 #[cfg(test)]
 #[path = "../../tests/support/pdf.rs"]

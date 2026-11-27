@@ -1331,6 +1331,69 @@ fn commands_that_need_an_existing_registry_report_its_absence_without_creating_i
 }
 
 #[test]
+fn a_failed_link_click_reports_its_error_on_stderr() {
+    let env = TestEnv::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin-open"))
+        .arg("rpin:manual")
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_NO_GUI_DIALOG", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(22));
+    assert_eq!(output.stdout, b"");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("missing_file: ") && stderr.contains(env.db_path.to_str().unwrap()),
+        "{stderr}"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_failed_link_click_shows_a_desktop_notification() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let bin = env.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let notifier = bin.join("notify-send");
+    let shown = env.root().join("notification.txt");
+    fs::write(
+        &notifier,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$RPIN_TEST_NOTIFICATION\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&notifier, fs::Permissions::from_mode(0o755)).unwrap();
+    let db = env.root().join("R&D <notes>").join("rpin.sqlite3");
+    let click = |automated: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
+        command
+            .arg("rpin:manual")
+            .env("RPIN_DB", &db)
+            .env("PATH", &bin)
+            .env("RPIN_TEST_NOTIFICATION", &shown)
+            .env_remove("RPIN_NO_GUI_DIALOG");
+        if automated {
+            command.env("RPIN_NO_GUI_DIALOG", "1");
+        }
+        assert_eq!(command.output().unwrap().status.code(), Some(22));
+    };
+
+    click(true);
+    assert!(!shown.exists(), "automation raised a notification");
+
+    click(false);
+    let notification = fs::read_to_string(&shown).unwrap();
+    assert!(notification.contains("Rootpin"), "{notification}");
+    // Notification servers render body markup, so the path must not read as a tag.
+    assert!(
+        notification.contains("missing_file: registry database does not exist")
+            && notification.contains("R&amp;D &lt;notes&gt;"),
+        "{notification}"
+    );
+}
+
+#[test]
 fn import_reports_an_unreadable_existing_record() {
     let env = TestEnv::new();
     let file = env.root().join("note.txt");

@@ -1,4 +1,52 @@
+use std::ffi::OsString;
 use std::process::Command;
+
+fn non_unicode_file_name() -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"bad\xFF.txt".to_vec())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // An unpaired surrogate is a legal NTFS name unit with no Unicode scalar value.
+        OsString::from_wide(&[0x62, 0x61, 0x64, 0xD800, 0x2E, 0x74, 0x78, 0x74])
+    }
+}
+
+#[test]
+fn a_file_name_that_is_not_unicode_is_refused_with_a_typed_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("unused.sqlite3");
+    let name = non_unicode_file_name();
+    for (exe, command) in [
+        (env!("CARGO_BIN_EXE_rpin"), "add"),
+        (env!("CARGO_BIN_EXE_rpin-open"), "capture"),
+    ] {
+        let output = Command::new(exe)
+            .arg(command)
+            .arg(&name)
+            .env("RPIN_DB", &db)
+            .env("RPIN_NO_GUI_DIALOG", "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(10), "{exe}");
+        assert_eq!(output.stdout, b"", "{exe}");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .arg("add")
+        .arg(&name)
+        .env("RPIN_DB", &db)
+        .output()
+        .unwrap();
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        message.starts_with("invalid_reference: ") && message.contains("not valid Unicode"),
+        "{message}"
+    );
+    assert!(!db.exists());
+}
 
 #[test]
 fn parse_prints_only_the_canonical_reference() {

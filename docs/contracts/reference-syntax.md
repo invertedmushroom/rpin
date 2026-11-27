@@ -86,6 +86,10 @@ On failure across `parse`, `resolve`, `of`, `audit`, `repair`, `revalidate`, `re
 | `policy_denied` | 31 | open / protocol | Operation denied by asset policy or foreign protocol handler ownership guard |
 | `storage_error` | 40 | registry / manifest | SQLite operation failed, a stored record could not be decoded, or a registry or manifest file could not be accessed for the requested operation. The detail identifies the failure. |
 
+`rpin-open` returns the same codes and writes the same line to stderr when it has one. It also appends the error to `rpin-open.log` beside the registry and shows a Windows warning dialog or a Linux desktop notification (`notify-send`).
+
+A command-line argument that is not valid Unicode, such as a file name with invalid UTF-8 bytes, returns `invalid_reference` (10) from both programs before any registry access.
+
 On Windows, an unpinned standalone fingerprint mismatch in `rpin-open` or `rpin capture --confirm-changes` offers **Accept and retry** or **Cancel**. Approval applies to the displayed path and observed version of that asset. The handler retries the original capture or open through its usual verification and policy checks. Dismissing the dialog ends the action before launch or clipboard delivery. Ordinary CLI captures report the error for explicit revalidation.
 
 ## Examples
