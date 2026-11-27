@@ -25,6 +25,7 @@ mod pdf;
 pub mod protocol;
 pub mod reference;
 pub mod registry;
+mod settings;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

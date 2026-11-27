@@ -190,11 +190,14 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
 fn report_gui_error(raw_args: &[String], error: &RpinError) {
     // A detached GUI process has no stderr. Adapters and terminals that provide one get the error.
     let _ = writeln!(std::io::stderr(), "{error}");
-    if let Ok(db_path) = Registry::default_db_path()
+    let builtin = Registry::builtin_db_path().ok();
+    // A broken settings file must not hide its own error, so log beside the built-in registry.
+    let db_path = Registry::default_db_path().ok().or_else(|| builtin.clone());
+    if let Some(db_path) = db_path
         && let Some(dir) = db_path.parent()
     {
         // Error logging may create the app data directory, but never a mistyped override.
-        if std::env::var_os("RPIN_DB").is_none_or(|custom| custom.is_empty()) {
+        if builtin.as_ref() == Some(&db_path) {
             let _ = fs::create_dir_all(dir);
         }
         let log_path = dir.join("rpin-open.log");

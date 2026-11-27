@@ -246,18 +246,26 @@ impl Registry {
         Ok(Self { conn })
     }
 
-    /// Resolve the default machine-local SQLite registry path, honoring
-    /// `RPIN_DB` when set in the environment.
+    /// Resolve the machine-local SQLite registry path: `RPIN_DB`, then `db` in
+    /// the settings file, then the built-in location.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the settings file is invalid or no user local-data
+    /// directory can be determined.
+    pub fn default_db_path() -> Result<PathBuf, RpinError> {
+        if let Some(custom) = crate::settings::configured_path("RPIN_DB")? {
+            return Ok(custom.path);
+        }
+        Self::builtin_db_path()
+    }
+
+    /// The registry path used when none is configured.
     ///
     /// # Errors
     ///
     /// Returns an error if no user local-data directory can be determined.
-    pub fn default_db_path() -> Result<PathBuf, RpinError> {
-        if let Some(custom) = std::env::var_os("RPIN_DB")
-            && !custom.is_empty()
-        {
-            return Ok(PathBuf::from(custom));
-        }
+    pub fn builtin_db_path() -> Result<PathBuf, RpinError> {
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
             && !local_app_data.is_empty()
         {

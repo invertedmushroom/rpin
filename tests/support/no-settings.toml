@@ -1,0 +1,2 @@
+# Keeps test and development runs away from the developer's own settings file.
+# `.cargo/config.toml` points RPIN_CONFIG here.

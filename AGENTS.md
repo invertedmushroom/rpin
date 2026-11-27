@@ -84,6 +84,7 @@ Use the installed skill that matches the task. Check project-specific claims aga
 | [Capture](src/capture.rs) or [clipboard delivery](src/application.rs) | [Capture and history JSON](docs/contracts/resolve-json.md) | [History failure rolls back registration, clipboard failure preserves history](tests/audit_and_repair_cli.rs), [Git pins and the unpinned fingerprint](tests/capture_and_git_cli.rs) |
 | [File resolution](src/registry/resolve.rs) or [launch planning](src/opener.rs) | [Quarantine and file policy](docs/invariants.md) | [Folder-member policy across roots and reveal-only opening](tests/registry_and_open_cli.rs) |
 | [Windows registration](src/protocol/registration.rs) | [Protocol and Explorer ownership](docs/invariants.md) | [Protocol reinstall](tests/registry_and_open_cli.rs), [foreign handlers and Explorer rollback](tests/audit_and_repair_cli.rs) |
+| [Settings lookup](src/settings.rs) | [Settings file](docs/contracts/settings.md) | [Precedence, validation and the windowless handler](tests/settings_cli.rs) |
 
 ```powershell
 rtk cargo fmt --check

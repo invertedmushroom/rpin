@@ -182,11 +182,26 @@ Checked in order:
 
 1. `--db <path>` CLI flag
 2. `RPIN_DB` environment variable
-3. Default OS data directory:
+3. `db` in the settings file
+4. Default OS data directory:
    - Windows: `%LOCALAPPDATA%\rpin\registry.sqlite3`
    - Linux / macOS: `$XDG_DATA_HOME/rpin/registry.sqlite3` (or `~/.local/share/rpin/registry.sqlite3`)
 
 Register your first storage folder with `rpin root add <name> <folder>` to create the registry. If `rpin list` reports `missing_file` (22), its message includes the database path it tried to open. An initialized registry with no assets returns `[]`.
+
+### Settings File
+
+A clicked link starts `rpin-open` from the desktop, which on Linux does not see variables set in a shell startup file. Put the settings that must apply to clicks in a settings file:
+
+- Windows: `%LOCALAPPDATA%\rpin\config.toml`
+- Linux / macOS: `$XDG_CONFIG_HOME/rpin/config.toml` (or `~/.config/rpin/config.toml`)
+
+```toml
+db = '/home/user/notes/registry.sqlite3'
+okular = '/usr/bin/okular'
+```
+
+Each key is a variable from the table below without `RPIN_`, in lower case, and each value is an absolute path. `RPIN_OPEN_EXE` has no key. An environment variable wins over the file. A misspelt key or a path that does not exist stops the command with a message naming the file. The full rules are in [`docs/contracts/settings.md`](docs/contracts/settings.md).
 
 ### Environment Variables
 
@@ -225,6 +240,8 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+`.cargo/config.toml` points `RPIN_CONFIG` at an empty file, so `cargo test` and `cargo run` ignore your own settings file. Run a built binary directly to use it.
 
 ### Testing Windows protocol/context-menu handlers from a debug build
 

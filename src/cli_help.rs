@@ -56,6 +56,15 @@ Environment Variables:
   RPIN_IMAGE_VIEWER   Configure image viewer for #xywh= region fragments
   RPIN_FILE_MANAGER   Override file manager executable path
   RPIN_OPEN_EXE       Override rpin-open executable path for installers
+  RPIN_CONFIG         Use this settings file
+
+Settings File:
+  The registry and program paths above, except RPIN_OPEN_EXE, can be set in
+  %LOCALAPPDATA%\\rpin\\config.toml on Windows, or in
+  $XDG_CONFIG_HOME/rpin/config.toml (~/.config/rpin/config.toml) elsewhere.
+  A key is the variable name without RPIN_, in lower case, and its value is
+  an absolute path, for example: okular = '/usr/bin/okular'
+  An environment variable wins over the file.
 
 Exit Codes:
   0   Success

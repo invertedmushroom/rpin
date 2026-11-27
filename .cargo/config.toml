@@ -1,0 +1,3 @@
+[env]
+# Test and development runs must not read the developer's own settings file.
+RPIN_CONFIG = { value = "tests/support/no-settings.toml", relative = true }

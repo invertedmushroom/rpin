@@ -35,7 +35,9 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
 
-@FLOW [GuiFailure]: rpin-open error => stderr & append rpin-open.log beside the registry (%LOCALAPPDATA%\rpin by default) & Windows warning dialog | Linux notify-send notification | RPIN_NO_GUI_DIALOG => stderr and log only
+@FLOW [GuiFailure]: rpin-open error => stderr & append rpin-open.log beside the registry (%LOCALAPPDATA%\rpin by default; beside the built-in location when the settings file is invalid) & Windows warning dialog | Linux notify-send notification | RPIN_NO_GUI_DIALOG => stderr and log only
+
+@FLOW [Setting]: registry path or program path needed -> settings::configured_path(RPIN_<NAME>) -> environment variable set and not empty? use | read settings file (RPIN_CONFIG | %LOCALAPPDATA%\rpin\config.toml | $XDG_CONFIG_HOME/rpin/config.toml) -> whole file valid? key present? use | built-in location or discovery | invalid file => typed error, nothing opened or launched
 
 @FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> TrackRootRequest form -> Application::track_root_request -> Registry::track_root_with_tags -> same physical directory? merge tags | occupied name? policy_denied | new name? register
 ```
@@ -50,6 +52,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/application.rs` | Typed workflows and drafts shared by terminal, GUI, and plugin adapters. `TrackRootRequest` owns root name, tags, folder, and capture-containment validation. Capture copies to the clipboard after the registry transaction commits | Delegates to `registry` and `capture` |
 | `src/registry.rs`, `src/registry/{types,store,resolve,scan,fs_util}.rs` | SQLite schema (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`, `policy_events`), typed SQL row mapping, root mappings with inherited tags, shared asset registration, ownership lookup across overlapping roots (`locate_asset_path`), alias lifecycle (`add_alias`, `retire_alias`), lazy SHA-256 verification, cross-root file/directory policy merging, single/batch `resolve` (`resolve_batch`), filtered `list`, and `relink` | Machine-local SQLite (`roots`, `root_tags`, `assets`, `aliases`, `asset_tags`, `capture_history`) |
 | `src/fs_identity.rs` | Filesystem identity (volume and file index, or device and inode) read without opening file contents | None |
+| `src/settings.rs` | Path settings by variable name: environment first, then the user's TOML settings file. Owns the file's location, allowed keys and validation ([contract](contracts/settings.md), [ADR 0002](adr/0002-user-settings-file.md)). Called by `registry::store` for the registry path and by `opener` for programs | None (reads the environment and the settings file; never writes) |
 | `src/git.rs` | Enclosing Git repository lookup, `HEAD` commit resolution, and strict `@<commit-oid>` blob verification | None (invokes read-only `git` subprocesses) |
 | `src/metadata.rs` | Typed `title`, `notes`, and `tag` validation/normalization plus read-only Markdown YAML frontmatter extraction | None |
 | `src/history.rs` | Durable capture history queries (`list_capture_history`, `history_clipboard_text`) | Machine-local SQLite (`capture_history`) |
@@ -69,6 +72,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `tests/capture_and_git_cli.rs` | `root list`, `list`, `alias retire`, `capture` (standalone vs. `--folder-member`), VS Code `#L`, and Git `@<revision>` pinning tests | Temporary directories and Git repositories |
 | `tests/audit_and_repair_cli.rs` | `capture --json --copy`, windowless `rpin-open capture`, `of`, `audit [--json]`, `repair [--dry-run]`, `revalidate [--dry-run] [--json]`, and foreign protocol/context-menu protection tests | Temporary directories, clipboard file override, and isolated registry keys |
 | `tests/portable_manifest_cli.rs` | Cross-machine `export` / `import [--dry-run] [--map-root]`, absent-file visibility, monotonic policy merge, conflict refusal, and traversal containment tests | Temporary directories and isolated per-machine SQLite databases |
+| `tests/settings_cli.rs` | Settings file precedence, default locations, fail-closed validation, and use by `rpin-open` | Temporary directories and settings files. `.cargo/config.toml` points every test run at an empty settings file |
 
 ## Verification
 

@@ -198,7 +198,7 @@ fn plan_media_launch(
 ) -> Result<LaunchPlan, RpinError> {
     match fragment {
         None => {
-            if env::var_os("RPIN_MPV").is_some() {
+            if crate::settings::configured_path("RPIN_MPV")?.is_some() {
                 let mpv = locate_mpv()?;
                 Ok(LaunchPlan::Viewer {
                     handler: "mpv",
@@ -242,7 +242,7 @@ fn plan_image_launch(
 ) -> Result<LaunchPlan, RpinError> {
     match fragment {
         None => {
-            if env::var_os("RPIN_IMAGE_VIEWER").is_some() {
+            if crate::settings::configured_path("RPIN_IMAGE_VIEWER")?.is_some() {
                 let viewer = locate_image_viewer()?;
                 Ok(LaunchPlan::Viewer {
                     handler: "image_viewer",
@@ -466,17 +466,20 @@ pub(crate) fn is_text_or_code_path(path: &str) -> bool {
     )
 }
 
-fn check_env_executable(env_var: &str) -> Result<Option<PathBuf>, RpinError> {
-    let Some(override_path) = env::var_os(env_var) else {
+/// A program configured through the environment or the settings file.
+fn configured_executable(variable: &str) -> Result<Option<PathBuf>, RpinError> {
+    let Some(setting) = crate::settings::configured_path(variable)? else {
         return Ok(None);
     };
-    let candidate = PathBuf::from(override_path);
-    if candidate.is_file() {
-        return Ok(Some(canonicalize_clean(&candidate).unwrap_or(candidate)));
+    if setting.path.is_file() {
+        return Ok(Some(
+            canonicalize_clean(&setting.path).unwrap_or(setting.path),
+        ));
     }
     Err(RpinError::handler_unavailable(format!(
-        "configured {env_var} was not found at '{}'",
-        candidate.display()
+        "configured {} was not found at '{}'",
+        setting.origin,
+        setting.path.display()
     )))
 }
 
@@ -579,7 +582,7 @@ const NO_PDF_VIEWER: &str =
 fn locate_pdf_viewer() -> Result<Option<(&'static PdfViewer, PathBuf)>, RpinError> {
     // A configured viewer wins, and a configured path that is missing is an error.
     for viewer in &PDF_VIEWERS {
-        if let Some(program) = check_env_executable(viewer.variable)? {
+        if let Some(program) = configured_executable(viewer.variable)? {
             return Ok(Some((viewer, program)));
         }
     }
@@ -606,7 +609,7 @@ fn locate_pdf_viewer() -> Result<Option<(&'static PdfViewer, PathBuf)>, RpinErro
 ///
 /// Returns `HandlerUnavailable` (30) when `SumatraPDF` cannot be found.
 pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
-    if let Some(path) = check_env_executable("RPIN_SUMATRAPDF")? {
+    if let Some(path) = configured_executable("RPIN_SUMATRAPDF")? {
         return Ok(path);
     }
     if let Ok(Some(viewer)) = annotation_viewer() {
@@ -633,7 +636,7 @@ pub fn locate_sumatrapdf() -> Result<PathBuf, RpinError> {
 
 /// The Rootpin-enabled `SumatraPDF` build, the only viewer that selects a saved mark.
 fn annotation_viewer() -> Result<Option<PathBuf>, RpinError> {
-    if let Some(path) = check_env_executable("RPIN_SUMATRAPDF_ANNOTATIONS")? {
+    if let Some(path) = configured_executable("RPIN_SUMATRAPDF_ANNOTATIONS")? {
         return Ok(Some(path));
     }
     Ok(env_dir_candidates(
@@ -653,7 +656,7 @@ fn annotation_viewer() -> Result<Option<PathBuf>, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `VS Code` cannot be found.
 pub fn locate_vscode() -> Result<PathBuf, RpinError> {
-    if let Some(path) = check_env_executable("RPIN_VSCODE")? {
+    if let Some(path) = configured_executable("RPIN_VSCODE")? {
         return Ok(path);
     }
     let mut candidates = env_dir_candidates(
@@ -683,7 +686,7 @@ pub fn locate_vscode() -> Result<PathBuf, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `mpv` cannot be found.
 pub fn locate_mpv() -> Result<PathBuf, RpinError> {
-    if let Some(path) = check_env_executable("RPIN_MPV")? {
+    if let Some(path) = configured_executable("RPIN_MPV")? {
         return Ok(path);
     }
     let mut candidates = env_dir_candidates(
@@ -707,7 +710,7 @@ pub fn locate_mpv() -> Result<PathBuf, RpinError> {
 ///
 /// Returns `HandlerUnavailable` (30) when `RPIN_IMAGE_VIEWER` is unset or not found.
 pub fn locate_image_viewer() -> Result<PathBuf, RpinError> {
-    check_env_executable("RPIN_IMAGE_VIEWER")?.ok_or_else(|| {
+    configured_executable("RPIN_IMAGE_VIEWER")?.ok_or_else(|| {
         RpinError::handler_unavailable("no image-region viewer configured; set RPIN_IMAGE_VIEWER")
     })
 }
@@ -892,7 +895,7 @@ fn parse_exif_orientation(app1: &[u8]) -> Option<u16> {
 }
 
 fn plan_file_manager_reveal(resolved_path: &str) -> Result<LaunchPlan, RpinError> {
-    if let Some(program) = check_env_executable("RPIN_FILE_MANAGER")? {
+    if let Some(program) = configured_executable("RPIN_FILE_MANAGER")? {
         return Ok(LaunchPlan::RevealInFileManager {
             program,
             args: vec!["--reveal".to_owned(), resolved_path.to_owned()],
