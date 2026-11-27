@@ -28,7 +28,8 @@ Capture, History & Opening:
   history         Inspect durable capture history or recopy a past capture
   open            Verify and open a reference in its approved viewer (or reveal)
   install-protocol / uninstall-protocol
-                  Register or remove the per-user Windows rpin: URL handler
+                  Register or remove the per-user rpin: link handler
+                  (Windows registry or Linux desktop entry)
   install-context-menu / uninstall-context-menu
                   Register or remove per-user Windows Explorer actions
 
@@ -52,7 +53,7 @@ Environment Variables:
   RPIN_MPV            Override mpv executable path (for #t= media fragments)
   RPIN_IMAGE_VIEWER   Configure image viewer for #xywh= region fragments
   RPIN_FILE_MANAGER   Override file manager executable path
-  RPIN_OPEN_EXE       Override rpin-open executable path for Windows installers
+  RPIN_OPEN_EXE       Override rpin-open executable path for installers
 
 Exit Codes:
   0   Success
@@ -337,12 +338,18 @@ Options:
   --map-root <from>=<to>    Remap a manifest root name to a local root name";
 
 const HELP_PROTOCOL: &str = "\
-Register or remove the per-user Windows rpin: protocol handler (invokes windowless
-rpin-open.exe with foreign-handler ownership protection).
+Register or remove the per-user rpin: link handler, which runs rpin-open.
+A handler that belongs to another program is never replaced or removed.
 
 Usage:
   rpin install-protocol
-  rpin uninstall-protocol";
+  rpin uninstall-protocol
+
+Platforms:
+  Windows  HKCU\\Software\\Classes\\rpin
+  Linux    rpin-open.desktop in $XDG_DATA_HOME/applications, made the default
+           for x-scheme-handler/rpin in $XDG_CONFIG_HOME/mimeapps.list. The
+           rpin-open path may contain only letters, digits, and / . _ - + @ ,";
 
 const HELP_CONTEXT_MENU: &str = "\
 Register or remove per-user Windows Explorer context-menu actions for copying

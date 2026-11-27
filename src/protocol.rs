@@ -1,11 +1,12 @@
-//! Windows per-user URL protocol (`HKCU\Software\Classes\rpin`) and Windows
-//! Explorer context-menu registration.
+//! Per-user `rpin:` link handler registration and Windows Explorer
+//! context-menu registration.
 //!
 //! Registers the windowless `rpin-open` executable so clicking an `rpin:` link
 //! in Logseq, Obsidian, VS Code, or a browser—or selecting a `Rootpin: Copy ...`
 //! action in Windows Explorer—executes without flashing a console window.
-//! Refuses to overwrite or remove any registry key owned by a different
-//! application.
+//! Windows uses `HKCU\Software\Classes\rpin`; Linux and other freedesktop
+//! systems use a desktop entry. Each platform has its own backend module, and
+//! neither overwrites or removes a registration owned by another application.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,9 @@ use crate::registry::{RpinError, canonicalize_clean};
 
 #[cfg(windows)]
 mod registration;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod desktop_entry;
 
 #[cfg(windows)]
 const DEFAULT_REG_KEY: &str = r"HKCU\Software\Classes\rpin";
@@ -25,7 +29,7 @@ const DEFAULT_CLASSES_ROOT: &str = r"HKCU\Software\Classes";
 /// # Errors
 ///
 /// Returns `HandlerUnavailable` (30) if `rpin-open` cannot be located or the
-/// Windows registry update fails, or `PolicyDenied` (31) if the protocol key is
+/// registration cannot be written, or `PolicyDenied` (31) if the handler is
 /// already owned by another application.
 pub fn install_protocol() -> Result<String, RpinError> {
     let rpin_open = locate_rpin_open()?;
@@ -41,17 +45,21 @@ pub fn install_protocol() -> Result<String, RpinError> {
 /// `InvalidReference` (10) on failure.
 pub fn install_protocol_for_binary(rpin_open: &Path) -> Result<String, RpinError> {
     let canonical = registration_binary(rpin_open)?;
-    let command_value = format!("\"{}\" \"%1\"", canonical.display());
     #[cfg(windows)]
     {
+        let command_value = format!("\"{}\" \"%1\"", canonical.display());
         registration::install(&target_registry_key()?, &canonical, &command_value)?;
         Ok(command_value)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = command_value;
+        desktop_entry::install(&canonical)
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+    {
+        let _ = canonical;
         Err(RpinError::handler_unavailable(
-            "protocol installation requires Windows",
+            "protocol installation is not available on this platform",
         ))
     }
 }
@@ -61,17 +69,21 @@ pub fn install_protocol_for_binary(rpin_open: &Path) -> Result<String, RpinError
 ///
 /// # Errors
 ///
-/// Returns `PolicyDenied` (31) if the protocol key is owned by another
-/// application, or `HandlerUnavailable` (30) if registry deletion fails.
+/// Returns `PolicyDenied` (31) if the registration is owned by another
+/// application, or `HandlerUnavailable` (30) if it cannot be removed.
 pub fn uninstall_protocol() -> Result<(), RpinError> {
     #[cfg(windows)]
     {
         let rpin_open = registration_binary(&locate_rpin_open()?)?;
         registration::uninstall(&target_registry_key()?, &rpin_open)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        desktop_entry::uninstall(&registration_binary(&locate_rpin_open()?)?)
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     Err(RpinError::handler_unavailable(
-        "protocol removal requires Windows",
+        "protocol removal is not available on this platform",
     ))
 }
 

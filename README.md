@@ -84,6 +84,8 @@ rpin install-context-menu
 
 Now clicking `[manual](rpin:okuma-svc#page=142)` in Windows apps opens directly at page 142 without flashing a console window, and right-clicking files or folders in Windows Explorer exposes **Copy Rootpin Reference** and **Track Folder** actions.
 
+On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. Explorer actions and PDF viewing are Windows-only for now.
+
 ---
 
 ## Reference Syntax
@@ -129,7 +131,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 | `rpin history [--limit <1..=500>] [--asset <asset>]` | Inspect durable capture events without polling the OS clipboard |
 | `rpin history copy <event-id>` | Recopy a saved capture event (works even after the source file moves) |
 | `rpin open [--dry-run] <ref>` | Verify, enforce policy, and open in an approved viewer (or reveal in file manager) |
-| `rpin install-protocol` / `uninstall-protocol` | Register or remove the per-user Windows `rpin:` protocol handler |
+| `rpin install-protocol` / `uninstall-protocol` | Register or remove the per-user `rpin:` link handler (Windows registry or Linux desktop entry) |
 | `rpin install-context-menu` / `uninstall-context-menu` | Register or remove per-user Windows Explorer context-menu actions |
 
 ### Inspection, Audit, Recovery & Policy
@@ -196,7 +198,7 @@ Register your first storage folder with `rpin root add <name> <folder>` to creat
 | `RPIN_MPV` | Explicit path to `mpv` for `#t=` video/audio fragments |
 | `RPIN_IMAGE_VIEWER` | Explicit viewer executable for `#xywh=` image regions |
 | `RPIN_FILE_MANAGER` | Override file manager executable used for reveal actions |
-| `RPIN_OPEN_EXE` | Explicit `rpin-open.exe` path for `install-protocol` / `install-context-menu` |
+| `RPIN_OPEN_EXE` | Explicit `rpin-open` path for `install-protocol` / `install-context-menu` |
 
 ### Exit Codes
 

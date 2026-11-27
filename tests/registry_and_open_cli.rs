@@ -804,6 +804,187 @@ fn protocol_install_and_uninstall_round_trip_in_isolated_registry_key() {
     assert!(reg(&["delete", &base, "/f"]).status.success());
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+struct DesktopSession {
+    env: TestEnv,
+    applications: PathBuf,
+    defaults: PathBuf,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl DesktopSession {
+    fn new() -> Self {
+        let env = TestEnv::new();
+        let applications = env.root().join("data").join("applications");
+        let defaults = env.root().join("config").join("mimeapps.list");
+        Self {
+            env,
+            applications,
+            defaults,
+        }
+    }
+
+    fn protocol(&self, verb: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_rpin"))
+            .arg(verb)
+            .env("RPIN_DB", &self.env.db_path)
+            .env("XDG_DATA_HOME", self.env.root().join("data"))
+            .env("XDG_CONFIG_HOME", self.env.root().join("config"))
+            .env_remove("RPIN_OPEN_EXE")
+            .output()
+            .unwrap()
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.applications.join("rpin-open.desktop")
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_protocol_install_registers_the_scheme_handler_for_this_user() {
+    let session = DesktopSession::new();
+    let handler = fs::canonicalize(env!("CARGO_BIN_EXE_rpin-open")).unwrap();
+    let command = format!("{} %u", handler.display());
+
+    let install = session.protocol("install-protocol");
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&install.stdout).trim(), command);
+    let entry = fs::read_to_string(session.entry()).unwrap();
+    for line in [
+        "[Desktop Entry]",
+        "Type=Application",
+        &format!("Exec={command}"),
+        "MimeType=x-scheme-handler/rpin;",
+        "NoDisplay=true",
+    ] {
+        assert!(entry.lines().any(|found| found == line), "{line}\n{entry}");
+    }
+    let defaults = fs::read_to_string(&session.defaults).unwrap();
+    assert_eq!(
+        defaults,
+        "[Default Applications]\nx-scheme-handler/rpin=rpin-open.desktop\n"
+    );
+
+    assert!(session.protocol("install-protocol").status.success());
+    assert_eq!(fs::read_to_string(session.entry()).unwrap(), entry);
+    assert_eq!(fs::read_to_string(&session.defaults).unwrap(), defaults);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_protocol_install_keeps_other_associations_and_refuses_a_foreign_handler() {
+    let session = DesktopSession::new();
+    let existing = "[Added Associations]\ntext/plain=editor.desktop;\n\n[Default Applications]\ntext/html=browser.desktop\n";
+    fs::create_dir_all(session.defaults.parent().unwrap()).unwrap();
+    fs::write(&session.defaults, existing).unwrap();
+    assert!(session.protocol("install-protocol").status.success());
+    assert_eq!(
+        fs::read_to_string(&session.defaults).unwrap(),
+        "[Added Associations]\ntext/plain=editor.desktop;\n\n[Default Applications]\nx-scheme-handler/rpin=rpin-open.desktop\ntext/html=browser.desktop\n"
+    );
+    fs::remove_file(session.entry()).unwrap();
+
+    let denied = |reason: &str| {
+        let output = session.protocol("install-protocol");
+        let message = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(31), "{message}");
+        assert!(message.contains(reason), "{message}");
+    };
+    let claimed = format!("{existing}x-scheme-handler/rpin=other.desktop\n");
+    fs::write(&session.defaults, &claimed).unwrap();
+    denied("other.desktop");
+    assert_eq!(fs::read_to_string(&session.defaults).unwrap(), claimed);
+    assert!(!session.entry().exists());
+
+    let foreign_entry = "[Desktop Entry]\nType=Application\nExec=/opt/other/rpin-open %u\n";
+    fs::write(&session.defaults, existing).unwrap();
+    fs::write(session.entry(), foreign_entry).unwrap();
+    denied("/opt/other/rpin-open");
+    assert_eq!(fs::read_to_string(session.entry()).unwrap(), foreign_entry);
+    assert_eq!(fs::read_to_string(&session.defaults).unwrap(), existing);
+
+    // A dotfile-managed association file stays a link to its real file.
+    let managed = session.env.root().join("dotfiles-mimeapps.list");
+    fs::write(&managed, existing).unwrap();
+    fs::remove_file(session.entry()).unwrap();
+    fs::remove_file(&session.defaults).unwrap();
+    std::os::unix::fs::symlink(&managed, &session.defaults).unwrap();
+    assert!(session.protocol("install-protocol").status.success());
+    let link = fs::symlink_metadata(&session.defaults).unwrap();
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&managed)
+            .unwrap()
+            .contains("x-scheme-handler/rpin=rpin-open.desktop")
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_protocol_uninstall_removes_only_what_install_added() {
+    let session = DesktopSession::new();
+    let run = |verb: &str| {
+        let output = session.protocol(verb);
+        assert!(
+            output.status.success(),
+            "{verb}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run("uninstall-protocol");
+    assert!(!session.defaults.exists(), "uninstall created a file");
+
+    let existing = "[Default Applications]\ntext/html=browser.desktop\n\n[Added Associations]\ntext/plain=editor.desktop;\n";
+    fs::create_dir_all(session.defaults.parent().unwrap()).unwrap();
+    fs::write(&session.defaults, existing).unwrap();
+    run("install-protocol");
+    run("uninstall-protocol");
+    assert!(!session.entry().exists());
+    assert_eq!(fs::read_to_string(&session.defaults).unwrap(), existing);
+
+    // A handler the user chose afterwards is theirs to keep.
+    run("install-protocol");
+    let reassigned =
+        format!("{existing}\n[Default Applications]\nx-scheme-handler/rpin=other.desktop\n");
+    fs::write(&session.defaults, &reassigned).unwrap();
+    run("uninstall-protocol");
+    assert!(!session.entry().exists());
+    assert_eq!(fs::read_to_string(&session.defaults).unwrap(), reassigned);
+
+    let foreign_entry = "[Desktop Entry]\nType=Application\nExec=/opt/other/rpin-open %u\n";
+    fs::write(session.entry(), foreign_entry).unwrap();
+    let refused = session.protocol("uninstall-protocol");
+    assert_eq!(refused.status.code(), Some(31));
+    assert_eq!(fs::read_to_string(session.entry()).unwrap(), foreign_entry);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_protocol_install_refuses_a_handler_path_that_launchers_cannot_run() {
+    let session = DesktopSession::new();
+    // xdg-open runs the first word of Exec, and no quoting form works for it and gio alike.
+    let tools = session.env.root().join("my tools");
+    fs::create_dir(&tools).unwrap();
+    let handler = tools.join("rpin-open");
+    fs::copy(env!("CARGO_BIN_EXE_rpin-open"), &handler).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rpin"))
+        .arg("install-protocol")
+        .env("RPIN_OPEN_EXE", &handler)
+        .env("XDG_DATA_HOME", session.env.root().join("data"))
+        .env("XDG_CONFIG_HOME", session.env.root().join("config"))
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(10), "{message}");
+    assert!(message.contains("my tools"), "{message}");
+    assert!(!session.entry().exists() && !session.defaults.exists());
+}
+
 fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
