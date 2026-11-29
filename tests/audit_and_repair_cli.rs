@@ -541,7 +541,10 @@ esac
     );
     let roots = env.run_json(["root", "list"]);
     assert_eq!(roots[0]["root"], "project-qt");
-    assert_eq!(roots[0]["local_path"], folder.to_str().unwrap());
+    assert_eq!(
+        Path::new(roots[0]["local_path"].as_str().unwrap()),
+        fs::canonicalize(&folder).unwrap()
+    );
     assert_eq!(
         roots[0]["tags"],
         serde_json::json!(["engineering", "reference"])
@@ -588,7 +591,10 @@ esac
     );
     let roots = env.run_json(["root", "list"]);
     assert_eq!(roots[0]["root"], "project-docs");
-    assert_eq!(roots[0]["local_path"], folder.to_str().unwrap());
+    assert_eq!(
+        Path::new(roots[0]["local_path"].as_str().unwrap()),
+        fs::canonicalize(&folder).unwrap()
+    );
     assert_eq!(
         roots[0]["tags"],
         serde_json::json!(["engineering", "reference"])
@@ -1813,7 +1819,10 @@ fn explorer_tracks_drive_roots_and_folders_with_trailing_separators() {
             .iter()
             .find(|entry| entry["root"] == name)
             .unwrap();
-        assert_eq!(Path::new(entry["local_path"].as_str().unwrap()), path);
+        assert_eq!(
+            Path::new(entry["local_path"].as_str().unwrap()),
+            rpin::registry::canonicalize_clean(path).unwrap()
+        );
     }
     let lookup = env.run_json(["of", child.to_str().unwrap()]);
     let reference = lookup["canonical_reference"].as_str().unwrap();

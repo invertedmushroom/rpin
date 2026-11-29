@@ -226,7 +226,7 @@ fn reference_survives_moved_storage_root_and_plans_sumatrapdf_page_open() {
     let expected_pdf_b = root_b.join("okuma").join("osp-p300.pdf");
     assert_eq!(
         Path::new(resolved_b["location"]["resolved_path"].as_str().unwrap()),
-        expected_pdf_b.as_path()
+        rpin::registry::canonicalize_clean(&expected_pdf_b).unwrap()
     );
     assert_eq!(resolved_b["verification"]["sha256"], sha256);
 
@@ -1025,7 +1025,7 @@ fn dolphin_install_exposes_both_copy_actions_for_one_local_selection() {
     let track = path.with_file_name("rootpin-track-folder.desktop");
     assert_eq!(installed, [path.clone(), track.clone()]);
     let entry = fs::read_to_string(&path).unwrap();
-    let executable = format!("\"{}\"", handler.display());
+    let executable = format!("\"{}\"", fs::canonicalize(&handler).unwrap().display());
     for line in [
         "Type=Service",
         "Name=Rootpin",
@@ -1580,7 +1580,7 @@ fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
             .args([
                 locked_dir.to_str().unwrap(),
                 "/deny",
-                &format!("{user}:(OI)(CI)F"),
+                &format!("{user}:(OI)(CI)(RD)"),
             ])
             .output()
             .is_ok_and(|out| out.status.success());
@@ -1591,9 +1591,11 @@ fn resolve_healthy_file_succeeds_when_unrelated_strict_asset_is_unreadable() {
 
     #[cfg(windows)]
     if denied {
-        let _ = Command::new("icacls")
+        let restored = Command::new("icacls")
             .args([locked_dir.to_str().unwrap(), "/remove:d", &user])
-            .output();
+            .output()
+            .unwrap();
+        assert!(restored.status.success(), "{restored:?}");
     }
 }
 
@@ -1780,7 +1782,10 @@ fn annotation_fixture_round_trips_through_sumatra() {
         .arg(env.root())
         .env("RPIN_DB", &env.db_path)
         .env("RPIN_CLIPBOARD_FILE", env.root().join("clipboard.txt"))
-        .env("RPIN_SUMATRAPDF_ANNOTATIONS", &env.sumatra_exe)
+        .env(
+            "RPIN_SUMATRAPDF_ANNOTATIONS",
+            rpin::registry::canonicalize_clean(&env.sumatra_exe).unwrap(),
+        )
         .env("RPIN_NO_GUI_DIALOG", "1")
         .status()
         .unwrap();
