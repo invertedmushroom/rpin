@@ -67,10 +67,8 @@ fn exec_command(handler: &Path) -> Result<String, RpinError> {
 }
 
 fn entry_text(command: &str) -> String {
-    format!(
-        "[Desktop Entry]\nType=Application\nName=Rootpin\nComment=Open rpin: references\n\
-         Exec={command}\nMimeType={SCHEME_TYPE};\nNoDisplay=true\nTerminal=false\n"
-    )
+    include_str!("../../packaging/linux/rpin-open.desktop.in")
+        .replace("@rpin_open_command@", command)
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, RpinError> {

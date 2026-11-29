@@ -29,9 +29,11 @@ Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a READM
 
 ## Quick Start
 
-Run the install command for your platform from the Rootpin checkout. Both install `rpin`, the CLI, and `rpin-open`, the desktop link handler. Rootpin requires Rust `1.88+`.
+Install `rpin`, the CLI, and `rpin-open`, the desktop link handler. Building from source requires Rust `1.88+`.
 
 ### Linux
+
+On Arch Linux and CachyOS, you can [build and install the pacman packages](packaging/arch/README.md). The optional `rpin-dolphin` package sets up the Rootpin menu and Qt form for Dolphin. You can also install with Cargo from the checkout.
 
 ```sh
 cargo install --locked --path . --root "$HOME/.local"
@@ -52,10 +54,9 @@ Use single quotes around the URI in the terminal. Capture prints `[manual.pdf](r
 
 Rootpin checks for Zathura, Okular, and Evince in that order. Desktop file managers use your desktop's PDF association. If Okular is installed at `/usr/bin/okular`, add `okular = '/usr/bin/okular'` to [the settings file](#settings-file) to use it for both terminal commands and clicked links.
 
-To enable `rpin:` links in desktop apps, register and test the handler:
+For a Cargo install, register the desktop link handler with `rpin install-protocol`. If you installed the Arch package and want to make Rootpin the default, run `xdg-mime default rpin-open.desktop x-scheme-handler/rpin`. Test the handler with `xdg-open`.
 
 ```sh
-rpin install-protocol
 xdg-open 'rpin:manual#page=1'
 ```
 
@@ -63,11 +64,11 @@ If the test opens page 1, try clicking the Markdown link in a notes app that sup
 
 #### Copy references from Dolphin
 
-Run `rpin install-context-menu dolphin`. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder.
+For a Cargo install, run `rpin install-context-menu dolphin`. With `rpin-dolphin` installed, the menu is available system-wide. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder.
 
 Right-click a folder and choose **Rootpin → Track Folder** to enter a root name and optional comma-separated tags. The optional Qt form puts both fields in one window with the suggested name selected, so Tab takes you straight to tags. Without the form installed, `kdialog` asks for the fields in two prompts.
 
-From the Rootpin checkout, build the form with CMake, a C++ compiler, and the Qt 6 Widgets development files. Install it into the same prefix as the Cargo binaries.
+To add the form to a Cargo install, build it from the Rootpin checkout with CMake, a C++ compiler, and the Qt 6 Widgets development files. Install it into the same prefix as the Cargo binaries.
 
 ```sh
 cmake -S gui/qt -B target/qt -DCMAKE_BUILD_TYPE=Release
@@ -77,7 +78,7 @@ cmake --install target/qt --prefix "$HOME/.local"
 
 `rpin-open` discovers `rpin-dialog` beside its own executable. If you copy a reference to a file outside a registered root, `kdialog` first asks you to choose a containing folder. Rootpin retries the copy after you confirm the root details. `kdialog` also shows the changed-file confirmation, which starts on **Cancel**.
 
-Use `rpin uninstall-context-menu dolphin` to remove the menu. Both commands preserve a service menu you have customized by hand. To switch to a different `rpin-open` path, unregister with the current executable path first.
+Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI. Both CLI commands preserve a service menu you have customized by hand. To switch to a different `rpin-open` path, unregister with the current executable path first. Use pacman to remove a packaged menu.
 
 ### Windows
 

@@ -33,3 +33,9 @@ Dolphin registers its service menu through an explicit `dolphin` target. The des
 KIO applies MIME filtering to the whole service-menu file. Track Folder uses a directory-only file that joins the same Rootpin submenu. Reinstall can reuse the copy menu from an earlier release. Linux uses KDialog for desktop prompts and delegates registration and fingerprint acceptance to the shared workflows.
 
 The Linux Track Folder fields can use an optional Qt Widgets helper installed beside `rpin-open`. The helper collects the name and tags in one tab-navigable form. A separate CMake build keeps Qt optional for Cargo installs. An absent helper selects the KDialog field prompts, and KDialog also supplies the folder picker and changed-file confirmation.
+
+## Arch Linux packages
+
+One PKGBUILD produces `rpin` for the Rust binaries and URI handler, and `rpin-dolphin` for the KIO menus and Qt Track Folder form. The Dolphin package depends on the matching core version. The split keeps Qt, Dolphin, and KDialog optional for users who only need the core. The split build needs Qt even when only the core package will be installed.
+
+Pacman owns the system files. The system desktop entry advertises the handler, and the desktop session controls the default through its usual MIME association. Users switching from Cargo unregister any entries they wish to replace while the original executable is still installed. This preserves hand-edited service menus and keeps default-handler preferences under user control. Both install methods share the same desktop entry and service menu templates so the actions stay consistent.

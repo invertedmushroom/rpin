@@ -39,24 +39,10 @@ fn exec_argument(handler: &Path) -> Result<String, RpinError> {
 fn menus(handler: &Path) -> Result<[(PathBuf, String); 2], RpinError> {
     let directory = base_dir("XDG_DATA_HOME", &[".local", "share"])?.join("kio/servicemenus");
     let executable = exec_argument(handler)?;
-    let copy = format!(
-        "[Desktop Entry]\nType=Service\nName=Rootpin\n\
-         MimeType=application/octet-stream;inode/directory;\n\
-         X-KDE-Protocols=file\nX-KDE-RequiredNumberOfUrls=1\nX-KDE-Submenu=Rootpin\n\
-         Actions=copyUri;copyMarkdown;\n\
-         \n[Desktop Action copyUri]\nName=Copy Reference\nIcon=insert-link\n\
-         Exec={executable} capture %f --copy\n\
-         \n[Desktop Action copyMarkdown]\nName=Copy Markdown Link\nIcon=edit-copy\n\
-         Exec={executable} capture %f --markdown --copy\n"
-    );
-    let track = format!(
-        "[Desktop Entry]\nType=Service\nName=Rootpin Track Folder\n\
-         MimeType=inode/directory;\n\
-         X-KDE-Protocols=file\nX-KDE-RequiredNumberOfUrls=1\nX-KDE-Submenu=Rootpin\n\
-         Actions=trackRootpinFolder;\n\
-         \n[Desktop Action trackRootpinFolder]\nName=Track Folder\nIcon=folder-new\n\
-         Exec={executable} track-folder %f\n"
-    );
+    let copy = include_str!("../../packaging/linux/rootpin.desktop.in")
+        .replace("@rpin_open@", &executable);
+    let track = include_str!("../../packaging/linux/rootpin-track-folder.desktop.in")
+        .replace("@rpin_open@", &executable);
     Ok([
         (directory.join("rootpin.desktop"), copy),
         (directory.join("rootpin-track-folder.desktop"), track),

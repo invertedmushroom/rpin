@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Service
+Name=Rootpin
+MimeType=application/octet-stream;inode/directory;
+X-KDE-Protocols=file
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Submenu=Rootpin
+Actions=copyUri;copyMarkdown;
+
+[Desktop Action copyUri]
+Name=Copy Reference
+Icon=insert-link
+Exec=@rpin_open@ capture %f --copy
+
+[Desktop Action copyMarkdown]
+Name=Copy Markdown Link
+Icon=edit-copy
+Exec=@rpin_open@ capture %f --markdown --copy

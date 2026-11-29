@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rootpin
+Comment=Open rpin: references
+Exec=@rpin_open_command@
+MimeType=x-scheme-handler/rpin;
+NoDisplay=true
+Terminal=false

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Service
+Name=Rootpin Track Folder
+MimeType=inode/directory;
+X-KDE-Protocols=file
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Submenu=Rootpin
+Actions=trackRootpinFolder;
+
+[Desktop Action trackRootpinFolder]
+Name=Track Folder
+Icon=folder-new
+Exec=@rpin_open@ track-folder %f
