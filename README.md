@@ -65,7 +65,17 @@ If the test opens page 1, try clicking the Markdown link in a notes app that sup
 
 Run `rpin install-context-menu dolphin`. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder.
 
-With `kdialog` installed, right-click a folder and choose **Rootpin → Track Folder** to enter a root name and optional comma-separated tags. If you copy a reference to a file outside a registered root, Rootpin asks you to choose a folder containing that file, then retries the copy after you confirm the root details. For a changed file, choose **Accept and retry** to approve the observed version. The confirmation starts on **Cancel**.
+Right-click a folder and choose **Rootpin → Track Folder** to enter a root name and optional comma-separated tags. The optional Qt form puts both fields in one window with the suggested name selected, so Tab takes you straight to tags. Without the form installed, `kdialog` asks for the fields in two prompts.
+
+From the Rootpin checkout, build the form with CMake, a C++ compiler, and the Qt 6 Widgets development files. Install it into the same prefix as the Cargo binaries.
+
+```sh
+cmake -S gui/qt -B target/qt -DCMAKE_BUILD_TYPE=Release
+cmake --build target/qt
+cmake --install target/qt --prefix "$HOME/.local"
+```
+
+`rpin-open` discovers `rpin-dialog` beside its own executable. If you copy a reference to a file outside a registered root, `kdialog` first asks you to choose a containing folder. Rootpin retries the copy after you confirm the root details. `kdialog` also shows the changed-file confirmation, which starts on **Cancel**.
 
 Use `rpin uninstall-context-menu dolphin` to remove the menu. Both commands preserve a service menu you have customized by hand. To switch to a different `rpin-open` path, unregister with the current executable path first.
 

@@ -464,13 +464,13 @@ fn capture_history_survives_a_later_clipboard_failure() {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_windowless_dialog(env: &TestEnv, script: &str) -> Command {
+fn linux_windowless_dialog(env: &TestEnv, executable: &Path, script: &str) -> Command {
     use std::os::unix::fs::PermissionsExt;
 
     let helper = env.root().join("kdialog");
     fs::write(&helper, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
+    let mut command = Command::new(executable);
     command
         .env("PATH", env.root())
         .env("WAYLAND_DISPLAY", "test-wayland")
@@ -481,6 +481,72 @@ fn linux_windowless_dialog(env: &TestEnv, script: &str) -> Command {
         .env_remove("RPIN_TRACK_ROOT_TAGS")
         .env_remove("RPIN_TRACK_ROOT_FOLDER");
     command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_windowless_uses_the_sibling_qt_form_for_folder_details() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let folder = env.root().join("Project Docs");
+    fs::create_dir(&folder).unwrap();
+    let built_opener = Path::new(env!("CARGO_BIN_EXE_rpin-open"));
+    let installed = TempDir::new_in(built_opener.parent().unwrap()).unwrap();
+    let opener = installed.path().join("rpin-open");
+    // A link keeps the executable read-only throughout setup while other tests spawn processes.
+    fs::hard_link(built_opener, &opener).unwrap();
+    let helper = installed.path().join("rpin-dialog");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = "$RPIN_TEST_FOLDER" ] && [ "$2" = "project-docs" ] || exit 4
+case "$RPIN_TEST_RESULT" in
+    cancel) exit 1 ;;
+    malformed) printf 'invalid response\n' ;;
+    accept) printf '["project-qt","engineering, reference"]\n' ;;
+    *) exit 4 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let invoke = |result| {
+        linux_windowless_dialog(&env, &opener, "exit 4")
+            .arg("track-folder")
+            .arg(&folder)
+            .env("RPIN_TEST_FOLDER", &folder)
+            .env("RPIN_TEST_RESULT", result)
+            .output()
+            .unwrap()
+    };
+    let cancelled = invoke("cancel");
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    assert!(!env.db_path.exists());
+
+    let malformed = invoke("malformed");
+    assert_eq!(malformed.status.code(), Some(30));
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("rpin-dialog"));
+    assert!(!env.db_path.exists());
+
+    let tracked = invoke("accept");
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots[0]["root"], "project-qt");
+    assert_eq!(roots[0]["local_path"], folder.to_str().unwrap());
+    assert_eq!(
+        roots[0]["tags"],
+        serde_json::json!(["engineering", "reference"])
+    );
+    assert!(!env.clipboard_file.exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -498,7 +564,7 @@ case "$*" in
 esac
 "#;
     let invoke = |cancel| {
-        linux_windowless_dialog(&env, source)
+        linux_windowless_dialog(&env, Path::new(env!("CARGO_BIN_EXE_rpin-open")), source)
             .arg("track-folder")
             .arg(&folder)
             .env("RPIN_TEST_CANCEL", cancel)
@@ -550,7 +616,7 @@ case "$*" in
 esac
 "#;
     let invoke = |folder| {
-        linux_windowless_dialog(&env, script)
+        linux_windowless_dialog(&env, Path::new(env!("CARGO_BIN_EXE_rpin-open")), script)
             .arg("capture")
             .arg(&file)
             .args(["--page", "2", "--markdown", "--copy"])
@@ -602,7 +668,7 @@ case "$*" in
 esac
 "#;
     let invoke = |choice| {
-        linux_windowless_dialog(&env, script)
+        linux_windowless_dialog(&env, Path::new(env!("CARGO_BIN_EXE_rpin-open")), script)
             .arg("capture")
             .arg(&file)
             .args(["--page", "2", "--markdown", "--copy"])

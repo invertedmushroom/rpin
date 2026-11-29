@@ -13,6 +13,10 @@ mod dialog;
 #[cfg(windows)]
 use dialog::{read_dialog, windows_powershell};
 
+#[cfg(target_os = "linux")]
+#[path = "shared/qt_dialog.rs"]
+mod qt_dialog;
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -213,6 +217,9 @@ fn prompt_root_fields(request: &TrackRootRequest) -> Result<Option<(String, Stri
 
 #[cfg(target_os = "linux")]
 fn prompt_root_fields(request: &TrackRootRequest) -> Result<Option<(String, String)>, RpinError> {
+    if let Some(helper) = qt_dialog::installed_helper()? {
+        return qt_dialog::track_folder(&helper, &request.path, &request.name);
+    }
     let path = dialog::kdialog::path_label(&request.path);
     let prompt = format!("<qt><p>Choose a Rootpin name for this folder:</p><pre>{path}</pre></qt>");
     let Some(name) = dialog::kdialog::run(
