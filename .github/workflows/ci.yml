@@ -9,9 +9,17 @@ permissions:
   contents: read
 
 jobs:
-  linux:
-    name: Linux
-    runs-on: ubuntu-latest
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,3 +34,43 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Build Windows x64 ZIP
+        if: runner.os == 'Windows'
+        run: ./packaging/windows/build-portable.ps1
+      - name: Test extracted ZIP as a standard user
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          $user = New-LocalUser -Name rpin-ci -Password $password
+          try {
+            $usersGroup = 'S-1-5-32-545'
+            if ($user.SID -notin (Get-LocalGroupMember -SID $usersGroup).SID) {
+              Add-LocalGroupMember -SID $usersGroup -Member $user
+            }
+            $stage = New-Item -ItemType Directory -Path "$env:PUBLIC\Documents\rpin-ci-$env:GITHUB_RUN_ID"
+            Copy-Item -LiteralPath packaging/windows/test-portable.ps1, target/rpin-windows-x64.zip -Destination $stage.FullName
+            $errors = Join-Path $env:RUNNER_TEMP 'portable-stderr.txt'
+            $launch = @{
+              FilePath = (Get-Command pwsh.exe).Source
+              ArgumentList = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\test-portable.ps1 .\rpin-windows-x64.zip'
+              Credential = [pscredential]::new("$env:COMPUTERNAME\$($user.Name)", $password)
+              WorkingDirectory = $stage.FullName
+              WindowStyle = 'Hidden'
+              RedirectStandardError = $errors
+            }
+            $process = Start-Process @launch -LoadUserProfile -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $errors
+              throw "Standard-user ZIP test exited $($process.ExitCode)"
+            }
+          } finally {
+            Remove-LocalUser -SID $user.SID
+          }
+      - name: Upload tested ZIP
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/rpin-windows-x64.zip
+          archive: false
+          if-no-files-found: error

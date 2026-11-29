@@ -87,4 +87,4 @@ rtk cargo clippy --all-targets -- -D warnings
 rtk cargo test
 ```
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same three checks on Linux for pushes to `main` and for pull requests. Windows-only tests (`#[cfg(windows)]`) run only locally.
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs these checks on native Linux and Windows runners for pushes to `main` and for pull requests. The Windows job also builds the [portable x64 ZIP](../packaging/windows/README.md), exercises the extracted binaries and per-user registrations under a temporary standard account, and uploads the tested archive.

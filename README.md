@@ -82,6 +82,10 @@ Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI
 
 ### Windows
 
+For a Windows x64 install without Rust, extract the `rpin-windows-x64.zip` artifact from a successful Windows CI run into a folder you intend to keep. Open PowerShell in that folder and run `.\rpin.exe --version`. Use `.\rpin.exe` for the commands below, or add the folder to your user `PATH`. Keep `rpin-open.exe` beside it. [Portable build, upgrades, and removal](packaging/windows/README.md)
+
+To install from source with Cargo instead, run
+
 ```powershell
 cargo install --locked --path .
 ```
