@@ -23,6 +23,8 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [ClipboardRetry]: post-commit clipboard error -> rpin history copy <event-id> -> read saved representation :: capture_history -> clipboard
 
+@FLOW [Dolphin]: single file: selection -> KIO service menu -> rpin-open capture <local path> --copy [--markdown] -> Application::capture
+
 @FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root_request -> retry original capture | cancel before registration => no changes
 
 @FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | permission_denied | unreadable | ok => AuditReport [--json]
@@ -61,6 +63,7 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping, descriptive metadata sync, and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`, `asset_tags`) |
 | `src/opener.rs` | Quarantine gate, IANA `mime` detection, fail-closed EXIF-aware `#xywh=` image dimension inspection, PDF viewer (`SumatraPDF`, `zathura`, `okular`, `evince`) / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs`, `src/protocol/registration.rs`, `src/protocol/desktop_entry.rs` | Per-user `rpin:` link handler installation, ownership verification, and removal through one backend per platform: `registration.rs` for `HKCU\Software\Classes\rpin` and the Explorer capture/root-tracking context menu, `desktop_entry.rs` for the freedesktop desktop entry and default handler. Other platforms return `handler_unavailable` | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`); on Linux `$XDG_DATA_HOME/applications/rpin-open.desktop` and `$XDG_CONFIG_HOME/mimeapps.list` |
+| `src/protocol/dolphin.rs` | Explicit Dolphin menu installation and removal on Linux. KIO filters the selection and launches the existing windowless capture command | `$XDG_DATA_HOME/kio/servicemenus/rootpin.desktop` |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) and `unicode_args`, which both binaries use to refuse a non-Unicode argument with `invalid_reference` | None |
 | `src/main.rs`, `src/cli_help.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `history`, `history copy`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) and its `help` text | Delegates to `registry` / `audit` / `manifest` / `protocol` |
 | `src/bin/rpin-open.rs`, `src/bin/shared/dialog.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries | Writes errors to stderr and appends them to `rpin-open.log` beside the registry |

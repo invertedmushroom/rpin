@@ -16,11 +16,11 @@ const ENTRY_NAME: &str = "rpin-open.desktop";
 const SCHEME_TYPE: &str = "x-scheme-handler/rpin";
 const DEFAULTS_SECTION: &str = "[Default Applications]";
 
-fn io_error(action: &str, path: &Path, err: &std::io::Error) -> RpinError {
+pub(super) fn io_error(action: &str, path: &Path, err: &std::io::Error) -> RpinError {
     RpinError::handler_unavailable(format!("failed to {action} '{}': {err}", path.display()))
 }
 
-fn base_dir(variable: &str, home_relative: &[&str]) -> Result<PathBuf, RpinError> {
+pub(super) fn base_dir(variable: &str, home_relative: &[&str]) -> Result<PathBuf, RpinError> {
     // The XDG base directory specification ignores relative values.
     if let Some(dir) = env::var_os(variable).map(PathBuf::from)
         && dir.is_absolute()

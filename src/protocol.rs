@@ -1,12 +1,10 @@
-//! Per-user `rpin:` link handler registration and Windows Explorer
-//! context-menu registration.
+//! Per-user link handler and file-manager context-menu registration.
 //!
 //! Registers the windowless `rpin-open` executable so clicking an `rpin:` link
 //! in Logseq, Obsidian, VS Code, or a browser—or selecting a `Rootpin: Copy ...`
 //! action in Windows Explorer—executes without flashing a console window.
-//! Windows uses `HKCU\Software\Classes\rpin`; Linux and other freedesktop
-//! systems use a desktop entry. Each platform has its own backend module, and
-//! neither overwrites or removes a registration owned by another application.
+//! Windows uses the registry. Freedesktop link registration and Dolphin menu
+//! registration use separate desktop entries.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -18,6 +16,9 @@ mod registration;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod desktop_entry;
+
+#[cfg(target_os = "linux")]
+mod dolphin;
 
 #[cfg(windows)]
 const DEFAULT_REG_KEY: &str = r"HKCU\Software\Classes\rpin";
@@ -145,6 +146,39 @@ pub fn uninstall_context_menu() -> Result<(), RpinError> {
     #[cfg(not(windows))]
     Err(RpinError::handler_unavailable(
         "Explorer context menus require Windows",
+    ))
+}
+
+/// Install the per-user Dolphin service menu and return its path.
+///
+/// # Errors
+/// Returns an error when the handler or destination is unusable, or when a
+/// different service menu occupies the destination.
+pub fn install_dolphin_context_menu() -> Result<String, RpinError> {
+    #[cfg(target_os = "linux")]
+    {
+        dolphin::install(&registration_binary(&locate_rpin_open()?)?)
+            .map(|path| path.display().to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(RpinError::handler_unavailable(
+        "Dolphin context menus are supported on Linux",
+    ))
+}
+
+/// Remove the per-user Dolphin service menu for the current handler.
+///
+/// # Errors
+/// Returns an error when the menu cannot be removed or belongs to a different
+/// installation.
+pub fn uninstall_dolphin_context_menu() -> Result<(), RpinError> {
+    #[cfg(target_os = "linux")]
+    {
+        dolphin::uninstall(&registration_binary(&locate_rpin_open()?)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(RpinError::handler_unavailable(
+        "Dolphin context menus are supported on Linux",
     ))
 }
 

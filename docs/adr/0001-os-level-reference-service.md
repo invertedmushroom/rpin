@@ -25,3 +25,7 @@ Technical material is spread across manuals, source code, PLC programs, photogra
 - **Positive:** References survive changes of note application and file moves. One resolver serves notes, READMEs, issues, reports, and agents.
 - **Negative / Trade-offs:** `rpin` must build its own capture integrations (Explorer, VS Code, PDF viewers) instead of inheriting them from a note application. Inline previews need a local HTTP endpoint or per-application adapters. Rust iteration is slower than Python for early experiments.
 - **Invariants Established:** Enforced invariants are tracked in [`docs/invariants.md`](../invariants.md).
+
+## File-manager integration
+
+Dolphin registers its service menu through an explicit `dolphin` target. The desktop session can host several file managers, so the target is the file manager the user selected. The native menu invokes `rpin-open capture` and shares the registry and clipboard workflow with other capture entry points.

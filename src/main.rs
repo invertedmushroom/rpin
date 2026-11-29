@@ -168,6 +168,12 @@ fn run(raw_args: &[String]) -> Result<(), CliFailure> {
         [cmd] if cmd == "uninstall-protocol" => protocol::uninstall_protocol()?,
         [cmd] if cmd == "install-context-menu" => print_json(&protocol::install_context_menu()?)?,
         [cmd] if cmd == "uninstall-context-menu" => protocol::uninstall_context_menu()?,
+        [cmd, target] if cmd == "install-context-menu" && target == "dolphin" => {
+            print_json(&[protocol::install_dolphin_context_menu()?])?;
+        }
+        [cmd, target] if cmd == "uninstall-context-menu" && target == "dolphin" => {
+            protocol::uninstall_dolphin_context_menu()?;
+        }
         [.., extra] if extra.starts_with('-') => return Err(CliFailure::unexpected(extra)),
         _ => return Err(CliFailure::Usage),
     }

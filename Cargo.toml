@@ -35,6 +35,9 @@ wfd = "0.1.8"
 windows_file_manager = { package = "opener", version = "0.8.5", features = ["reveal"] }
 winreg = { version = "0.56", features = ["transactions"] }
 
+[target."cfg(target_os = \"linux\")".dependencies]
+tempfile = "3"
+
 [dev-dependencies]
 tempfile = "3"
 

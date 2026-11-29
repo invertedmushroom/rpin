@@ -31,7 +31,7 @@ Capture, History & Opening:
                   Register or remove the per-user rpin: link handler
                   (Windows registry or Linux desktop entry)
   install-context-menu / uninstall-context-menu
-                  Register or remove per-user Windows Explorer actions
+                  Register or remove per-user Explorer or Dolphin actions
 
 Inspection, Audit & Recovery:
   of              Reverse-lookup an on-disk file or folder in the registry
@@ -99,7 +99,9 @@ pub fn command_help(command: &str, subcommand: Option<&str>) -> Option<&'static 
         ("export", None) => Some(HELP_EXPORT),
         ("import", None) => Some(HELP_IMPORT),
         ("install-protocol" | "uninstall-protocol", None) => Some(HELP_PROTOCOL),
-        ("install-context-menu" | "uninstall-context-menu", None) => Some(HELP_CONTEXT_MENU),
+        ("install-context-menu" | "uninstall-context-menu", None | Some("dolphin")) => {
+            Some(HELP_CONTEXT_MENU)
+        }
         _ => None,
     }
 }
@@ -365,9 +367,13 @@ Platforms:
            rpin-open path may contain only letters, digits, and / . _ - + @ ,";
 
 const HELP_CONTEXT_MENU: &str = "\
-Register or remove per-user Windows Explorer context-menu actions for copying
-references and tracking folders.
+Register or remove per-user context-menu actions. Existing modified menus
+and menus that point to a different rpin-open are preserved.
 
 Usage:
   rpin install-context-menu
-  rpin uninstall-context-menu";
+  rpin uninstall-context-menu
+      Windows Explorer actions for copying references and tracking folders
+  rpin install-context-menu dolphin
+  rpin uninstall-context-menu dolphin
+      Linux Dolphin actions for copying references from one local selection";

@@ -973,19 +973,148 @@ impl DesktopSession {
     }
 
     fn protocol(&self, verb: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_rpin"))
-            .arg(verb)
+        self.command().arg(verb).output().unwrap()
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpin"));
+        command
             .env("RPIN_DB", &self.env.db_path)
             .env("XDG_DATA_HOME", self.env.root().join("data"))
             .env("XDG_CONFIG_HOME", self.env.root().join("config"))
-            .env_remove("RPIN_OPEN_EXE")
-            .output()
-            .unwrap()
+            .env_remove("RPIN_OPEN_EXE");
+        command
     }
 
     fn entry(&self) -> PathBuf {
         self.applications.join("rpin-open.desktop")
     }
+
+    #[cfg(target_os = "linux")]
+    fn dolphin_menu(&self) -> PathBuf {
+        self.env
+            .root()
+            .join("data/kio/servicemenus/rootpin.desktop")
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dolphin_install_exposes_both_copy_actions_for_one_local_selection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let session = DesktopSession::new();
+    let tools = session.env.root().join("Rootpin tools");
+    fs::create_dir(&tools).unwrap();
+    let handler = tools.join("rpin-open");
+    fs::copy(env!("CARGO_BIN_EXE_rpin-open"), &handler).unwrap();
+    let output = session
+        .command()
+        .args(["install-context-menu", "dolphin"])
+        .env("RPIN_OPEN_EXE", &handler)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let path = session.dolphin_menu();
+    let installed: Vec<PathBuf> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(installed.as_slice(), std::slice::from_ref(&path));
+    let entry = fs::read_to_string(&path).unwrap();
+    let executable = format!("\"{}\"", handler.display());
+    for line in [
+        "Type=Service",
+        "Name=Rootpin",
+        "MimeType=application/octet-stream;inode/directory;",
+        "X-KDE-Protocols=file",
+        "X-KDE-RequiredNumberOfUrls=1",
+        "X-KDE-Submenu=Rootpin",
+        "Actions=copyUri;copyMarkdown;",
+        "[Desktop Action copyUri]",
+        "Name=Copy Reference",
+        &format!("Exec={executable} capture %f --copy"),
+        "[Desktop Action copyMarkdown]",
+        "Name=Copy Markdown Link",
+        &format!("Exec={executable} capture %f --markdown --copy"),
+    ] {
+        assert!(
+            entry.lines().any(|found| found == line),
+            "missing {line:?}: {entry}"
+        );
+    }
+    assert_ne!(fs::metadata(path).unwrap().permissions().mode() & 0o100, 0);
+    assert!(!session.entry().exists());
+    assert!(!session.defaults.exists());
+    assert!(!session.env.db_path.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dolphin_install_refuses_paths_kio_cannot_launch() {
+    let session = DesktopSession::new();
+    for name in ["tools %f", "tools ="] {
+        let tools = session.env.root().join(name);
+        fs::create_dir(&tools).unwrap();
+        let handler = tools.join("rpin-open");
+        fs::copy(env!("CARGO_BIN_EXE_rpin-open"), &handler).unwrap();
+        let output = session
+            .command()
+            .args(["install-context-menu", "dolphin"])
+            .env("RPIN_OPEN_EXE", &handler)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(10), "{error}");
+        assert!(error.contains(name), "{error}");
+        assert!(!session.dolphin_menu().exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dolphin_menu_install_and_removal_preserve_custom_files() {
+    let session = DesktopSession::new();
+    let path = session.dolphin_menu();
+    let invoke = |verb| session.command().args([verb, "dolphin"]).output().unwrap();
+    let install = "install-context-menu";
+    let uninstall = "uninstall-context-menu";
+    assert!(invoke(uninstall).status.success());
+    assert!(!path.parent().unwrap().exists());
+
+    assert!(invoke(install).status.success());
+    let original = fs::read(&path).unwrap();
+    let other_menu = path.with_file_name("another.desktop");
+    fs::write(&other_menu, b"another menu").unwrap();
+    assert!(invoke(install).status.success());
+
+    let mut edited = original.clone();
+    edited.extend_from_slice(b"# custom menu\n");
+    fs::write(&path, &edited).unwrap();
+    for verb in [install, uninstall] {
+        assert_eq!(invoke(verb).status.code(), Some(31));
+        assert_eq!(fs::read(&path).unwrap(), edited);
+    }
+    fs::remove_file(&path).unwrap();
+    let custom = session.env.root().join("custom-rootpin.desktop");
+    fs::write(&custom, &original).unwrap();
+    std::os::unix::fs::symlink(&custom, &path).unwrap();
+    for verb in [install, uninstall] {
+        assert_eq!(invoke(verb).status.code(), Some(31));
+        assert_eq!(fs::read_link(&path).unwrap(), custom);
+        assert_eq!(fs::read(&custom).unwrap(), original);
+    }
+    fs::remove_file(&path).unwrap();
+
+    assert!(invoke(install).status.success());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(invoke(uninstall).status.success());
+    assert!(!path.exists());
+    assert_eq!(fs::read(other_menu).unwrap(), b"another menu");
+    assert!(!session.entry().exists());
+    assert!(!session.defaults.exists());
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

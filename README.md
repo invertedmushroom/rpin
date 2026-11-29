@@ -2,7 +2,7 @@
 
 **One authoritative file. Stable, verifiable references to exact pages, lines, timestamps, and regions—from any app.**
 
-> **Status:** Active pre-release (`v0.1.0`) · **Core:** Portable Rust (`1.88+`) + SQLite · **Integrations:** Windows and Linux `rpin:` link handlers, VS Code, Windows Explorer and SumatraPDF
+> **Status:** Active pre-release (`v0.1.0`) · **Core:** Portable Rust (`1.88+`) + SQLite · **Integrations:** Windows and Linux `rpin:` link handlers, VS Code, Windows Explorer, Dolphin and SumatraPDF
 
 `rpin` (Rootpin) is a local-first OS-level asset registry and reference resolver. Keep your manuals, schematics, PLC programs, photos, and videos wherever they already live on disk, and cite them anywhere with compact, durable URIs:
 
@@ -60,6 +60,12 @@ xdg-open 'rpin:manual#page=1'
 ```
 
 If the test opens page 1, try clicking the Markdown link in a notes app that supports custom link schemes. A saved PDF annotation link on Linux opens the page containing the mark.
+
+#### Copy references from Dolphin
+
+Run `rpin install-context-menu dolphin`. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder. If Rootpin reports an unmapped root, run `rpin root add <name> <folder>` before retrying.
+
+Use `rpin uninstall-context-menu dolphin` to remove the menu. Both commands preserve a service menu you have customized by hand. To switch to a different `rpin-open` path, unregister with the current executable path first.
 
 ### Windows
 
@@ -155,7 +161,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 | `rpin history copy <event-id>` | Recopy a saved capture event (works even after the source file moves) |
 | `rpin open [--dry-run] <ref>` | Verify, enforce policy, and open in an approved viewer (or reveal in file manager) |
 | `rpin install-protocol` / `uninstall-protocol` | Register or remove the per-user `rpin:` link handler (Windows registry or Linux desktop entry) |
-| `rpin install-context-menu` / `uninstall-context-menu` | Register or remove per-user Windows Explorer context-menu actions |
+| `rpin install-context-menu` / `uninstall-context-menu` | Register or remove per-user Windows Explorer actions. Pass `dolphin` to target Dolphin on Linux |
 
 ### Inspection, Audit, Recovery & Policy
 
