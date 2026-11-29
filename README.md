@@ -2,7 +2,7 @@
 
 **One authoritative file. Stable, verifiable references to exact pages, lines, timestamps, and regions—from any app.**
 
-> **Status:** Active pre-release (`v0.1.0`) · **Core:** Portable Rust (`1.88+`) + SQLite · **OS integration:** Windows-first (`rpin:` URI handler, Explorer context menu, SumatraPDF, VS Code)
+> **Status:** Active pre-release (`v0.1.0`) · **Core:** Portable Rust (`1.88+`) + SQLite · **Integrations:** Windows and Linux `rpin:` link handlers, VS Code, Windows Explorer and SumatraPDF
 
 `rpin` (Rootpin) is a local-first OS-level asset registry and reference resolver. Keep your manuals, schematics, PLC programs, photos, and videos wherever they already live on disk, and cite them anywhere with compact, durable URIs:
 
@@ -29,28 +29,53 @@ Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a READM
 
 ## Quick Start
 
-### 1. Build and install
+Run the install command for your platform from the Rootpin checkout. Both install `rpin`, the CLI, and `rpin-open`, the desktop link handler. Rootpin requires Rust `1.88+`.
 
-Requires Rust `1.88+`:
+### Linux
 
-```powershell
-git clone <repo-url>
-cd rpin
-cargo install --path .
+```sh
+cargo install --locked --path . --root "$HOME/.local"
+rpin --version
 ```
 
-This installs two binaries into Cargo's bin directory (typically `%USERPROFILE%\.cargo\bin` on Windows or `~/.cargo/bin` on Unix):
+This installs both binaries in `~/.local/bin`. Add that directory to your `PATH` if your shell cannot find `rpin`. Use an install path without spaces for desktop link handling.
 
-- `rpin` — CLI for registering, capturing, resolving, auditing, repairing, and syncing references.
-- `rpin-open` — windowless GUI entry point for Windows `rpin:` protocol clicks, Explorer context menus, and `SumatraPDF` shortcuts.
+Choose a folder that already contains a PDF and substitute your own path and filename. A root is the name Rootpin uses for that folder in its registry.
 
-### 2. Map a logical storage root
+```sh
+rpin root add manuals "$HOME/Documents/manuals"
+rpin capture "$HOME/Documents/manuals/manual.pdf" --alias manual --page 1 --markdown
+rpin open 'rpin:manual#page=1'
+```
+
+Use single quotes around the URI in the terminal. Capture prints `[manual.pdf](rpin:manual#page=1)`. Add `--copy` to copy it to the clipboard with `wl-copy` on Wayland or `xclip` or `xsel` on X11.
+
+Rootpin checks for Zathura, Okular, and Evince in that order. Desktop file managers use your desktop's PDF association. If Okular is installed at `/usr/bin/okular`, add `okular = '/usr/bin/okular'` to [the settings file](#settings-file) to use it for both terminal commands and clicked links.
+
+To enable `rpin:` links in desktop apps, register and test the handler:
+
+```sh
+rpin install-protocol
+xdg-open 'rpin:manual#page=1'
+```
+
+If the test opens page 1, try clicking the Markdown link in a notes app that supports custom link schemes. A saved PDF annotation link on Linux opens the page containing the mark.
+
+### Windows
+
+```powershell
+cargo install --locked --path .
+```
+
+Cargo typically installs both binaries in `%USERPROFILE%\.cargo\bin`. On Windows, `rpin-open` also handles Explorer context menus and SumatraPDF shortcuts.
+
+#### Map a logical storage root
 
 ```powershell
 rpin root add manuals D:\manuals --tag reference
 ```
 
-### 3. Capture a durable reference
+#### Capture a durable reference
 
 ```powershell
 rpin capture D:\manuals\okuma-svc.pdf --alias okuma-svc --page 142 --markdown --copy
@@ -62,7 +87,7 @@ Outputs and copies:
 [okuma-svc.pdf](rpin:okuma-svc#page=142)
 ```
 
-### 4. Resolve and open
+#### Resolve and open
 
 ```powershell
 # Inspect verified local path, fragment, policy, and metadata as JSON
@@ -75,7 +100,7 @@ rpin open --dry-run rpin:okuma-svc#page=142
 rpin open rpin:okuma-svc#page=142
 ```
 
-### 5. Enable Windows click-to-open and Explorer actions (optional)
+#### Enable click-to-open and Explorer actions (optional)
 
 ```powershell
 rpin install-protocol
@@ -83,8 +108,6 @@ rpin install-context-menu
 ```
 
 Now clicking `[manual](rpin:okuma-svc#page=142)` in Windows apps opens directly at page 142 without flashing a console window, and right-clicking files or folders in Windows Explorer exposes **Copy Rootpin Reference** and **Track Folder** actions.
-
-On Linux, `rpin install-protocol` registers `rpin-open` for `rpin:` links by writing `rpin-open.desktop` and making it the default handler in `mimeapps.list`. Install `rpin-open` under a path without spaces first. PDF pages open in `zathura`, `okular` or `evince`, whichever is found first on `PATH`. A saved annotation link opens the page that holds its mark. Explorer actions and selecting the mark itself are Windows-only for now.
 
 ---
 
@@ -156,7 +179,7 @@ Run `rpin --help` for the full command list or `rpin <command> --help` for detai
 
 ## Editor & OS Integrations
 
-- **VS Code** — [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) adds **Rootpin: Copy Reference to Selection** and **Rootpin: Copy Git-Pinned Reference to Selection**, with dirty-buffer protection so line numbers always match the saved file on disk.
+- **VS Code** — [`editors/vscode-rpin/`](editors/vscode-rpin/README.md) adds **Rootpin: Copy Reference to Selection** and **Rootpin: Copy Git-Pinned Reference to Selection**, with dirty-buffer protection so line numbers always match the saved file on disk. It also opens inline `rpin:` links from the Markdown editor.
 - **SumatraPDF** — Copy page links with the existing shortcuts, or select a saved mark in the [Rootpin-enabled Annotations window](editors/sumatrapdf/README.md) to copy and reopen an annotation link.
 - **mpv** — Copy the current audio or video timestamp as an `rpin:` link with `Ctrl+Shift+C` or as Markdown with `Ctrl+Shift+M`. [Install the mpv script](editors/mpv/README.md).
 - **Windows Explorer** — `rpin install-context-menu` adds file and folder actions. Capturing a file outside registered roots prompts you to pick its storage root folder, logical name, and optional tags before copying the reference.
@@ -254,13 +277,9 @@ Register the debug binary directly so rebuilds take effect without reinstalling:
 
 Exact executable ownership is enforced by design: `install-*` and `uninstall-*` refuse to overwrite or remove a registration pointing to a different `rpin-open.exe`. Before switching between debug and installed binaries, unregister using the currently registered binary first.
 
-To test the VS Code extension in development mode:
+### Testing the VS Code extension
 
-```powershell
-code --extensionDevelopmentPath="$PWD\editors\vscode-rpin"
-```
-
-Set `rpin.executablePath` in VS Code settings if your development `rpin.exe` is not on `PATH`.
+Follow the [extension quick start](editors/vscode-rpin/README.md#try-the-extension) to capture a line reference in a VS Code development window on Linux or Windows.
 
 ---
 

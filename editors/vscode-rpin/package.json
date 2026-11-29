@@ -1,7 +1,7 @@
 {
   "name": "vscode-rpin",
   "displayName": "Rootpin (rpin)",
-  "description": "Copy durable rpin: references and Markdown links to selected lines in VS Code.",
+  "description": "Copy durable references to selected lines and open Rootpin links in Markdown source.",
   "version": "0.1.0",
   "publisher": "rootpin",
   "engines": {
@@ -12,6 +12,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onLanguage:markdown",
     "onCommand:rpin.copySelectionReference",
     "onCommand:rpin.copySelectionPinnedReference"
   ],

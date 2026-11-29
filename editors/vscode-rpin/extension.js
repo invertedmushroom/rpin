@@ -3,6 +3,42 @@
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 
+const openReferenceCommand = "rpin.openReference";
+
+function provideReferenceLinks(document) {
+  const links = [];
+  for (const match of document.getText().matchAll(/(?<=\]\()rpin:[^\s()<>]+(?=\))/gi)) {
+    const reference = match[0];
+    const range = new vscode.Range(
+      document.positionAt(match.index),
+      document.positionAt(match.index + reference.length)
+    );
+    const target = vscode.Uri.from({
+      scheme: "command",
+      path: openReferenceCommand,
+      // The command opener decodes the query before parsing its arguments.
+      query: encodeURIComponent(JSON.stringify([reference])),
+    });
+    const link = new vscode.DocumentLink(range, target);
+    link.tooltip = "Open with Rootpin";
+    links.push(link);
+  }
+  return links;
+}
+
+function openReference(reference) {
+  if (typeof reference !== "string" || !/^rpin:/i.test(reference)) return;
+  // A linked document can supply the reference. The user chooses the executable.
+  const setting = vscode.workspace.getConfiguration("rpin").inspect("executablePath");
+  const executable = setting?.globalValue ?? setting?.defaultValue ?? "rpin";
+  execFile(executable, ["open", reference], { windowsHide: true }, (error, _stdout, stderr) => {
+    if (error) {
+      const detail = (stderr || error.message).trim();
+      vscode.window.showErrorMessage(`Rootpin open failed: ${detail}`);
+    }
+  });
+}
+
 /**
  * Compute 1-based inclusive line range for the active selection.
  * If the selection ends at column 0 of a line after the start line,
@@ -134,6 +170,10 @@ function selectPinnedLines(editor, gotoPosition) {
 function activate(context) {
   selectPinnedLines(vscode.window.activeTextEditor);
   context.subscriptions.push(
+    vscode.languages.registerDocumentLinkProvider({ language: "markdown", scheme: "file" }, {
+      provideDocumentLinks: provideReferenceLinks,
+    }),
+    vscode.commands.registerCommand(openReferenceCommand, openReference),
     vscode.window.onDidChangeActiveTextEditor(selectPinnedLines),
     vscode.window.onDidChangeTextEditorSelection(({textEditor, selections, kind}) => {
       if (kind === vscode.TextEditorSelectionChangeKind.Command && selections.length === 1 && selections[0].isEmpty) {
