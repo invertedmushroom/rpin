@@ -92,7 +92,7 @@ An invalid settings file returns one of these kinds before any registry is opene
 
 A command-line argument that is not valid Unicode, such as a file name with invalid UTF-8 bytes, returns `invalid_reference` (10) from both programs before any registry access.
 
-On Windows, an unpinned standalone fingerprint mismatch in `rpin-open` or `rpin capture --confirm-changes` offers **Accept and retry** or **Cancel**. Approval applies to the displayed path and observed version of that asset. The handler retries the original capture or open through its usual verification and policy checks. Dismissing the dialog ends the action before launch or clipboard delivery. Ordinary CLI captures report the error for explicit revalidation.
+An unpinned standalone fingerprint mismatch in `rpin-open` or `rpin capture --confirm-changes` offers **Accept and retry** or **Cancel** on Windows and in a Linux graphical session with KDialog. Approval applies to the displayed path and observed version of that asset. The handler retries the original capture or open through its usual verification and policy checks. Dismissing the dialog ends the action before launch or clipboard delivery. Ordinary CLI captures report the error for explicit revalidation.
 
 ## Examples
 

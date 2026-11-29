@@ -25,7 +25,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Dolphin]: single file: selection -> KIO service menu -> rpin-open capture <local path> --copy [--markdown] -> Application::capture
 
-@FLOW [UnmappedFileCapture]: Windows rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root_request -> retry original capture | cancel before registration => no changes
+@FLOW [UnmappedFileCapture]: Windows or Linux with KDialog -> rpin-open capture outside registered roots -> choose containing folder -> confirm root name + tags -> Application::track_root_request -> retry original capture | cancel before registration => no changes
 
 @FLOW [Audit]: rpin audit -> audit::Registry::audit (read-only) -> per asset: offline_root | missing_file | hash_mismatch | permission_denied | unreadable | ok => AuditReport [--json]
 
@@ -33,7 +33,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Revalidate]: rpin revalidate <asset> -> revalidate_outcome (old vs new sha256 + byte size) -> --dry-run => preview only | :: assets
 
-@FLOW [Changed file]: Windows rpin-open capture or protocol click -> unpinned fingerprint mismatch -> show changed path -> cancel | confirm observed version -> compare path and both fingerprints -> retry original action
+@FLOW [Changed file]: Windows or Linux with KDialog -> rpin-open capture, protocol click or CLI capture --confirm-changes -> unpinned fingerprint mismatch -> show changed path -> cancel | confirm observed version -> compare path and both fingerprints -> retry original action
 
 @FLOW [Import]: rpin import <file> -> manifest::import_manifest -> --map-root remap -> on-disk verify & monotonic policy merge & conflict detect -> --dry-run => report only | transactional apply :: roots,assets,aliases
 
@@ -41,7 +41,7 @@ Causal chains (`Trigger -> Guard -> StateMutation -> SideEffect`). Operators: `-
 
 @FLOW [Setting]: registry path or program path needed -> settings::configured_path(RPIN_<NAME>) -> environment variable set and not empty? use | read settings file (RPIN_CONFIG | %LOCALAPPDATA%\rpin\config.toml | $XDG_CONFIG_HOME/rpin/config.toml) -> whole file valid? key present? use | built-in location or discovery | invalid file => typed error, nothing opened or launched
 
-@FLOW [TrackFolder]: Explorer Directory | Directory\Background -> rpin-open track-folder <path> -> TrackRootRequest form -> Application::track_root_request -> Registry::track_root_with_tags -> same physical directory? merge tags | occupied name? policy_denied | new name? register
+@FLOW [TrackFolder]: Explorer Directory | Directory\Background | Dolphin local directory -> rpin-open track-folder <path> -> root name + tags -> Application::track_root_request -> Registry::track_root_with_tags -> same physical directory? merge tags | occupied name? policy_denied | new name? register
 ```
 
 Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias immutability, source-asset protection) are indexed in [`invariants.md`](invariants.md).
@@ -63,10 +63,10 @@ Flow constraints (quarantine gate, read-only audit, unique-hash repair, alias im
 | `src/manifest.rs` | Versioned `PortableManifest` export (`export_manifest`) and transactional/dry-run import (`import_manifest`) with `--map-root` remapping, descriptive metadata sync, and conflict checks | Machine-local SQLite (`roots`, `assets`, `aliases`, `asset_tags`) |
 | `src/opener.rs` | Quarantine gate, IANA `mime` detection, fail-closed EXIF-aware `#xywh=` image dimension inspection, PDF viewer (`SumatraPDF`, `zathura`, `okular`, `evince`) / `VS Code` / `mpv` / `RPIN_IMAGE_VIEWER` discovery, `LaunchPlan` construction, and process spawn | None (spawns child viewer/file manager) |
 | `src/protocol.rs`, `src/protocol/registration.rs`, `src/protocol/desktop_entry.rs` | Per-user `rpin:` link handler installation, ownership verification, and removal through one backend per platform: `registration.rs` for `HKCU\Software\Classes\rpin` and the Explorer capture/root-tracking context menu, `desktop_entry.rs` for the freedesktop desktop entry and default handler. Other platforms return `handler_unavailable` | `HKCU\Software\Classes` (or `RPIN_PROTOCOL_REG_KEY` / `RPIN_CONTEXT_MENU_REG_ROOT`); on Linux `$XDG_DATA_HOME/applications/rpin-open.desktop` and `$XDG_CONFIG_HOME/mimeapps.list` |
-| `src/protocol/dolphin.rs` | Explicit Dolphin menu installation and removal on Linux. KIO filters the selection and launches the existing windowless capture command | `$XDG_DATA_HOME/kio/servicemenus/rootpin.desktop` |
+| `src/protocol/dolphin.rs` | Explicit Dolphin menu installation and removal on Linux. KIO filters the selection and launches windowless capture or folder tracking | `$XDG_DATA_HOME/kio/servicemenus/{rootpin,rootpin-track-folder}.desktop` |
 | `src/lib.rs` | Library entry points (`open_with_db`, `open_reference`, `capture_with_db`, `capture_with_db_source`, `hide_console_window`, CLI flag helpers) and `unicode_args`, which both binaries use to refuse a non-Unicode argument with `invalid_reference` | None |
 | `src/main.rs`, `src/cli_help.rs` | `rpin` CLI (`parse`, `root add`, `root list`, `list`, `history`, `history copy`, `add`, `capture`, `of`, `audit`, `repair`, `revalidate`, `policy`, `meta`, `export`, `import`, `alias`, `alias retire`, `relink`, `resolve`, `open`, `install-protocol`, `uninstall-protocol`, `install-context-menu`, `uninstall-context-menu`) and its `help` text | Delegates to `registry` / `audit` / `manifest` / `protocol` |
-| `src/bin/rpin-open.rs`, `src/bin/shared/dialog.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and Explorer/SumatraPDF `capture` launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries | Writes errors to stderr and appends them to `rpin-open.log` beside the registry |
+| `src/bin/rpin-open.rs`, `src/bin/shared/{dialog,kdialog}.rs`, `src/bin/{confirm-change,track-root}.ps1` | Windowless `rpin:` protocol handler and desktop capture launcher. `dialog.rs` owns the Accept-and-retry loop and is compiled into both binaries. KDialog and PowerShell collect session input | Writes errors to stderr and appends them to `rpin-open.log` beside the registry |
 | `editors/vscode-rpin/` | VS Code selection capture, inline Markdown source links, and range selection in pinned Git tabs | Invokes `rpin capture --lines ... --json` or `rpin open <uri>` and reads the selected range from the opened Git URI |
 | `editors/mpv/` | `mpv` timestamp capture script | Invokes `rpin capture --time ...` |
 | `editors/sumatrapdf/`, `src/pdf.rs` | Native SumatraPDF annotation selection, page shortcuts, saved markup matching and physical page validation | Viewer owns selection and edits. Rootpin reads PDF dictionaries and verifies the link |

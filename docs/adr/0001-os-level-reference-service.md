@@ -29,3 +29,5 @@ Technical material is spread across manuals, source code, PLC programs, photogra
 ## File-manager integration
 
 Dolphin registers its service menu through an explicit `dolphin` target. The desktop session can host several file managers, so the target is the file manager the user selected. The native menu invokes `rpin-open capture` and shares the registry and clipboard workflow with other capture entry points.
+
+KIO applies MIME filtering to the whole service-menu file. Track Folder uses a directory-only file that joins the same Rootpin submenu. Reinstall can reuse the copy menu from an earlier release. Linux uses KDialog for desktop prompts and delegates registration and fingerprint acceptance to the shared workflows.

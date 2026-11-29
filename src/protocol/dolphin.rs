@@ -8,11 +8,7 @@ use std::path::{Path, PathBuf};
 use super::RpinError;
 use super::desktop_entry::{base_dir, io_error};
 
-fn menu_path() -> Result<PathBuf, RpinError> {
-    Ok(base_dir("XDG_DATA_HOME", &[".local", "share"])?.join("kio/servicemenus/rootpin.desktop"))
-}
-
-fn menu_text(handler: &Path) -> Result<String, RpinError> {
+fn exec_argument(handler: &Path) -> Result<String, RpinError> {
     let path = handler
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))
@@ -37,8 +33,13 @@ fn menu_text(handler: &Path) -> Result<String, RpinError> {
         }
     }
     executable.push('"');
+    Ok(executable)
+}
 
-    Ok(format!(
+fn menus(handler: &Path) -> Result<[(PathBuf, String); 2], RpinError> {
+    let directory = base_dir("XDG_DATA_HOME", &[".local", "share"])?.join("kio/servicemenus");
+    let executable = exec_argument(handler)?;
+    let copy = format!(
         "[Desktop Entry]\nType=Service\nName=Rootpin\n\
          MimeType=application/octet-stream;inode/directory;\n\
          X-KDE-Protocols=file\nX-KDE-RequiredNumberOfUrls=1\nX-KDE-Submenu=Rootpin\n\
@@ -47,7 +48,19 @@ fn menu_text(handler: &Path) -> Result<String, RpinError> {
          Exec={executable} capture %f --copy\n\
          \n[Desktop Action copyMarkdown]\nName=Copy Markdown Link\nIcon=edit-copy\n\
          Exec={executable} capture %f --markdown --copy\n"
-    ))
+    );
+    let track = format!(
+        "[Desktop Entry]\nType=Service\nName=Rootpin Track Folder\n\
+         MimeType=inode/directory;\n\
+         X-KDE-Protocols=file\nX-KDE-RequiredNumberOfUrls=1\nX-KDE-Submenu=Rootpin\n\
+         Actions=trackRootpinFolder;\n\
+         \n[Desktop Action trackRootpinFolder]\nName=Track Folder\nIcon=folder-new\n\
+         Exec={executable} track-folder %f\n"
+    );
+    Ok([
+        (directory.join("rootpin.desktop"), copy),
+        (directory.join("rootpin-track-folder.desktop"), track),
+    ])
 }
 
 fn owned_menu_permissions(path: &Path, text: &str) -> Result<Option<Permissions>, RpinError> {
@@ -67,41 +80,65 @@ fn owned_menu_permissions(path: &Path, text: &str) -> Result<Option<Permissions>
     )))
 }
 
-pub(super) fn install(handler: &Path) -> Result<PathBuf, RpinError> {
-    let path = menu_path()?;
-    let text = menu_text(handler)?;
+fn install_menu(
+    path: &Path,
+    text: &str,
+    permissions: Option<Permissions>,
+) -> Result<(), RpinError> {
     let directory = path.parent().expect("service menu has a parent directory");
     fs::create_dir_all(directory).map_err(|err| io_error("create directory", directory, &err))?;
-    if let Some(mut permissions) = owned_menu_permissions(&path, &text)? {
+    if let Some(mut permissions) = permissions {
         if permissions.mode() & 0o100 == 0 {
             permissions.set_mode(permissions.mode() | 0o100);
-            fs::set_permissions(&path, permissions)
-                .map_err(|err| io_error("make executable", &path, &err))?;
+            fs::set_permissions(path, permissions)
+                .map_err(|err| io_error("make executable", path, &err))?;
         }
-        return Ok(path);
+        return Ok(());
     }
 
     let mut staged =
-        tempfile::NamedTempFile::new_in(directory).map_err(|err| io_error("stage", &path, &err))?;
+        tempfile::NamedTempFile::new_in(directory).map_err(|err| io_error("stage", path, &err))?;
     staged
         .write_all(text.as_bytes())
-        .map_err(|err| io_error("write", &path, &err))?;
+        .map_err(|err| io_error("write", path, &err))?;
     staged
         .as_file()
         .set_permissions(Permissions::from_mode(0o700))
-        .map_err(|err| io_error("make executable", &path, &err))?;
-    if let Err(err) = staged.persist_noclobber(&path)
+        .map_err(|err| io_error("make executable", path, &err))?;
+    if let Err(err) = staged.persist_noclobber(path)
         && (err.error.kind() != ErrorKind::AlreadyExists
-            || owned_menu_permissions(&path, &text)?.is_none())
+            || owned_menu_permissions(path, text)?.is_none())
     {
-        return Err(io_error("install", &path, &err.error));
+        return Err(io_error("install", path, &err.error));
     }
-    Ok(path)
+    Ok(())
+}
+
+fn checked_menus(handler: &Path) -> Result<Vec<(PathBuf, String, Option<Permissions>)>, RpinError> {
+    menus(handler)?
+        .into_iter()
+        .map(|(path, text)| {
+            let permissions = owned_menu_permissions(&path, &text)?;
+            Ok((path, text, permissions))
+        })
+        .collect()
+}
+
+pub(super) fn install(handler: &Path) -> Result<Vec<String>, RpinError> {
+    checked_menus(handler)?
+        .into_iter()
+        .map(|(path, text, permissions)| {
+            install_menu(&path, &text, permissions)?;
+            Ok(path.display().to_string())
+        })
+        .collect()
 }
 
 pub(super) fn uninstall(handler: &Path) -> Result<(), RpinError> {
-    let path = menu_path()?;
-    if owned_menu_permissions(&path, &menu_text(handler)?)?.is_some() {
+    for (path, _, permissions) in checked_menus(handler)? {
+        if permissions.is_none() {
+            continue;
+        }
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}

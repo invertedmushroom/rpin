@@ -1022,7 +1022,8 @@ fn dolphin_install_exposes_both_copy_actions_for_one_local_selection() {
 
     let path = session.dolphin_menu();
     let installed: Vec<PathBuf> = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(installed.as_slice(), std::slice::from_ref(&path));
+    let track = path.with_file_name("rootpin-track-folder.desktop");
+    assert_eq!(installed, [path.clone(), track.clone()]);
     let entry = fs::read_to_string(&path).unwrap();
     let executable = format!("\"{}\"", handler.display());
     for line in [
@@ -1046,6 +1047,18 @@ fn dolphin_install_exposes_both_copy_actions_for_one_local_selection() {
         );
     }
     assert_ne!(fs::metadata(path).unwrap().permissions().mode() & 0o100, 0);
+    let track_entry = fs::read_to_string(&track).unwrap();
+    for line in [
+        "MimeType=inode/directory;",
+        "X-KDE-Protocols=file",
+        "X-KDE-RequiredNumberOfUrls=1",
+        "X-KDE-Submenu=Rootpin",
+        "Name=Track Folder",
+        &format!("Exec={executable} track-folder %f"),
+    ] {
+        assert!(track_entry.lines().any(|found| found == line), "{line}");
+    }
+    assert_ne!(fs::metadata(track).unwrap().permissions().mode() & 0o100, 0);
     assert!(!session.entry().exists());
     assert!(!session.defaults.exists());
     assert!(!session.env.db_path.exists());
@@ -1078,6 +1091,7 @@ fn dolphin_install_refuses_paths_kio_cannot_launch() {
 fn dolphin_menu_install_and_removal_preserve_custom_files() {
     let session = DesktopSession::new();
     let path = session.dolphin_menu();
+    let track = path.with_file_name("rootpin-track-folder.desktop");
     let invoke = |verb| session.command().args([verb, "dolphin"]).output().unwrap();
     let install = "install-context-menu";
     let uninstall = "uninstall-context-menu";
@@ -1086,6 +1100,7 @@ fn dolphin_menu_install_and_removal_preserve_custom_files() {
 
     assert!(invoke(install).status.success());
     let original = fs::read(&path).unwrap();
+    let original_track = fs::read(&track).unwrap();
     let other_menu = path.with_file_name("another.desktop");
     fs::write(&other_menu, b"another menu").unwrap();
     assert!(invoke(install).status.success());
@@ -1110,8 +1125,14 @@ fn dolphin_menu_install_and_removal_preserve_custom_files() {
 
     assert!(invoke(install).status.success());
     assert_eq!(fs::read(&path).unwrap(), original);
+    fs::write(&track, b"custom folder menu").unwrap();
+    assert_eq!(invoke(uninstall).status.code(), Some(31));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&track).unwrap(), b"custom folder menu");
+    fs::write(&track, original_track).unwrap();
     assert!(invoke(uninstall).status.success());
     assert!(!path.exists());
+    assert!(!track.exists());
     assert_eq!(fs::read(other_menu).unwrap(), b"another menu");
     assert!(!session.entry().exists());
     assert!(!session.defaults.exists());

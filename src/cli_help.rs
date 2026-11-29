@@ -169,7 +169,8 @@ Options:
   --license <kind>       unrestricted | restricted
   --quarantine           Mark a newly registered asset as quarantined
   --folder-member        Address via an enclosing folder asset instead of standalone
-  --confirm-changes      Offer Windows confirmation for changed files (JSON null on cancel)
+  --confirm-changes      Prompt for changed files on Windows or Linux with KDialog
+                         (JSON null on cancel)
   --page <N>             PDF 1-based page fragment (#page=N)
   --annotation <id>      Saved PDF mark selected in the Sumatra Annotations window
   --lines <L>            Line or range fragment (e.g. 42 or 220-246 -> #L220-L246)
@@ -376,4 +377,4 @@ Usage:
       Windows Explorer actions for copying references and tracking folders
   rpin install-context-menu dolphin
   rpin uninstall-context-menu dolphin
-      Linux Dolphin actions for copying references from one local selection";
+      Linux Dolphin actions for copying references and tracking a local folder";

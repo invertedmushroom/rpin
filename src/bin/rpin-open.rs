@@ -1,5 +1,4 @@
-//! Windowless GUI entry point for `rpin:` protocol links and Windows Explorer /
-//! `SumatraPDF` context-menu `capture` actions.
+//! Windowless GUI entry point for `rpin:` links and desktop capture actions.
 //!
 //! Built with `windows_subsystem = "windows"` so no console window flashes on
 //! click. When an error occurs, writes it to stderr, appends a diagnostic entry
@@ -11,6 +10,7 @@
 
 #[path = "shared/dialog.rs"]
 mod dialog;
+#[cfg(windows)]
 use dialog::{read_dialog, windows_powershell};
 
 use std::fs::{self, OpenOptions};
@@ -70,7 +70,7 @@ fn dispatch(db_path: &Path, args: &[String]) -> Result<(), RpinError> {
             Ok(())
         }
         _ => Err(RpinError::invalid(
-            "expected 'rpin-open <rpin:...>' or 'rpin-open capture <path> [--copy] [--markdown]'",
+            "expected 'rpin-open <rpin:...>', 'rpin-open capture <path> [--copy] [--markdown]', or 'rpin-open track-folder <path>'",
         )),
     }
 }
@@ -79,7 +79,7 @@ fn capture_file(db_path: &Path, path: &Path, flags: &[String]) -> Result<(), Rpi
     let source = CaptureSource::from_env(CaptureSource::Windowless);
     let error = match capture_with_db_source(db_path, path, flags, source) {
         Ok(_) => return Ok(()),
-        Err(error) if cfg!(windows) && error.kind == ErrorKind::UnmappedRoot => error,
+        Err(error) if error.kind == ErrorKind::UnmappedRoot && dialog::desktop_session() => error,
         Err(error) => return Err(error),
     };
     let file = canonicalize_clean(path).map_err(|e| RpinError::missing_file(e.to_string()))?;
@@ -127,10 +127,35 @@ fn pick_root_folder(file: &Path) -> Result<Option<PathBuf>, RpinError> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn pick_root_folder(file: &Path) -> Result<Option<PathBuf>, RpinError> {
+    use std::ffi::OsStr;
+
+    let parent = file
+        .parent()
+        .ok_or_else(|| RpinError::invalid("capture file has no parent folder"))?;
+    let Some(selection) = dialog::kdialog::run(
+        "Rootpin - Choose a storage folder",
+        [
+            OsStr::new("--getexistingdirectory"),
+            OsStr::new("--"),
+            parent.as_os_str(),
+        ],
+    )?
+    else {
+        return Ok(None);
+    };
+    let folder = PathBuf::from(selection);
+    if !folder.is_absolute() {
+        return Err(RpinError::invalid("Choose a local storage folder"));
+    }
+    Ok(Some(folder))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn pick_root_folder(_: &Path) -> Result<Option<PathBuf>, RpinError> {
     Err(RpinError::handler_unavailable(
-        "interactive folder tracking is currently available from Windows Explorer",
+        "interactive folder tracking is unavailable on this platform",
     ))
 }
 
@@ -141,7 +166,7 @@ fn track_folder(
 ) -> Result<bool, RpinError> {
     let mut request = TrackRootRequest::draft(path);
     request.must_contain = capture_file.map(Path::to_path_buf);
-    let Some((root_name, tags_raw)) = prompt_track_request(&request.name)? else {
+    let Some((root_name, tags_raw)) = prompt_track_request(&request)? else {
         return Ok(false);
     };
     request.name = root_name;
@@ -154,7 +179,7 @@ fn track_folder(
     Ok(true)
 }
 
-fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, RpinError> {
+fn prompt_track_request(request: &TrackRootRequest) -> Result<Option<(String, String)>, RpinError> {
     if let Some(name) = std::env::var_os("RPIN_TRACK_ROOT_NAME") {
         let tags = std::env::var_os("RPIN_TRACK_ROOT_TAGS")
             .map(|value| value.to_string_lossy().into_owned())
@@ -164,12 +189,11 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
     if std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
         return Ok(None);
     }
-    if !cfg!(windows) {
-        return Err(RpinError::handler_unavailable(
-            "interactive folder tracking is currently available from Windows Explorer",
-        ));
-    }
+    prompt_root_fields(request)
+}
 
+#[cfg(windows)]
+fn prompt_root_fields(request: &TrackRootRequest) -> Result<Option<(String, String)>, RpinError> {
     let mut cmd = windows_powershell();
     cmd.args([
         "-NoProfile",
@@ -178,13 +202,38 @@ fn prompt_track_request(default_name: &str) -> Result<Option<(String, String)>, 
         "-Command",
         include_str!("track-root.ps1"),
     ])
-    .env("RPIN_TRACK_ROOT_NAME_DEFAULT", default_name);
+    .env("RPIN_TRACK_ROOT_NAME_DEFAULT", &request.name);
     let Some(response) = read_dialog(&mut cmd)? else {
         return Ok(None);
     };
     let (name, tags): (String, String) = serde_json::from_str(&response)
         .map_err(|e| RpinError::invalid(format!("invalid track-folder response: {e}")))?;
     Ok(Some((name, tags)))
+}
+
+#[cfg(target_os = "linux")]
+fn prompt_root_fields(request: &TrackRootRequest) -> Result<Option<(String, String)>, RpinError> {
+    let path = dialog::kdialog::path_label(&request.path);
+    let prompt = format!("<qt><p>Choose a Rootpin name for this folder:</p><pre>{path}</pre></qt>");
+    let Some(name) = dialog::kdialog::run(
+        "Rootpin - Folder name",
+        ["--inputbox", &prompt, "--", &request.name],
+    )?
+    else {
+        return Ok(None);
+    };
+    let tags = dialog::kdialog::run(
+        "Rootpin - Folder tags",
+        ["--inputbox", "Optional tags, separated by commas", "--", ""],
+    )?;
+    Ok(tags.map(|tags| (name, tags)))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn prompt_root_fields(_: &TrackRootRequest) -> Result<Option<(String, String)>, RpinError> {
+    Err(RpinError::handler_unavailable(
+        "interactive folder tracking is unavailable on this platform",
+    ))
 }
 
 fn report_gui_error(raw_args: &[String], error: &RpinError) {

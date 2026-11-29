@@ -149,16 +149,15 @@ pub fn uninstall_context_menu() -> Result<(), RpinError> {
     ))
 }
 
-/// Install the per-user Dolphin service menu and return its path.
+/// Install the per-user Dolphin service menus and return their paths.
 ///
 /// # Errors
 /// Returns an error when the handler or destination is unusable, or when a
 /// different service menu occupies the destination.
-pub fn install_dolphin_context_menu() -> Result<String, RpinError> {
+pub fn install_dolphin_context_menu() -> Result<Vec<String>, RpinError> {
     #[cfg(target_os = "linux")]
     {
         dolphin::install(&registration_binary(&locate_rpin_open()?)?)
-            .map(|path| path.display().to_string())
     }
     #[cfg(not(target_os = "linux"))]
     Err(RpinError::handler_unavailable(
@@ -166,7 +165,7 @@ pub fn install_dolphin_context_menu() -> Result<String, RpinError> {
     ))
 }
 
-/// Remove the per-user Dolphin service menu for the current handler.
+/// Remove the per-user Dolphin service menus for the current handler.
 ///
 /// # Errors
 /// Returns an error when the menu cannot be removed or belongs to a different

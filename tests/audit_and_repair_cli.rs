@@ -463,6 +463,180 @@ fn capture_history_survives_a_later_clipboard_failure() {
     assert_eq!(env.run_json(["history"]), before);
 }
 
+#[cfg(target_os = "linux")]
+fn linux_windowless_dialog(env: &TestEnv, script: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+
+    let helper = env.root().join("kdialog");
+    fs::write(&helper, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rpin-open"));
+    command
+        .env("PATH", env.root())
+        .env("WAYLAND_DISPLAY", "test-wayland")
+        .env("RPIN_DB", &env.db_path)
+        .env("RPIN_CLIPBOARD_FILE", &env.clipboard_file)
+        .env_remove("RPIN_NO_GUI_DIALOG")
+        .env_remove("RPIN_TRACK_ROOT_NAME")
+        .env_remove("RPIN_TRACK_ROOT_TAGS")
+        .env_remove("RPIN_TRACK_ROOT_FOLDER");
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_windowless_tracks_folder_after_name_and_tags_are_accepted() {
+    let env = TestEnv::new();
+    let folder = env.root().join("Projekt žaga");
+    fs::create_dir(&folder).unwrap();
+    let source = r#"
+case "$*" in
+    *'Folder name'*) printf 'project-docs\n' ;;
+    *'Folder tags'*) [ "$RPIN_TEST_CANCEL" = yes ] && exit 1
+                     printf 'engineering, reference\n' ;;
+    *) exit 4 ;;
+esac
+"#;
+    let invoke = |cancel| {
+        linux_windowless_dialog(&env, source)
+            .arg("track-folder")
+            .arg(&folder)
+            .env("RPIN_TEST_CANCEL", cancel)
+            .output()
+            .unwrap()
+    };
+
+    let cancelled = invoke("yes");
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    assert!(!env.db_path.exists());
+
+    let tracked = invoke("no");
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    let roots = env.run_json(["root", "list"]);
+    assert_eq!(roots[0]["root"], "project-docs");
+    assert_eq!(roots[0]["local_path"], folder.to_str().unwrap());
+    assert_eq!(
+        roots[0]["tags"],
+        serde_json::json!(["engineering", "reference"])
+    );
+    assert!(!env.clipboard_file.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_windowless_capture_checks_the_picked_root_before_retrying() {
+    let env = TestEnv::new();
+    let containing = env.root().join("Projekt žaga");
+    let unrelated = env.root().join("Other folder");
+    fs::create_dir(&containing).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    let file = containing.join("drawing.pdf");
+    fs::write(&file, blank_pdf(2)).unwrap();
+    let script = r#"
+case "$*" in
+    *--getexistingdirectory*) [ "$RPIN_TEST_FOLDER" ] || exit 1
+                              printf '%s\n' "$RPIN_TEST_FOLDER" ;;
+    *'Folder name'*) printf 'drawings\n' ;;
+    *'Folder tags'*) printf 'reference\n' ;;
+    *) exit 4 ;;
+esac
+"#;
+    let invoke = |folder| {
+        linux_windowless_dialog(&env, script)
+            .arg("capture")
+            .arg(&file)
+            .args(["--page", "2", "--markdown", "--copy"])
+            .env("RPIN_TEST_FOLDER", folder)
+            .output()
+            .unwrap()
+    };
+    let cancelled = invoke(Path::new(""));
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    let refused = invoke(&unrelated);
+    assert_eq!(refused.status.code(), Some(10));
+    assert_eq!(env.run_json(["root", "list"]), serde_json::json!([]));
+    assert_eq!(env.run_json(["history"]), serde_json::json!([]));
+    assert!(!env.clipboard_file.exists());
+
+    let copied = invoke(&containing);
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let history = env.run_json(["history"]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["root"], "drawings");
+    assert_eq!(history[0]["relative_path"], "drawing.pdf");
+    let link = fs::read_to_string(&env.clipboard_file).unwrap();
+    assert_eq!(history[0]["markdown_link"], link);
+    assert!(link.ends_with("#page=2)"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_windowless_changed_file_requires_an_explicit_accept_choice() {
+    let env = TestEnv::new();
+    let file = env.root().join("a & b.pdf");
+    fs::write(&file, blank_pdf(1)).unwrap();
+    env.run_text(["root", "add", "docs", env.root().to_str().unwrap()]);
+    env.run_text(["capture", file.to_str().unwrap(), "--copy"]);
+    let prior = fs::read(&env.clipboard_file).unwrap();
+    fs::write(&file, blank_pdf(2)).unwrap();
+    let script = r#"
+case "$*" in
+    *'--default Cancel --menu'*'a &amp; b.pdf'*'Accept and retry'*) printf '%s\n' "$RPIN_TEST_CHOICE" ;;
+    *) exit 4 ;;
+esac
+"#;
+    let invoke = |choice| {
+        linux_windowless_dialog(&env, script)
+            .arg("capture")
+            .arg(&file)
+            .args(["--page", "2", "--markdown", "--copy"])
+            .env("RPIN_TEST_CHOICE", choice)
+            .output()
+            .unwrap()
+    };
+    let cancelled = invoke("cancel");
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    let unexpected = invoke("unexpected");
+    assert_eq!(unexpected.status.code(), Some(30));
+    assert_eq!(fs::read(&env.clipboard_file).unwrap(), prior);
+    assert_eq!(env.run_json(["history"]).as_array().unwrap().len(), 1);
+
+    let accepted = invoke("accept");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let link = fs::read_to_string(&env.clipboard_file).unwrap();
+    assert!(link.ends_with("#page=2)"));
+    assert_eq!(env.run_json(["history"]).as_array().unwrap().len(), 2);
+    let uri = link.split_once("](").unwrap().1.strip_suffix(')').unwrap();
+    assert_eq!(
+        env.run_json(["resolve", uri])["verification"]["state"],
+        "verified"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windowless_capture_tracks_only_a_confirmed_containing_folder() {

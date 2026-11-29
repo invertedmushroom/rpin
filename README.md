@@ -63,7 +63,9 @@ If the test opens page 1, try clicking the Markdown link in a notes app that sup
 
 #### Copy references from Dolphin
 
-Run `rpin install-context-menu dolphin`. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder. If Rootpin reports an unmapped root, run `rpin root add <name> <folder>` before retrying.
+Run `rpin install-context-menu dolphin`. In Dolphin, right-click one local file or folder inside a registered root and choose **Rootpin → Copy Reference** or **Rootpin → Copy Markdown Link**. The actions copy a reference to the whole file or folder.
+
+With `kdialog` installed, right-click a folder and choose **Rootpin → Track Folder** to enter a root name and optional comma-separated tags. If you copy a reference to a file outside a registered root, Rootpin asks you to choose a folder containing that file, then retries the copy after you confirm the root details. For a changed file, choose **Accept and retry** to approve the observed version. The confirmation starts on **Cancel**.
 
 Use `rpin uninstall-context-menu dolphin` to remove the menu. Both commands preserve a service menu you have customized by hand. To switch to a different `rpin-open` path, unregister with the current executable path first.
 

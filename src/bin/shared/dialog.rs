@@ -1,20 +1,41 @@
-use rpin::{
-    hide_console_window,
-    registry::{ContentChange, Registry, RpinError},
-};
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use rpin::registry::{ContentChange, Registry, RpinError};
+use std::path::Path;
+#[cfg(windows)]
+use std::process::{Command, Stdio};
+
+#[cfg(target_os = "linux")]
+#[path = "kdialog.rs"]
+pub(super) mod kdialog;
+
+pub(super) fn desktop_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        kdialog::desktop_session()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(windows)
+    }
+}
 
 pub(super) fn with_confirmation<T>(
     db_path: &Path,
     mut operation: impl FnMut() -> Result<T, RpinError>,
 ) -> Result<Option<T>, RpinError> {
-    if !cfg!(windows) || std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
+    if !desktop_session() || std::env::var_os("RPIN_NO_GUI_DIALOG").is_some() {
         return operation().map(Some);
     }
     retry(db_path, operation, confirm_change)
+}
+
+#[cfg(target_os = "linux")]
+use kdialog::confirm_change;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn confirm_change(_: &ContentChange) -> Result<bool, RpinError> {
+    Err(RpinError::handler_unavailable(
+        "interactive confirmation is unavailable on this platform",
+    ))
 }
 
 pub(super) fn retry<T>(
@@ -37,6 +58,7 @@ pub(super) fn retry<T>(
     }
 }
 
+#[cfg(windows)]
 fn confirm_change(change: &ContentChange) -> Result<bool, RpinError> {
     let mut cmd = windows_powershell();
     cmd.args([
@@ -57,8 +79,9 @@ fn confirm_change(change: &ContentChange) -> Result<bool, RpinError> {
     Ok(read_dialog(&mut cmd)?.is_some())
 }
 
+#[cfg(windows)]
 pub(super) fn read_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError> {
-    let output = hide_console_window(cmd.stdin(Stdio::null()))
+    let output = rpin::hide_console_window(cmd.stdin(Stdio::null()))
         .output()
         .map_err(|e| RpinError::handler_unavailable(format!("failed to open dialog: {e}")))?;
     if !output.status.success() {
@@ -77,6 +100,7 @@ pub(super) fn read_dialog(cmd: &mut Command) -> Result<Option<String>, RpinError
     }
 }
 
+#[cfg(windows)]
 pub(super) fn windows_powershell() -> Command {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     Command::new(Path::new(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
