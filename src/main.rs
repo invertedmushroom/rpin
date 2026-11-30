@@ -114,6 +114,12 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), RpinError> {
 }
 
 fn run(raw_args: &[String]) -> Result<(), CliFailure> {
+    #[cfg(windows)]
+    if let [command, args @ ..] = raw_args
+        && command == "--msi-registration"
+    {
+        return Ok(protocol::installer_action(args)?);
+    }
     let (db_path, args) = extract_db_flag(raw_args)?;
     match args {
         [flag] if flag == "--version" || flag == "-V" => {

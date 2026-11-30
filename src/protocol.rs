@@ -14,6 +14,16 @@ use crate::registry::{RpinError, canonicalize_clean};
 #[cfg(windows)]
 mod registration;
 
+/// Windows Installer's per-user registration and rollback entry point.
+///
+/// # Errors
+/// Returns an error for invalid action data, ownership conflicts or registry failures.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn installer_action(args: &[String]) -> Result<(), RpinError> {
+    registration::installer_action(args)
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod desktop_entry;
 

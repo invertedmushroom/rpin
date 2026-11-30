@@ -8,6 +8,9 @@ use winreg::{
 
 use super::RpinError;
 
+mod msi;
+pub(super) use msi::installer_action;
+
 const COMMAND: &str = r"shell\open\command";
 const REINSTALL_OWNER_PREFIX: &str = "Rootpin.ReinstallCommand.";
 const VALUES: [(&str, &str); 2] = [("", "URL:rpin Protocol"), ("URL Protocol", "")];
@@ -61,19 +64,29 @@ fn verify_command(
 
 pub(super) fn install(key: &str, expected: &Path, command: &str) -> Result<(), RpinError> {
     let tx = Transaction::new().map_err(registry_error)?;
+    install_in(&tx, key, expected, command)?;
+    tx.commit().map_err(registry_error)
+}
+
+fn install_in(
+    tx: &Transaction,
+    key: &str,
+    expected: &Path,
+    command: &str,
+) -> Result<(), RpinError> {
     let (base, _) = HKCU
-        .create_subkey_transacted(user_subkey(key)?, &tx)
+        .create_subkey_transacted(user_subkey(key)?, tx)
         .map_err(registry_error)?;
     let existing_verb =
-        optional(base.open_subkey_transacted_with_flags(r"shell\open", &tx, KEY_READ | KEY_WRITE))?;
+        optional(base.open_subkey_transacted_with_flags(r"shell\open", tx, KEY_READ | KEY_WRITE))?;
     let (handler, disposition) = base
-        .create_subkey_transacted(COMMAND, &tx)
+        .create_subkey_transacted(COMMAND, tx)
         .map_err(registry_error)?;
     if let Some(verb) = &existing_verb
         && (optional(handler.get_raw_value("DelegateExecute"))?.is_some()
             || optional(verb.get_raw_value("ExplorerCommandHandler"))?.is_some()
-            || optional(verb.open_subkey_transacted("DropTarget", &tx))?.is_some()
-            || optional(verb.open_subkey_transacted("ddeexec", &tx))?.is_some())
+            || optional(verb.open_subkey_transacted("DropTarget", tx))?.is_some()
+            || optional(verb.open_subkey_transacted("ddeexec", tx))?.is_some())
     {
         return Err(RpinError::policy_denied(
             "protocol verb has another opening handler",
@@ -101,19 +114,24 @@ pub(super) fn install(key: &str, expected: &Path, command: &str) -> Result<(), R
         }
     }
     handler.set_value("", &command).map_err(registry_error)?;
-    tx.commit().map_err(registry_error)
+    Ok(())
 }
 
 pub(super) fn uninstall(key: &str, expected: &Path) -> Result<(), RpinError> {
-    let path = user_subkey(key)?;
     let tx = Transaction::new().map_err(registry_error)?;
+    uninstall_in(&tx, key, expected)?;
+    tx.commit().map_err(registry_error)
+}
+
+fn uninstall_in(tx: &Transaction, key: &str, expected: &Path) -> Result<(), RpinError> {
+    let path = user_subkey(key)?;
     let Some(base) =
-        optional(HKCU.open_subkey_transacted_with_flags(path, &tx, KEY_READ | KEY_WRITE))?
+        optional(HKCU.open_subkey_transacted_with_flags(path, tx, KEY_READ | KEY_WRITE))?
     else {
         return Ok(());
     };
     let handler =
-        optional(base.open_subkey_transacted_with_flags(COMMAND, &tx, KEY_READ | KEY_WRITE))?
+        optional(base.open_subkey_transacted_with_flags(COMMAND, tx, KEY_READ | KEY_WRITE))?
             .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
     let value = optional(handler.get_raw_value(""))?
         .ok_or_else(|| RpinError::policy_denied("missing owned protocol command"))?;
@@ -126,11 +144,11 @@ pub(super) fn uninstall(key: &str, expected: &Path) -> Result<(), RpinError> {
         }
     }
     for subkey in [COMMAND, r"shell\open", "shell"] {
-        if !delete_empty(&base, subkey, &tx)? {
+        if !delete_empty(&base, subkey, tx)? {
             // Keep provenance on the retained key so replacing that key invalidates it.
             if subkey != "shell" {
                 let retained = base
-                    .open_subkey_transacted_with_flags(subkey, &tx, KEY_READ | KEY_WRITE)
+                    .open_subkey_transacted_with_flags(subkey, tx, KEY_READ | KEY_WRITE)
                     .map_err(registry_error)?;
                 remember_command(&retained, &value)?;
             }
@@ -138,8 +156,8 @@ pub(super) fn uninstall(key: &str, expected: &Path) -> Result<(), RpinError> {
         }
     }
     drop(base);
-    delete_empty(HKCU, path, &tx)?;
-    tx.commit().map_err(registry_error)
+    delete_empty(HKCU, path, tx)?;
+    Ok(())
 }
 
 fn remember_command(key: &RegKey, command: &RegValue<'_>) -> Result<(), RpinError> {
@@ -226,6 +244,7 @@ const OBSOLETE_PAGE: (&str, &str, &str) = (
 pub(super) enum MenuAction {
     Install,
     Remove,
+    RemoveOwned,
 }
 
 pub(super) fn update_menu(
@@ -233,7 +252,22 @@ pub(super) fn update_menu(
     expected: &Path,
     action: MenuAction,
 ) -> Result<Vec<String>, RpinError> {
+    let cli = std::env::current_exe()
+        .and_then(|p| crate::registry::canonicalize_clean(&p))
+        .map_err(registry_error)?;
     let tx = Transaction::new().map_err(registry_error)?;
+    let keys = menu_in(&tx, classes_root, expected, &cli, action)?;
+    tx.commit().map_err(registry_error)?;
+    Ok(keys)
+}
+
+fn menu_in(
+    tx: &Transaction,
+    classes_root: &str,
+    expected: &Path,
+    cli: &Path,
+    action: MenuAction,
+) -> Result<Vec<String>, RpinError> {
     let mut installed = Vec::new();
     for &(subkey, label, args) in CONTEXT_MENU_VERBS.iter().chain([&OBSOLETE_PAGE]) {
         let key = format!(r"{classes_root}\{subkey}");
@@ -241,30 +275,34 @@ pub(super) fn update_menu(
         let legacy = subkey == OBSOLETE_PAGE.0;
         let install = action == MenuAction::Install && !legacy;
         let (verb, disposition) = if install {
-            HKCU.create_subkey_transacted(path, &tx)
+            HKCU.create_subkey_transacted(path, tx)
                 .map_err(registry_error)?
         } else {
-            let Some(verb) = optional(HKCU.open_subkey_transacted(path, &tx))? else {
+            let Some(verb) = optional(HKCU.open_subkey_transacted(path, tx))? else {
                 continue;
             };
             (verb, REG_OPENED_EXISTING_KEY)
         };
         if disposition == REG_OPENED_EXISTING_KEY {
-            let current_exe;
             let owners: &[&Path] = if legacy {
-                current_exe = std::env::current_exe()
-                    .and_then(|p| crate::registry::canonicalize_clean(&p))
-                    .map_err(registry_error)?;
-                &[expected, &current_exe]
+                &[expected, cli]
             } else {
                 &[expected]
             };
-            verify_menu_verb(&verb, &tx, owners, label, args, legacy)?;
+            if let Err(error) = verify_menu_verb(&verb, tx, owners, label, args, legacy) {
+                if action == MenuAction::RemoveOwned
+                    && error.kind == crate::reference::ErrorKind::PolicyDenied
+                {
+                    eprintln!("Preserved customized Explorer verb {key}: {error}");
+                    continue;
+                }
+                return Err(error);
+            }
         }
         if install {
             verb.set_value("", &label).map_err(registry_error)?;
             let (command, _) = verb
-                .create_subkey_transacted("command", &tx)
+                .create_subkey_transacted("command", tx)
                 .map_err(registry_error)?;
             command
                 .set_value("", &format!("\"{}\" {args}", expected.display()))
@@ -272,13 +310,12 @@ pub(super) fn update_menu(
             installed.push(key);
         } else {
             drop(verb);
-            HKCU.delete_subkey_transacted(format!(r"{path}\command"), &tx)
+            HKCU.delete_subkey_transacted(format!(r"{path}\command"), tx)
                 .map_err(registry_error)?;
-            HKCU.delete_subkey_transacted(path, &tx)
+            HKCU.delete_subkey_transacted(path, tx)
                 .map_err(registry_error)?;
         }
     }
-    tx.commit().map_err(registry_error)?;
     Ok(installed)
 }
 

@@ -1,0 +1,10 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputName>rpin-windows-x64</OutputName>
+    <DefineConstants>BinDir=$(BinDir);PackageVersion=$(PackageVersion);Fixture=$(Fixture);TestUpgrade=$(TestUpgrade)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

@@ -29,11 +29,13 @@ Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a READM
 
 ## Quick Start
 
-Install `rpin`, the CLI, and `rpin-open`, the desktop link handler. Building from source requires Rust `1.88+`.
+Install `rpin`, the CLI, and `rpin-open`, the desktop link handler. For a tagged version, check its **Assets** section for downloads for your platform. Building from source requires Rust `1.88+`. [GitHub Releases](https://github.com/invertedmushroom/kref/releases)
 
 ### Linux
 
-On Arch Linux and CachyOS, you can [build and install the pacman packages](packaging/arch/README.md). The optional `rpin-dolphin` package sets up the Rootpin menu and Qt form for Dolphin. You can also install with Cargo from the checkout.
+On x86-64 Arch Linux and CachyOS, if the release includes pacman packages, download `rpin` and optionally the matching `rpin-dolphin` package for the Dolphin menu and Qt form. Run `sudo pacman -U` with the downloaded `.pkg.tar.zst` file paths. You can also build these packages from the checkout. [Arch and CachyOS instructions](packaging/arch/README.md)
+
+For a Cargo install on Linux, run the following from the checkout.
 
 ```sh
 cargo install --locked --path . --root "$HOME/.local"
@@ -82,7 +84,11 @@ Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI
 
 ### Windows
 
-For a Windows x64 install without Rust, extract the `rpin-windows-x64.zip` artifact from a successful Windows CI run into a folder you intend to keep. Open PowerShell in that folder and run `.\rpin.exe --version`. Use `.\rpin.exe` for the commands below, or add the folder to your user `PATH`. Keep `rpin-open.exe` beside it. [Portable build, upgrades, and removal](packaging/windows/README.md)
+For a Windows x64 install, choose `rpin-windows-x64.msi`. For a development build, open a successful CI run and look under **Artifacts** for the MSI or portable ZIP. [CI runs](https://github.com/invertedmushroom/kref/actions/workflows/ci.yml)
+
+The MSI installs both executables in `%LOCALAPPDATA%\Programs\Rootpin` for your account and adds the folder to your user `PATH`. Link handling and Explorer actions are selected by default. Open a new terminal and run `rpin --version`. If you previously enabled these integrations with a Cargo or ZIP copy, follow the handoff instructions first. [Windows installation and upgrades](packaging/windows/README.md)
+
+For a portable copy, extract `rpin-windows-x64.zip` into a folder you intend to keep. Run `.\rpin.exe --version` there and keep `rpin-open.exe` beside it.
 
 To install from source with Cargo instead, run
 
@@ -124,6 +130,8 @@ rpin open rpin:okuma-svc#page=142
 ```
 
 #### Enable click-to-open and Explorer actions (optional)
+
+With the MSI, select these features in setup. For a Cargo or portable installation, run the following commands using that copy of `rpin`.
 
 ```powershell
 rpin install-protocol

@@ -11,7 +11,7 @@ Technical material is spread across manuals, source code, PLC programs, photogra
 
 1. `rpin` (Rootpin) is a standalone registry and resolver. `rpin` is the authority over asset identity, current location, metadata, and policy attributes. Note applications, editors, and agents are consumers.
 2. References are plain-text `rpin:` URIs. A consumer integrates through the OS protocol handler (a clickable link), the `rpin` CLI, or later a local HTTP or MCP interface. Any per-application plugin stays a thin adapter over these interfaces.
-3. `rpin` is written in Rust. The resolver runs on every link click, so `rpin` ships as a single native binary with fast startup and no runtime installation on Windows or Arch Linux.
+3. Rootpin ships native Rust executables. The console CLI and the windowless desktop launcher share the resolver.
 4. The name `rpin` (originally prototyped as `kref`) is both the URI scheme and the CLI command.
 
 ## Rejected Alternatives
@@ -33,6 +33,10 @@ Dolphin registers its service menu through an explicit `dolphin` target. The des
 KIO applies MIME filtering to the whole service-menu file. Track Folder uses a directory-only file that joins the same Rootpin submenu. Reinstall can reuse the copy menu from an earlier release. Linux uses KDialog for desktop prompts and delegates registration and fingerprint acceptance to the shared workflows.
 
 The Linux Track Folder fields can use an optional Qt Widgets helper installed beside `rpin-open`. The helper collects the name and tags in one tab-navigable form. A separate CMake build keeps Qt optional for Cargo installs. An absent helper selects the KDialog field prompts, and KDialog also supplies the folder picker and changed-file confirmation.
+
+## Windows per-user installation
+
+The MSI owns both executables under the same user-local Programs directory. Give the protocol and Explorer actions separate feature selections. Preserve those selections on upgrade and keep asset data outside the install directory. Apply the selections with the Rust registration rules in one HKCU transaction. Windows Installer can roll back a later file or feature failure using the registration changes recorded for that installation.
 
 ## Arch Linux packages
 

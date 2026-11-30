@@ -1,29 +1,46 @@
-# Windows x64 portable ZIP
+# Windows x64 installation
 
-Extract both executables to the same directory. From that directory, run `.\rpin.exe install-protocol` to enable link clicks and `.\rpin.exe install-context-menu` to enable Explorer actions. Each command registers the absolute path to the adjacent `rpin-open.exe` for the current user.
+Run `rpin-windows-x64.msi` to install Rootpin for your Windows account. Setup installs the CLI and its windowless launcher together under `%LOCALAPPDATA%\Programs\Rootpin`. Choose **Open rpin: links** to open links from notes, and **Explorer actions** to copy references and track folders from Explorer. Setup selects both by default. The CI build is unsigned.
 
-To upgrade the ZIP in place, close any running Rootpin commands and replace both executables in the same directory. To move it or switch from Cargo, first run `uninstall-context-menu` and `uninstall-protocol` with the old installation's full path to `rpin.exe` for the integrations you enabled. Then run the install commands from the new directory. To remove the portable installation, unregister it before deleting the extracted files. The SQLite registry and settings are stored separately. [User data locations](../../README.md#configuration)
+Open a new PowerShell window and run `(Get-Command rpin.exe).Source` to see which copy PowerShell will launch, then run `rpin --version`. An earlier Cargo directory on your PATH can still take precedence. Link clicks use the registered absolute path to `rpin-open.exe`.
 
-## Build and test locally
+## Switching from Cargo or a ZIP
 
-From the checkout, use PowerShell 7 and the Rust x64 MSVC toolchain. Run the test from a non-elevated session.
+If that copy registered the desktop integrations, run the following from the old copy's directory for the integrations you enabled. Then run the MSI and select those features. To keep using the old copy for link clicks or Explorer, deselect the corresponding feature in setup.
 
 ```powershell
-pwsh -File packaging/windows/build-portable.ps1
-pwsh -File packaging/windows/test-portable.ps1 target/rpin-windows-x64.zip
+.\rpin.exe uninstall-context-menu
+.\rpin.exe uninstall-protocol
 ```
 
-The portable build links the C runtime statically and prints the archive's SHA-256. The test extracts into a path with spaces, verifies the registered commands point to the extracted helper, captures a file, removes the registrations, and resolves the saved reference. It uses isolated keys under `HKCU` and temporary settings, clipboard, and database files.
+A different owner or a hand-edited Explorer command can prevent setup from enabling a feature. Setup rolls back the attempted install. A retained protocol key with unrelated values can also belong to the old executable. [Registration ownership](../../docs/invariants.md)
 
-## Ownership requirements for a future per-user MSI
+## Upgrade, change features, or remove
 
-The MSI should own its installed binaries. Offer the protocol and Explorer actions as separate options and use the existing path-based checks when installing, upgrading, or removing them. Preserve the user's SQLite registry, configuration, and tracked files across all three operations. [Windows registration invariants](../../docs/invariants.md) · [Windows Installer per-user context](https://learn.microsoft.com/en-us/windows/win32/msi/installation-context)
+Run the newer MSI to update both executables at the same path with the current feature selection. To change features, run the installed version's MSI and choose **Change**. To uninstall, remove **Rootpin** from Windows **Installed apps**. Existing references, settings, the SQLite registry and tracked files survive uninstall. A handler or menu command reassigned to another program stays with that program. [User data locations](../../README.md#configuration)
 
-| Case to test with the MSI | Expected result |
-| --- | --- |
-| Cargo or a portable copy already owns the handler | A new install path reports the conflict. After explicit removal by the old copy, the MSI can register its path and the original reference still resolves. |
-| Upgrade at the same install path | Both binaries update together. Previously enabled integrations still invoke the installed helper. Disabled options stay disabled. |
-| A foreign Explorer verb blocks installation after protocol registration succeeds | MSI rollback restores the pre-install state. The CLI gives the protocol and the Explorer menu separate transactions. |
-| The user changes a handler or customizes an Explorer verb before uninstall | Preserve the foreign command or customized verb and report the conflict. Ordinary uninstall removes owned registrations before removing the helper. Unrelated registry values, settings, and the asset database survive. |
+For a quiet CLI-only installation, run `msiexec /i rpin-windows-x64.msi ADDLOCAL=Core /qn`. To include link handling, use `ADDLOCAL=Core,Links`. Add `/L*v rootpin-install.log` to record a Windows Installer log.
 
-An unrelated value can keep the protocol's `shell\open` or `shell\open\command` key alive after unregistering. Rootpin records the old handler path on that retained key. A move to another directory can still be refused in this case. Preserve the key and surface the conflict. [Registration implementation](../../src/protocol/registration.rs)
+## Portable ZIP
+
+Extract `rpin-windows-x64.zip` to a folder you intend to keep. In that folder, run `.\rpin.exe install-protocol` or `.\rpin.exe install-context-menu` for the integrations you want. To update the portable copy, close running Rootpin commands and replace both executables in place. Before moving or deleting a registered copy, unregister it using the commands above.
+
+## Build and test
+
+Use PowerShell 7, the Rust x64 MSVC toolchain and a .NET SDK for the WiX build. Each command builds the Rust executables with the C runtime linked statically. The distributable files are written to `target/`.
+
+```powershell
+./packaging/windows/build-portable.ps1
+./packaging/windows/build-msi.ps1
+```
+
+To test locally under a non-elevated Windows account, build the two isolated MSI test packages. They use their own product name, install directory, registry keys and path variable. The second package has a higher version and a switch the test uses to force an upgrade failure.
+
+```powershell
+./packaging/windows/test-portable.ps1 target/rpin-windows-x64.zip
+./packaging/windows/build-msi.ps1 -Fixture -OutputDirectory target/msi-fixture/base
+./packaging/windows/build-msi.ps1 -Fixture -TestUpgrade -OutputDirectory target/msi-fixture/upgrade
+./packaging/windows/test-msi.ps1 -Baseline target/msi-fixture/base/rpin-windows-x64.msi -Upgrade target/msi-fixture/upgrade/rpin-windows-x64.msi -PortableZip target/rpin-windows-x64.zip
+```
+
+Windows CI uses a fresh standard account to exercise the release MSI against the actual user PATH and desktop registration locations. The lifecycle test also checks that an installed copy can resolve a reference captured by the ZIP before installation, and that the ZIP can still resolve it after uninstall. [CI workflow](../../.github/workflows/ci.yml) · [Lifecycle test](test-msi.ps1)
