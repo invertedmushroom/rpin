@@ -316,7 +316,7 @@ Follow the [extension quick start](editors/vscode-rpin/README.md#try-the-extensi
 
 ## Roadmap
 
-The next manual checks are click-through behavior in individual note apps and opening the same reference from a second PC over a network share. Fragment preview ownership is open. A read-only, root-scoped MCP adapter is planned. [Product roadmap](docs/plan/product-roadmap.md) · [Two-PC test](docs/plan/network-share-test.md)
+Over SMB, the Linux desktop handler opened the linked PDF page. On a second Windows PC, the Explorer copy action produced the original file link, and opening it selected the PDF on the share. Remaining manual checks include note-app clicks and recovery after a live SMB disconnect. Fragment preview ownership is open. A read-only, root-scoped MCP adapter is planned. [Product roadmap](docs/plan/product-roadmap.md) · [Two-PC test](docs/plan/network-share-test.md)
 
 ---
 

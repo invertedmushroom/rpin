@@ -39,7 +39,7 @@ These are observations from manual tests on Windows. The app versions and Obsidi
 
 ### Two-PC network share check
 
-Local tests cover root remapping and UNC path handling. The outstanding check is to capture on one PC, open and recapture on another, disconnect the share, then reconnect and open the original link. [Two-PC test procedure](network-share-test.md)
+Both Linux and a second Windows PC verified the shared PDF and reproduced the host's page link. The Linux desktop handler opened the linked page. On Windows, the registered Explorer copy action produced the exact plain link, and opening it selected the shared PDF in Explorer. Recovery after a live SMB connection drop remains untested. [Two-PC results and procedure](network-share-test.md)
 
 ### Scoped MCP adapter (planned)
 
