@@ -15,6 +15,7 @@
 
   <Package Name="$(Name)" Manufacturer="Rootpin" Version="$(PackageVersion)" UpgradeCode="$(Family)"
            Scope="perUser" InstallerVersion="500" Language="1033" Compressed="yes">
+    <!-- CI rebuilds of the same Cargo version replace the installed copy. ICE61 reports this by design. -->
     <MajorUpgrade Schedule="afterInstallExecute" MigrateFeatures="yes" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of [ProductName] is installed." />
     <MediaTemplate EmbedCab="yes" />

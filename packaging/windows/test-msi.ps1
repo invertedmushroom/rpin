@@ -52,7 +52,11 @@ function Run-Msi($verb, $package, $options = '', $expected = 0) {
     $log = Join-Path $scratch.FullName "msi-$logs.log"
     $process = Start-Process msiexec.exe -ArgumentList ('/{0} "{1}" /qn /norestart /L*v "{2}" {3}' -f $verb,$package,$log,$options) -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne $expected) {
-        Select-String -LiteralPath $log -Pattern 'actual error|Return value 3|Error [0-9]{4}' -Context 2,0 | Out-String | Write-Output
+        if (Test-Path -LiteralPath $log) {
+            Select-String -LiteralPath $log -Pattern 'actual error|Return value 3|Error [0-9]{4}|policy|forbidden' |
+                Select-Object -Last 30 -ExpandProperty Line
+            Get-Content -LiteralPath $log -Tail 12
+        }
         throw "msiexec /$verb returned $($process.ExitCode), expected $expected. Log: $log"
     }
 }
