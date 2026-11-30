@@ -82,7 +82,9 @@ Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI
 
 ### Windows
 
-For a Windows x64 install without Rust, extract the `rpin-windows-x64.zip` artifact from a successful Windows CI run into a folder you intend to keep. Open PowerShell in that folder and run `.\rpin.exe --version`. Use `.\rpin.exe` for the commands below, or add the folder to your user `PATH`. Keep `rpin-open.exe` beside it. [Portable build, upgrades, and removal](packaging/windows/README.md)
+For a Windows x64 install, run `rpin-windows-x64.msi` from the Windows CI artifacts. It installs both executables in `%LOCALAPPDATA%\Programs\Rootpin` for your account and adds the folder to your user `PATH`. Link handling and Explorer actions are selected by default. Open a new terminal and run `rpin --version`. If you previously enabled these integrations with a Cargo or ZIP copy, follow the handoff instructions first. [Windows installation and upgrades](packaging/windows/README.md)
+
+For a portable copy, extract `rpin-windows-x64.zip` into a folder you intend to keep. Run `.\rpin.exe --version` there and keep `rpin-open.exe` beside it.
 
 To install from source with Cargo instead, run
 
@@ -124,6 +126,8 @@ rpin open rpin:okuma-svc#page=142
 ```
 
 #### Enable click-to-open and Explorer actions (optional)
+
+With the MSI, select these features in setup. For a Cargo or portable installation, run the following commands using that copy of `rpin`.
 
 ```powershell
 rpin install-protocol

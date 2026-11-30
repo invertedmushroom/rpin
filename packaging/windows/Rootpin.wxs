@@ -1,0 +1,97 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?if $(Fixture) = yes ?>
+    <?define Name = "Rootpin MSI Test" ?>
+    <?define Family = "221A108A-CC65-4B81-9C6D-8D41548B0066" ?>
+    <?define CliComponent = "1F5C8C02-6901-4C1C-9639-B8C773190201" ?>
+    <?define OpenComponent = "2DD42616-6F4F-4EB8-A5D1-70BB0B923A60" ?>
+    <?define PathVariable = "RPIN_MSI_TEST_PATH" ?>
+  <?else?>
+    <?define Name = "Rootpin" ?>
+    <?define Family = "E55299D7-37F7-4A05-9667-0F486B6D7347" ?>
+    <?define CliComponent = "EC52A403-449F-458A-A924-626C613D4D7F" ?>
+    <?define OpenComponent = "5D5BBD1A-266A-4630-BB5C-A3E1067B1691" ?>
+    <?define PathVariable = "PATH" ?>
+  <?endif?>
+
+  <Package Name="$(Name)" Manufacturer="Rootpin" Version="$(PackageVersion)" UpgradeCode="$(Family)"
+           Scope="perUser" InstallerVersion="500" Language="1033" Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallExecute" MigrateFeatures="yes" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Launch Condition="NOT ALLUSERS AND NOT RollbackDisabled AND NOT DISABLEROLLBACK"
+            Message="Rootpin requires a per-user installation with Windows Installer rollback enabled." />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="$(Name)" />
+    </StandardDirectory>
+    <SetDirectory Id="INSTALLFOLDER" Value="[LocalAppDataFolder]Programs\$(Name)" />
+    <Feature Id="Core" Title="Rootpin" Description="Command-line tools and the desktop launcher." Level="1" AllowAbsent="no" AllowAdvertise="no">
+      <Component Directory="INSTALLFOLDER" Guid="$(CliComponent)">
+        <File Id="Cli" Source="$(BinDir)\rpin.exe" />
+        <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Cli" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="$(PathVariable)" Action="set" Part="last" Value="[INSTALLFOLDER]" System="no" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      </Component>
+      <Component Directory="INSTALLFOLDER" Guid="$(OpenComponent)">
+        <File Id="Opener" Source="$(BinDir)\rpin-open.exe" />
+        <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Opener" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Feature Id="Links" Title="Open rpin: links" Description="Open Rootpin links from notes and other applications." Level="1" AllowAdvertise="no">
+        <Component Directory="INSTALLFOLDER" Guid="*">
+          <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Links" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Feature>
+      <Feature Id="Explorer" Title="Explorer actions" Description="Copy references and track folders from the Explorer context menu." Level="1" AllowAdvertise="no">
+        <Component Directory="INSTALLFOLDER" Guid="*">
+          <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Explorer" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Feature>
+    </Feature>
+
+    <!-- Read the previous product's choices before a major upgrade removes it. -->
+    <Property Id="PRIOR_LINKS" Secure="yes">
+      <RegistrySearch Id="FindLinks" Root="HKCU" Key="Software\$(Name)\Installer" Name="Links" Type="raw" />
+    </Property>
+    <Property Id="PRIOR_EXPLORER" Secure="yes">
+      <RegistrySearch Id="FindExplorer" Root="HKCU" Key="Software\$(Name)\Installer" Name="Explorer" Type="raw" />
+    </Property>
+    <Property Id="LinkOp" Value="keep" />
+    <Property Id="ExplorerOp" Value="keep" />
+    <SetProperty Id="LinkOp" Action="SelectLinks" Value="install" After="MigrateFeatureStates" Sequence="execute" Condition="&amp;Links = 3" />
+    <SetProperty Id="LinkOp" Action="DeselectLinks" Value="remove" After="SelectLinks" Sequence="execute" Condition="&amp;Links &lt;&gt; 3 AND (PRIOR_LINKS OR !Links = 3) AND (&amp;Links = 2 OR WIX_UPGRADE_DETECTED)" />
+    <SetProperty Id="ExplorerOp" Action="SelectExplorer" Value="install" After="MigrateFeatureStates" Sequence="execute" Condition="&amp;Explorer = 3" />
+    <SetProperty Id="ExplorerOp" Action="DeselectExplorer" Value="remove" After="SelectExplorer" Sequence="execute" Condition="&amp;Explorer &lt;&gt; 3 AND (PRIOR_EXPLORER OR !Explorer = 3) AND (&amp;Explorer = 2 OR WIX_UPGRADE_DETECTED)" />
+
+    <?define Apply = '--msi-registration apply "$(Name)" [ProductCode] "[INSTALLFOLDER]rpin-open.exe" [LinkOp] [ExplorerOp]' ?>
+    <?define Undo = '--msi-registration rollback "$(Name)" [ProductCode]' ?>
+    <?define Active = 'NOT UPGRADINGPRODUCTCODE AND (LinkOp <> "keep" OR ExplorerOp <> "keep")' ?>
+    <Binary Id="RegistrationTool" SourceFile="$(BinDir)\rpin.exe" />
+    <CustomAction Id="CheckDesktopReceipt" BinaryRef="RegistrationTool" ExeCommand="--msi-registration check &quot;$(Name)&quot; [ProductCode]" Execute="immediate" Return="check" />
+    <CustomAction Id="UndoRemoval" BinaryRef="RegistrationTool" ExeCommand="$(Undo)" Execute="rollback" Impersonate="yes" Return="check" />
+    <CustomAction Id="RemoveDesktop" BinaryRef="RegistrationTool" ExeCommand="$(Apply)" Execute="deferred" Impersonate="yes" Return="check" />
+    <CustomAction Id="UndoSelection" BinaryRef="RegistrationTool" ExeCommand="$(Undo)" Execute="rollback" Impersonate="yes" Return="check" />
+    <CustomAction Id="SelectDesktop" BinaryRef="RegistrationTool" ExeCommand="$(Apply)" Execute="deferred" Impersonate="yes" Return="check" />
+    <CustomAction Id="FinishDesktop" BinaryRef="RegistrationTool" ExeCommand="--msi-registration finish &quot;$(Name)&quot; [ProductCode]" Execute="commit" Impersonate="yes" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="CheckDesktopReceipt" Before="InstallInitialize" Condition="$(Active)" />
+      <Custom Action="UndoRemoval" Before="RemoveDesktop" Condition='$(Active) AND REMOVE ~= "ALL"' />
+      <Custom Action="RemoveDesktop" Before="RemoveFiles" Condition='$(Active) AND REMOVE ~= "ALL"' />
+      <Custom Action="UndoSelection" After="InstallFiles" Condition='$(Active) AND NOT REMOVE ~= "ALL"' />
+      <Custom Action="SelectDesktop" After="UndoSelection" Condition='$(Active) AND NOT REMOVE ~= "ALL"' />
+      <Custom Action="FinishDesktop" Before="InstallFinalize" Condition="$(Active)" />
+    </InstallExecuteSequence>
+    <?if $(TestUpgrade) = yes ?>
+      <!-- Only the lifecycle test's higher-version package contains this failure injection. -->
+      <CustomAction Id="FailAfterDesktop" BinaryRef="RegistrationTool" ExeCommand="parse invalid" Execute="deferred" Impersonate="yes" Return="check" />
+      <InstallExecuteSequence>
+        <Custom Action="FailAfterDesktop" After="SelectDesktop" Condition="RPIN_TEST_FAIL = 1 AND NOT UPGRADINGPRODUCTCODE" />
+      </InstallExecuteSequence>
+    <?endif?>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <UI>
+      <Error Id="1722" Message="Rootpin setup could not complete the desktop registration action [2]. If another Rootpin copy owns link clicks or Explorer actions, unregister those integrations using that copy, or deselect them in setup. A verbose Windows Installer log contains the failing action and exit code." />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="20" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="20" Condition="NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

@@ -34,10 +34,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
-      - name: Build Windows x64 ZIP
+      - name: Build Windows x64 ZIP and installers
         if: runner.os == 'Windows'
-        run: ./packaging/windows/build-portable.ps1
-      - name: Test extracted ZIP as a standard user
+        run: |
+          ./packaging/windows/build-portable.ps1
+          ./packaging/windows/build-msi.ps1
+          ./packaging/windows/build-msi.ps1 -TestUpgrade -OutputDirectory target/msi-upgrade
+      - name: Test ZIP and MSI as a standard user
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -49,20 +52,26 @@ jobs:
               Add-LocalGroupMember -SID $usersGroup -Member $user
             }
             $stage = New-Item -ItemType Directory -Path "$env:PUBLIC\Documents\rpin-ci-$env:GITHUB_RUN_ID"
-            Copy-Item -LiteralPath packaging/windows/test-portable.ps1, target/rpin-windows-x64.zip -Destination $stage.FullName
-            $errors = Join-Path $env:RUNNER_TEMP 'portable-stderr.txt'
+            Copy-Item -LiteralPath packaging/windows/test-portable.ps1, packaging/windows/test-msi.ps1, target/rpin-windows-x64.zip, target/rpin-windows-x64.msi -Destination $stage.FullName
+            Copy-Item -LiteralPath target/msi-upgrade/rpin-windows-x64.msi -Destination (Join-Path $stage.FullName 'upgrade.msi')
+            $errors = Join-Path $env:RUNNER_TEMP 'packaging-stderr.txt'
+            $output = Join-Path $env:RUNNER_TEMP 'packaging-stdout.txt'
             $launch = @{
               FilePath = (Get-Command pwsh.exe).Source
-              ArgumentList = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\test-portable.ps1 .\rpin-windows-x64.zip'
               Credential = [pscredential]::new("$env:COMPUTERNAME\$($user.Name)", $password)
               WorkingDirectory = $stage.FullName
               WindowStyle = 'Hidden'
               RedirectStandardError = $errors
+              RedirectStandardOutput = $output
             }
-            $process = Start-Process @launch -LoadUserProfile -Wait -PassThru
-            if ($process.ExitCode -ne 0) {
-              Get-Content -LiteralPath $errors
-              throw "Standard-user ZIP test exited $($process.ExitCode)"
+            foreach ($command in @(
+              '.\test-portable.ps1 .\rpin-windows-x64.zip',
+              '.\test-msi.ps1 -Baseline .\rpin-windows-x64.msi -Upgrade .\upgrade.msi -PortableZip .\rpin-windows-x64.zip -ReleaseOnCleanProfile'
+            )) {
+              $launch.ArgumentList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $command"
+              $process = Start-Process @launch -LoadUserProfile -Wait -PassThru
+              Get-Content -LiteralPath $output, $errors
+              if ($process.ExitCode -ne 0) { throw "Standard-user packaging test exited $($process.ExitCode)" }
             }
           } finally {
             Remove-LocalUser -SID $user.SID
@@ -72,5 +81,12 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: target/rpin-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+      - name: Upload tested MSI
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/rpin-windows-x64.msi
           archive: false
           if-no-files-found: error
