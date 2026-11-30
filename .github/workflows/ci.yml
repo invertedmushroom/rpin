@@ -40,6 +40,9 @@ jobs:
           ./packaging/windows/build-portable.ps1
           ./packaging/windows/build-msi.ps1
           ./packaging/windows/build-msi.ps1 -TestUpgrade -OutputDirectory target/msi-upgrade
+      - name: Allow unmanaged per-user MSI installs on the hosted Windows Server VM
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        run: reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer /v DisableMSI /t REG_DWORD /d 0 /f
       - name: Test ZIP and MSI as a standard user
         if: runner.os == 'Windows'
         shell: powershell
