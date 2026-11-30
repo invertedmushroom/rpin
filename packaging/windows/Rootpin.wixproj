@@ -2,6 +2,8 @@
   <PropertyGroup>
     <InstallerPlatform>x64</InstallerPlatform>
     <OutputName>rpin-windows-x64</OutputName>
+    <!-- ICE91 checks per-machine installs. This package only supports per-user installs. -->
+    <SuppressIces>$(SuppressIces);ICE91</SuppressIces>
     <DefineConstants>BinDir=$(BinDir);PackageVersion=$(PackageVersion);Fixture=$(Fixture);TestUpgrade=$(TestUpgrade)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
