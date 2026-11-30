@@ -5,6 +5,7 @@ pkgrel=1
 pkgdesc='Stable references to files and fragments of files'
 arch=('x86_64')
 url='https://github.com/invertedmushroom/kref'
+license=('MIT')
 makedepends=('cmake' 'qt6-base' 'rust')
 # GCC's LTO objects from bundled SQLite cannot be read by Rust's LLVM linker.
 # Cargo still applies the Rust release profile's LTO.
@@ -42,6 +43,7 @@ package_rpin() {
 
     cd "$srcdir/rpin"
     install -Dm755 -t "$pkgdir/usr/bin" target/release/{rpin,rpin-open}
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -d "$pkgdir/usr/share/applications"
     sed 's|@rpin_open_command@|/usr/bin/rpin-open %u|' packaging/linux/rpin-open.desktop.in \
         > "$pkgdir/usr/share/applications/rpin-open.desktop"
@@ -54,6 +56,7 @@ package_rpin-dolphin() {
 
     cd "$srcdir/rpin"
     DESTDIR="$pkgdir" cmake --install "$srcdir/qt"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     local menu_dir="$pkgdir/usr/share/kio/servicemenus"
     install -d "$menu_dir"
     local menu

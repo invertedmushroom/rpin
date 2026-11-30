@@ -84,6 +84,7 @@ try {
     $link = Run-Cli $old capture $file
     Run-Msi i $baselinePath 'ADDLOCAL=Core'
     Expect ((Test-Path -LiteralPath $helper) -and (PathHasInstall)) 'Missing core installation or user PATH'
+    Expect (Test-Path -LiteralPath (Join-Path $dir 'LICENSE') -PathType Leaf) 'Missing license notice'
     Expect (!(Test-Path -LiteralPath $protocol) -and !(Test-Path -LiteralPath $menu)) 'Core-only install registered the desktop'
     Run-Msi x $baselinePath
     Expect (!(Test-Path -LiteralPath $dir) -and !(PathHasInstall)) 'Core uninstall left files or a PATH entry'

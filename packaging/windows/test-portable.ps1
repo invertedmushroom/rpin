@@ -36,7 +36,8 @@ try {
     $cli = Join-Path $folder 'rpin.exe'
     $opener = Join-Path $folder 'rpin-open.exe'
     $files = @(Get-ChildItem -LiteralPath $folder -Force)
-    if ($files.Count -ne 2 -or $files.Name -notcontains 'rpin.exe' -or $files.Name -notcontains 'rpin-open.exe') {
+    $expected = @('rpin.exe', 'rpin-open.exe', 'LICENSE')
+    if (Compare-Object $files.Name $expected) {
         throw "Unexpected ZIP contents: $files"
     }
     $settings = '# Portable test settings'

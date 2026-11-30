@@ -36,6 +36,10 @@
         <File Id="Opener" Source="$(BinDir)\rpin-open.exe" />
         <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Opener" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Directory="INSTALLFOLDER" Guid="*">
+        <File Id="LicenseNotice" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" Name="LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="License" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <Feature Id="Links" Title="Open rpin: links" Description="Open Rootpin links from notes and other applications." Level="1" AllowAdvertise="no">
         <Component Directory="INSTALLFOLDER" Guid="*">
           <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Links" Type="integer" Value="1" KeyPath="yes" />

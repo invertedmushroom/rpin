@@ -8,7 +8,7 @@ trap 'rm -rf -- "$stage"' EXIT
 # Use the current checkout, including edits, while excluding ignored files and local notes.
 cd "$repo"
 git ls-files -z --deduplicate --cached --others --exclude-standard -- \
-    AGENTS.md README.md Cargo.toml Cargo.lock .agents .cargo docs editors gui/qt \
+    AGENTS.md LICENSE README.md Cargo.toml Cargo.lock .agents .cargo docs editors gui/qt \
     packaging/linux src tests |
     tar -czf "$stage/rpin-source.tar.gz" --transform='flags=r;s|^|rpin/|' --null --no-recursion -T -
 

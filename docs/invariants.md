@@ -79,7 +79,7 @@
   - **Enforcement Location:** `protocol::dolphin::{install, uninstall, checked_menus, owned_menu_permissions}`.
   - **Canonical Source:** `tests/registry_and_open_cli.rs::dolphin_install_exposes_both_copy_actions_for_one_local_selection`, `dolphin_menu_install_and_removal_preserve_custom_files`, and `dolphin_install_refuses_paths_kio_cannot_launch`.
 - **Scope (`@MODULE`):** `packaging/arch/`, `packaging/linux/`
-  - **Invariant (`!INVARIANT`):** Arch packages ship only the system integration files and binaries. Installing, upgrading, and removing them leave user registrations, default applications, customized service menus, settings, and the registry intact. The packaged desktop entries launch `/usr/bin/rpin-open`. The installed Qt helper and launcher share `/usr/bin`.
+  - **Invariant (`!INVARIANT`):** Arch packages ship the system integration files, binaries, and license notices. Installing, upgrading, and removing them leave user registrations, default applications, customized service menus, settings, and the registry intact. The packaged desktop entries launch `/usr/bin/rpin-open`. The installed Qt helper and launcher share `/usr/bin`.
   - **Enforcement Location:** `packaging/arch/PKGBUILD` installs under `$pkgdir/usr` and declares no install script.
   - **Canonical Source:** [`docs/adr/0001-os-level-reference-service.md`](adr/0001-os-level-reference-service.md#arch-linux-packages).
 - **Scope (`@MODULE`):** `src/manifest.rs`, `src/main.rs`

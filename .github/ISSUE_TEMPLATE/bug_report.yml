@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a problem installing or using Rootpin.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Rootpin version
+      description: Run `rpin --version` if available. For an installation failure, give the release or artifact name.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and install method
+      description: Include the desktop or app involved if it matters.
+      placeholder: Windows 11 with the MSI, or CachyOS with the Arch packages and Dolphin
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the commands or clicks, what you expected, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Error output or logs
+      description: Share the exact error if you have it. Remove private paths and filenames before posting.
