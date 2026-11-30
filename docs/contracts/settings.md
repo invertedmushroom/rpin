@@ -1,7 +1,7 @@
 # Settings file
 
 - **Status:** Implemented in `src/settings.rs`.
-- **Scope:** The path settings read by `rpin` and `rpin-open`, and the order in which the command line, the environment and the settings file apply. The decision and its rejected alternatives are in [ADR 0002](../adr/0002-user-settings-file.md).
+- **Scope:** The path settings read by `rpin` and `rpin-open`, and the order in which the command line, the environment and the settings file apply. The decision and its rejected alternatives are in [ADR 0003](../adr/0003-user-settings-file.md).
 
 ## Location
 

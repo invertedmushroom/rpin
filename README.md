@@ -14,7 +14,7 @@ rpin:training-video#t=125,175            a 50-second interval in a video
 rpin:panel-wiring#xywh=120,80,340,210    a cropped pixel region in an image
 ```
 
-Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a README, or an engineering log. When clicked or resolved, `rpin` verifies the target on disk, enforces sensitivity and quarantine policy, and opens the exact fragment in an approved viewer (`SumatraPDF` or a Linux PDF viewer, `VS Code`, `mpv`, a configured image viewer, or the file manager).
+Paste an `rpin:` link into a note, README, issue or engineering log. When the host passes a click to Rootpin, it verifies the target, checks policy and opens it in a supported viewer. A saved PDF annotation opens at the mark in SumatraPDF for Rootpin or at its verified page in another supported PDF viewer. [Windows app compatibility](docs/plan/product-roadmap.md#windows-application-compatibility)
 
 ---
 
@@ -29,7 +29,7 @@ Paste an `rpin:` link into Markdown, Obsidian, Logseq, an issue tracker, a READM
 
 ## Quick Start
 
-Install `rpin`, the CLI, and `rpin-open`, the desktop link handler. For a tagged version, check its **Assets** section for downloads for your platform. Building from source requires Rust `1.88+`. [GitHub Releases](https://github.com/invertedmushroom/kref/releases)
+Install `rpin`, the CLI, and `rpin-open`, the desktop link handler. For a tagged version, check its **Assets** section for downloads for your platform. Building from source requires Rust `1.88+`. [GitHub Releases](https://github.com/invertedmushroom/rpin/releases)
 
 ### Linux
 
@@ -84,7 +84,7 @@ Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI
 
 ### Windows
 
-For a Windows x64 install, choose `rpin-windows-x64.msi`. For a development build, open a successful CI run and look under **Artifacts** for the MSI or portable ZIP. [CI runs](https://github.com/invertedmushroom/kref/actions/workflows/ci.yml)
+For a Windows x64 install, choose `rpin-windows-x64.msi`. For a development build, open a successful CI run and look under **Artifacts** for the MSI or portable ZIP. [CI runs](https://github.com/invertedmushroom/rpin/actions/workflows/ci.yml)
 
 The MSI installs both executables in `%LOCALAPPDATA%\Programs\Rootpin` for your account and adds the folder to your user `PATH`. Link handling and Explorer actions are selected by default. Open a new terminal and run `rpin --version`. If you previously enabled these integrations with a Cargo or ZIP copy, follow the handoff instructions first. [Windows installation and upgrades](packaging/windows/README.md)
 
@@ -316,11 +316,7 @@ Follow the [extension quick start](editors/vscode-rpin/README.md#try-the-extensi
 
 ## Roadmap
 
-Core identity, resolution, capture, history, audit/repair/revalidation, policy, metadata, and cross-machine portable manifests are implemented. Planned work tracked in [`docs/plan/product-roadmap.md`](docs/plan/product-roadmap.md):
-
-- Live click-through validation across Obsidian, Logseq, Joplin, OneNote, and browsers.
-- Shared read-only PDF page/region PNG rendering (`snapshot-on-copy` and plugin live previews).
-- Scoped, read-only stdio MCP server backed by the same Rust core.
+The next manual checks are click-through behavior in individual note apps and opening the same reference from a second PC over a network share. Fragment preview ownership is open. A read-only, root-scoped MCP adapter is planned. [Product roadmap](docs/plan/product-roadmap.md) · [Two-PC test](docs/plan/network-share-test.md)
 
 ---
 

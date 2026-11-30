@@ -1,9 +1,6 @@
 # Product Vision — Durable Asset References
 
-> **Status:** Direction and design exploration (core reference, capture, opening, engineering media `#t=` / `#xywh=`, audit, repair, policy tightening, and portable manifests implemented in `rpin`; PDF annotation openers, preview rendering, descriptive metadata, and MCP planned)  
-> **Updated:** 2026-11-16  
-> **Product name:** `Rootpin` (`rpin` CLI, crate, and `rpin:` URI scheme)  
-> **Execution plan:** [`product-roadmap.md`](product-roadmap.md)
+Updated 2026-11-30. This document describes the product direction. The [roadmap](product-roadmap.md) tracks implemented workflows and outstanding work.
 
 ## 1. The problem
 
@@ -30,14 +27,14 @@ rpin:training-video#t=125,175
 rpin:motor-photo#xywh=100,50,640,480
 ```
 
-A reference identifies an asset, and optionally a specific location within it. A resolver checks that the target is still the intended asset before opening. The examples illustrate the product concept; not every fragment type has an implemented opener today.
+Each example addresses a location inside an asset. The resolver checks the target, and the opener chooses a viewer that supports the requested fragment. [Reference syntax and supported selectors](../contracts/reference-syntax.md)
 
 ## 3. Who it serves
 
 | User | Job to be done | Example outcome |
 |---|---|---|
 | Maintenance engineer / report author | Cite an exact page of a service manual | A report opens page 142 after the manuals directory moves |
-| PLC / software engineer | Point to a precise, versioned source range | A ticket opens lines 220–246 from the intended revision, or explicitly refuses an incorrect working tree |
+| PLC / software engineer | Point to a precise, versioned source range | A ticket opens lines 220–246 from the intended commit in VS Code even after the working file changes |
 | Technician / investigator | Refer to a photo crop or video interval | Evidence is addressable without copying the full media file |
 | Multi-machine individual or team | Preserve IDs despite different mount points | Logical roots remap cleanly and unavailable assets remain distinguishable |
 | AI assistant (future) | Resolve or cite permitted evidence reliably | Structured, authorized references rather than guessed paths or invented locations |
@@ -80,25 +77,20 @@ Our advantage must be **trusted and convenient deep links**, not merely a novel 
 
 These ideas remain intentionally outside the immediate release. Promote one to the roadmap only with a concrete user workflow and a testable exit condition.
 
-### PDF annotation openers & shared preview rendering
+### Fragment previews and additional annotation sources
 
-*(Note: Video time intervals `#t=` via `mpv` and EXIF-aware image regions `#xywh=` via `RPIN_IMAGE_VIEWER` are now implemented in the core baseline.)*
+A saved PDF annotation already has a durable link. SumatraPDF for Rootpin can select the mark, and other supported PDF viewers can show its verified page. External annotation stores are a possible future integration. [Annotation design note](annot.md)
 
-- **PDF annotation references:** Discover and resolve annotations embedded in PDFs or exposed by supported external annotation systems. Prefer stable annotation identifiers and validate them against document revisions. Navigate to the precise annotation where supported; never silently substitute another annotation or merely open the page while reporting exact success. Annotation authoring and modification are separate optional capabilities.
-- **Shared PDF/annotation preview & snapshot-on-copy rendering (`Resolve -> verify -> policy -> render`):**
-  - **Mode A (Snapshot on copy):** Render a referenced PDF page, selected region, or contextual crop around an annotation into a PNG image (to the clipboard or a note attachment) alongside the durable `rpin:` reference (`![Highlighted tolerance](assets/rpin-tolerance.png)` + `[Open original](rpin:machine-manual#page=142)`). The image provides immediate visual context across any application without plugins while the `rpin:` URI remains the authoritative link to the read-only source PDF.
-  - **Mode B (Live preview):** A note-taking plugin (such as an Obsidian `rpin-preview` code-block processor or Logseq plugin) requests the latest verified rendering from the shared Rust rendering service, automatically invalidating cached renders and showing an explicit stale/unavailable state if the source document hash changes.
-  - **Policy enforcement:** Rendering is content disclosure; quarantined assets must never be rendered, and confidential or restricted assets require explicit authorization before exporting snapshots into a synced vault.
+A technician writing a report might want a snapshot of a tolerance beside its link. Someone reading a note might prefer a live preview that signals when the source changes. The choice between Rootpin rendering the fragment and a plugin rendering it remains open. [Roadmap decisions](product-roadmap.md#7-open-decisions)
 
-### Three-level application integration strategy
+### Application integration
 
-- **Level 1 — Universal links:** Standard `[label](rpin:...)` links handled directly by the OS protocol handler (`rpin-open`) with zero application plugins wherever custom URI schemes are dispatched to the OS (e.g., `Win+R`, `Obsidian`, `VS Code`).
-- **Level 2 — Lightweight adapter:** Small application plugin or companion used only where an application restricts custom URI schemes via an allowlist (e.g., `Logseq` desktop protocol allowlist) or needs in-app selection capture.
-- **Level 3 — Rich integration:** Optional application plugin for live embedded previews (`rpin-preview`), annotation navigation, and evidence pickers, delegating all identity, verification, and rendering to the shared Rust core.
+An ordinary link works when the host hands the URI to the OS. A lightweight adapter can add selection capture or handle clicks in a host that needs it, as the VS Code extension does in the Markdown editor. Richer integrations could add previews or an evidence picker. [Windows application observations](product-roadmap.md#windows-application-compatibility)
 
 ### Descriptive metadata, evidence sets, and relationships
 
-- **Typed descriptive metadata (`title`, `notes`, normalized `tags`, `captured_at`):** Keep `asset_id` and `aliases` strictly as resolution keys while storing human-readable display titles, provenance notes, normalized tags, and capture timestamps in SQLite and portable manifests. Populate automatically where possible (PDF `/Title`, Git/file metadata, root defaults) and allow explicit post-capture enrichment without slowing down one-click capture.
+The registry and portable manifests already carry titles, notes, normalized tags and capture timestamps. Root tags and Markdown frontmatter can supply metadata during registration. Extracting additional metadata, such as a PDF title, remains an opportunity. [CLI contracts](../contracts/resolve-json.md)
+
 - Ordered, named sets of references plus optional captions: one troubleshooting report can cite a manual page, Git-pinned code block, photo region, and video interval without duplicating assets.
 - Export of those sets to Markdown or other report-friendly formats, respecting sensitivity policies.
 - Backlinks, where-used reports, and small relationship graphs **only for references actually known to the system**; no claim to search every note on disk.
@@ -126,8 +118,8 @@ These ideas remain intentionally outside the immediate release. Promote one to t
 
 ### Discovery and ecosystem
 
-- Metadata search, optional tags, and an improved reference picker if users find the registry hard to navigate.
-- Additional viewer adapters, export formats, and later Linux protocol integration.
+- A reference picker could build on the existing `rpin list --query` and `--tag` filters if users find the registry hard to navigate.
+- Additional viewer adapters and export formats where a concrete workflow needs them. Linux already has a desktop link handler and Dolphin integration.
 - Full-text search/OCR or cloud services only if they solve a validated problem and have a separate consent/resource/security design.
 
 ## 8. Explicit non-goals

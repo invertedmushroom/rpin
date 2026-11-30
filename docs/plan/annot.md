@@ -1,11 +1,11 @@
 # Design Note — PDF Annotations, Source-Asset Protection, and Document Revision Policy
 
 > **Status:** Saved PDF markup links are implemented for the Rootpin-enabled SumatraPDF viewer. See the [reference syntax](../contracts/reference-syntax.md) and [viewer instructions](../../editors/sumatrapdf/README.md).
-> **Updated:** 2026-11-24
+> **Updated:** 2026-11-30
 
 Rootpin links to saved PDF annotations so a reader can reopen a specific mark in its original document.
 
-On the read-only invariant, source files remain read-only by default in the reference core, without making immutability an architectural restriction on the entire product ecosystem. There is a clear boundary between **referencing** an annotation and **creating or modifying** one.
+The PDF viewer creates and saves the mark. Rootpin reads the saved PDF when capturing or reopening the reference.
 
 ## 1. Referencing PDF annotations
 
@@ -32,7 +32,7 @@ A separate full rewrite of the saved copy with PyMuPDF renumbered all nine annot
 
 - **Named marks** use their PDF subtype and saved `/NM` on the linked page. A named mark can move within that page and still match.
 - **Unnamed marks** use the subtype, saved rectangle, and creation date if present. Moving an unnamed mark can invalidate its link.
-- **Viewer support varies.** The native SumatraPDF adapter can select a saved annotation by its v1 locator. Other viewers need a way to select a specific mark before they can handle this selector.
+- **Viewer support varies.** SumatraPDF for Rootpin selects the matching mark. When that build is absent, another supported PDF viewer can show the page where Rootpin found exactly one match. Missing or ambiguous marks fail resolution before a viewer opens. [Opening contract](../contracts/resolve-json.md)
 - **External annotation stores:** Annotations aren't always stored inside PDFs (for example, Zotero stores annotations in a separate database), demonstrating the value of separating annotation storage from document storage.
 
 ## 2. Three-layer source-asset protection boundary
@@ -43,8 +43,8 @@ As the product grows, the distinction between the reference core, metadata, and 
 | --- | --- | --- |
 | Reference PDF page or annotation | No | Yes |
 | Capture highlighted text | No | Yes |
-| Store a personal comment in our registry | No | Yes, later |
-| Create evidence sets and tags | No | Yes |
+| Store notes or tags on a registered asset | No | Implemented |
+| Store a separate comment on a specific mark, or group links into an evidence set | No | Possible future metadata |
 | Add an annotation inside a PDF | Yes | Possibly, later (separate adapter) |
 | Edit or delete an existing PDF annotation | Yes | Possibly, later (separate adapter) |
 | Move or reorganize original files | Yes | Outside core scope |
@@ -53,7 +53,7 @@ As the product grows, the distinction between the reference core, metadata, and 
 We distinguish three layers:
 
 1. **Reference core — never modifies source files:** Identity, locations, verification, selectors, resolution, and opening.
-2. **Metadata layer — writable:** Registry entries, aliases, annotations stored separately, tags, evidence sets, and provenance.
+2. **Metadata layer — writable:** The registry stores entries, aliases, asset notes and tags. A future evidence set or per-mark comment could also live here.
 3. **Optional editing adapters — explicitly authorized:** Could eventually write annotations through a PDF application, subject to permissions, backups, and clear user intent. Not part of the reference core.
 
 ## 3. Interaction with `VERIFY_BEFORE_OPEN` and evolving documents
@@ -62,8 +62,8 @@ Suppose a user registers a PDF and records its SHA-256 hash. Later, someone adds
 
 Under strict whole-file verification, previously captured references are rejected until revalidated. That supports two distinct workflows:
 
-- **Exact revision:** Only resolve when the file matches the pinned content (enforced by default SHA-256 verification and Git `@<revision>` pinning).
-- **Tracked document:** Keep the stable identity, detect content changes (`hash_mismatch` in `rpin audit` and `rpin of`), and require explicit revalidation (`rpin revalidate <asset>`) before accepting an updated revision.
+- **Git-pinned PDF:** A reference with `@<revision>` requires the working PDF to match the pinned blob. Accepting a new standalone fingerprint cannot change the commit named by that link.
+- **Tracked PDF:** An unpinned standalone link follows the asset's explicitly accepted SHA-256 baseline. On an annotation link, Rootpin verifies the selected mark before offering **Accept and retry** for changed bytes. The CLI also supports reviewing and accepting the asset's fingerprint with `rpin revalidate`. An asset-wide preview of other captured links is an open question. [Roadmap decisions](product-roadmap.md#7-open-decisions)
 
 A tracked document must never silently accept changed content as equivalent.
 

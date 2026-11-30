@@ -62,11 +62,11 @@
 - **Scope (`@MODULE`):** `src/audit.rs`
   - **Invariant (`!INVARIANT`):** `rpin audit` is strictly read-only, opens only an existing registry, and never misreports an offline/unmounted storage root as a deleted or missing file (`status: "offline_root"` vs `"missing_file"`).
   - **Enforcement Location:** `Registry::open_readonly()`, `audit::Registry::audit()`, and `audit::Registry::audit_single_asset()`.
-  - **Canonical Source:** [`docs/contracts/resolve-json.md`](contracts/resolve-json.md); [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/audit_and_repair_cli.rs::reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits`.
+  - **Canonical Source:** [CLI contracts](contracts/resolve-json.md) and `tests/audit_and_repair_cli.rs::reverse_lookup_audit_repair_and_revalidate_handle_offline_roots_moves_and_edits`.
 - **Scope (`@MODULE`):** `src/protocol.rs`, `src/protocol/registration.rs`
   - **Invariant (`!INVARIANT`):** Protocol uninstall verifies the canonical owned executable, removes the matching registration values, and prunes empty keys in one Windows registry transaction. Unrelated values and subkeys survive. Protocol install refuses a foreign command or conflicting protocol values. Each Explorer menu install or removal commits all verbs in one Windows registry transaction. Existing verbs must match the expected executable, arguments, label, and key contents. The obsolete PDF verb may omit its label.
   - **Enforcement Location:** `protocol::registration::{install, uninstall, update_menu, verify_menu_verb}`. If unrelated data keeps the open verb alive, uninstall records the verified command for a subsequent install by the same executable.
-  - **Canonical Source:** [`docs/plan/product-roadmap.md`](plan/product-roadmap.md); `tests/audit_and_repair_cli.rs::protocol_installer_and_uninstaller_refuse_foreign_handler` and `context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs`.
+  - **Canonical Source:** [Windows registration](../src/protocol/registration.rs) and the `protocol_installer_and_uninstaller_refuse_foreign_handler` and `context_menu_installer_and_uninstaller_round_trip_and_protect_foreign_verbs` tests in [audit_and_repair_cli.rs](../tests/audit_and_repair_cli.rs).
 - **Scope (`@MODULE`):** `packaging/windows/Rootpin.wxs`, `src/protocol/registration/msi.rs`
   - The per-user MSI keeps both executables at one path. Link and Explorer selections survive an upgrade. A conflict while enabling either feature aborts the install. Removal preserves individually customized verbs and a reassigned protocol handler. The installer records changes to the desktop registrations so a later failure can restore the previous commands. The installer never opens the user's asset database.
   - The [MSI lifecycle test](../packaging/windows/test-msi.ps1) exercises these rules with a portable owner and a deliberately failed upgrade.
@@ -89,7 +89,7 @@
 - **Scope (`@MODULE`):** `src/settings.rs`, `src/opener.rs`, `src/registry/store.rs`, `src/bin/rpin-open.rs`
   - **Invariant (`!INVARIANT`):** A path setting comes from `--db`, then its environment variable, then the settings file, then built-in discovery. The settings file is never written by `rpin`, and no reference can select which file is read. When the file is read it must be valid as a whole: an unknown key, a value that is not an absolute path string, or invalid TOML stops the command before a registry is opened or a program is started. A configured program that is missing is an error and is never replaced by one found automatically. Quarantine applies before any viewer setting.
   - **Enforcement Location:** `settings::configured_path()` and `settings::read_settings()`; `opener::configured_executable()`; `Registry::default_db_path()`. `rpin-open`'s `report_gui_error()` logs beside the built-in registry location when the settings file is invalid.
-  - **Canonical Source:** [`docs/contracts/settings.md`](contracts/settings.md); [ADR 0002](adr/0002-user-settings-file.md); `tests/settings_cli.rs`.
+  - **Canonical Source:** [`docs/contracts/settings.md`](contracts/settings.md); [ADR 0003](adr/0003-user-settings-file.md); `tests/settings_cli.rs`.
 
 ## Operational diagnostics
 

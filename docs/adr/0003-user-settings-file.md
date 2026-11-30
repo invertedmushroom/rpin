@@ -1,4 +1,4 @@
-# ADR 0002: A user settings file read by both programs
+# ADR 0003 — A user settings file read by both programs
 
 - **Status:** Accepted
 - **Date:** 2026-11-27

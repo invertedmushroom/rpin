@@ -4,7 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Stable references to files and fragments of files'
 arch=('x86_64')
-url='https://github.com/invertedmushroom/kref'
+url='https://github.com/invertedmushroom/rpin'
 license=('MIT')
 makedepends=('cmake' 'qt6-base' 'rust')
 # GCC's LTO objects from bundled SQLite cannot be read by Rust's LLVM linker.

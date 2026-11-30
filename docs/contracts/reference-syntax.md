@@ -2,7 +2,7 @@
 
 - **Status:** Implemented for parsing and canonical formatting in `src/reference.rs`.
 - **Scope:** `rpin parse` validates syntax only; it never accesses a registry, filesystem, or opening handler.
-- **Compatibility:** Verified against Windows `ShellExecute` and Logseq (`mldoc` + Electron `shell.openExternal`).
+- **Compatibility:** Tests cover the rewritten URI forms produced by Logseq and Windows `ShellExecute`. Desktop click results are recorded in the [Windows app observations](../plan/product-roadmap.md#windows-application-compatibility).
 
 ## Grammar
 

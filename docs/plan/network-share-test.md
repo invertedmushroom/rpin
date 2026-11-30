@@ -4,6 +4,8 @@
 
 Use a test PDF in a shared folder. In the examples, replace `D:\SharedManuals`, `\\server\share`, and `manual.pdf` with your paths. Both PCs need Rootpin and a PDF viewer. For the click check, use the registry configured for each PC's protocol handler.
 
+Map the same directory level on both PCs. If the host registered `D:\SharedManuals`, the client share must expose that directory so `manual.pdf` has the same root-relative path on both machines. A share that exposes only a subfolder gives the file a different relative path.
+
 1. On the host PC, register the shared folder, capture the PDF, and export the records. If the folder is already tracked, use its existing root name on both PCs. Choose a fresh output filename for the manifest.
 
    ```powershell
