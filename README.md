@@ -84,13 +84,9 @@ Use `rpin uninstall-context-menu dolphin` to remove a menu registered by the CLI
 
 ### Windows
 
-<<<<<<< HEAD
 For a Windows x64 install, choose `rpin-windows-x64.msi`. For a development build, open a successful CI run and look under **Artifacts** for the MSI or portable ZIP. [CI runs](https://github.com/invertedmushroom/kref/actions/workflows/ci.yml)
 
 The MSI installs both executables in `%LOCALAPPDATA%\Programs\Rootpin` for your account and adds the folder to your user `PATH`. Link handling and Explorer actions are selected by default. Open a new terminal and run `rpin --version`. If you previously enabled these integrations with a Cargo or ZIP copy, follow the handoff instructions first. [Windows installation and upgrades](packaging/windows/README.md)
-=======
-For a Windows x64 install, run `rpin-windows-x64.msi` from the Windows CI artifacts. It installs both executables in `%LOCALAPPDATA%\Programs\Rootpin` for your account and adds the folder to your user `PATH`. Link handling and Explorer actions are selected by default. Open a new terminal and run `rpin --version`. If you previously enabled these integrations with a Cargo or ZIP copy, follow the handoff instructions first. [Windows installation and upgrades](packaging/windows/README.md)
->>>>>>> 90e2fadc8b212b4bd320e16f0c3a0907e28883ba
 
 For a portable copy, extract `rpin-windows-x64.zip` into a folder you intend to keep. Run `.\rpin.exe --version` there and keep `rpin-open.exe` beside it.
 
