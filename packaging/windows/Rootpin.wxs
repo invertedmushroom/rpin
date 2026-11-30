@@ -4,12 +4,14 @@
     <?define Family = "221A108A-CC65-4B81-9C6D-8D41548B0066" ?>
     <?define CliComponent = "1F5C8C02-6901-4C1C-9639-B8C773190201" ?>
     <?define OpenComponent = "2DD42616-6F4F-4EB8-A5D1-70BB0B923A60" ?>
+    <?define LicenseComponent = "2B8A3E0C-51B0-4D18-9909-FE568B6013FA" ?>
     <?define PathVariable = "RPIN_MSI_TEST_PATH" ?>
   <?else?>
     <?define Name = "Rootpin" ?>
     <?define Family = "E55299D7-37F7-4A05-9667-0F486B6D7347" ?>
     <?define CliComponent = "EC52A403-449F-458A-A924-626C613D4D7F" ?>
     <?define OpenComponent = "5D5BBD1A-266A-4630-BB5C-A3E1067B1691" ?>
+    <?define LicenseComponent = "3079FC65-1AAC-44A4-B0DE-DD94F8CAE9A8" ?>
     <?define PathVariable = "PATH" ?>
   <?endif?>
 
@@ -36,7 +38,7 @@
         <File Id="Opener" Source="$(BinDir)\rpin-open.exe" />
         <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="Opener" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Directory="INSTALLFOLDER" Guid="*">
+      <Component Directory="INSTALLFOLDER" Guid="$(LicenseComponent)">
         <File Id="LicenseNotice" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" Name="LICENSE" />
         <RegistryValue Root="HKCU" Key="Software\$(Name)\Installer" Name="License" Type="integer" Value="1" KeyPath="yes" />
       </Component>
